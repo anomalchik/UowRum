@@ -1,0 +1,16 @@
+#pragma once
+#include <uowrum/project.hpp>
+
+namespace ur {
+struct MeshOptions {
+    std::optional<fs::path> refined;
+    double voxel{}; // zero: estimate from depth maps
+    size_t minFaces=500;
+};
+struct MeshReport {
+    size_t vertices{},faces{},components{};
+    double voxel{};
+};
+MeshReport reconstructMesh(const Project&,const fs::path& alignment,const fs::path& dense,
+                           const fs::path& output,const MeshOptions& options={});
+}

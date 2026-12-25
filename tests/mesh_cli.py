@@ -1,0 +1,107 @@
+"""Known stepped surface, an open slot, block seams and binary mesh output."""
+import json
+import math
+import statistics
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+def run(name, *extra, ok=True):
+    r = subprocess.run([sys.argv[1], "mesh", root, root, dense, root/name, *extra],
+                       capture_output=True)
+    assert (r.returncode == 0) == ok, (name, r.stderr)
+    if not ok:
+        return
+    report = json.loads((root/name/"mesh.json").read_bytes())
+    with (root/name/"mesh.ply").open("rb") as f:
+        assert f.readline() == b"ply\n" and f.readline() == b"format binary_little_endian 1.0\n"
+        n = int(f.readline().split()[-1])
+        for _ in range(6):
+            assert f.readline().startswith(b"property ")
+        m = int(f.readline().split()[-1])
+        assert f.readline() == b"property list uchar int vertex_indices\n"
+        assert f.readline() == b"end_header\n"
+        assert n == report["vertices"] and m == report["faces"]
+        vertices = list(struct.iter_unpack("<fffBBB", f.read(n*15)))
+        faces = list(struct.iter_unpack("<Biii", f.read()))
+    assert len(faces) == m and n > 500
+    assert all(v[3:] == (13, 147, 209) and all(map(math.isfinite, v)) for v in vertices)
+    assert len(set(vertices)) == n
+    edges = {}
+    used = set()
+    for size, a, b, c in faces:
+        assert size == 3 and len({a,b,c}) == 3 and min(a,b,c) >= 0 and max(a,b,c) < n
+        used.update([a,b,c])
+        for i,j in [(a,b),(b,c),(c,a)]:
+            assert (i,j) not in edges
+            edges[i,j] = True
+        p,q,r = (vertices[i] for i in (a,b,c))
+        nz = (q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0])
+        assert nz < 0, "faces should point toward the observing cameras"
+    assert len(used) == n
+    # No boundary edges inside a smooth patch, including tile boundaries.
+    for i,j in edges:
+        if (j,i) not in edges:
+            x,y = vertices[i][:2]
+            assert abs(x) < .14 or abs(x) > .58 or abs(y) > .33, (x,y)
+    assert min(abs(v[0]) for v in vertices) > .03
+    return report, vertices
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    dense = root/"dense"
+    dense.mkdir()
+    views, cameras, points = [], [], []
+    w,h = 181,121
+    k = dict(width=w,height=h,fx=400,fy=400,cx=90,cy=60)
+    for ix in range(-70,71):
+        if abs(ix)<10:
+            continue
+        z = 3.97 if abs(ix-40)<=5 else 4.
+        for iy in range(-45,46):
+            points.append((ix/100,iy/100,z))
+    for i in range(2):
+        file = f"{i}.jpg"
+        views.append(dict(photo=file,width=w,height=h,metadata=dict(orientation=1)))
+        pose = dict(R=[1,0,0,0,1,0,0,0,1],t=[i*.04,0,0])
+        cameras.append(dict(frame=i+1,file=file,registered=True,**pose,**k))
+        folder = dense/f"frame-{i+1}"
+        folder.mkdir()
+        info = dict(schema=1,reference=i+1,**pose,**k)
+        (folder/"depth.json").write_text(json.dumps(info))
+        zmap = [0.]*(w*h)
+        for x,y,z in points:
+            u,v = round((x+i*.04)*400/z+90),round(y*400/z+60)
+            zmap[(h-1-v)*w+u] = z
+        (folder/"depth.pfm").write_bytes(f"Pf\n{w} {h}\n-1.0\n".encode()+struct.pack(f"<{w*h}f",*zmap))
+    (root/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=views)))
+    (root/"cameras.json").write_text(json.dumps(dict(schema=1,cameras=cameras)))
+    (dense/"dense.json").write_text(json.dumps(dict(schema=1,points=len(points),maps=2,detail=False)))
+    ply = (f"ply\nformat ascii 1.0\nelement vertex {len(points)}\n"
+           "property double x\nproperty double y\nproperty double z\n"
+           "property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n")
+    ply += "".join(f"{x} {y} {z} 13 147 209\n" for x,y,z in points)
+    (dense/"dense.ply").write_bytes(ply.encode())
+    for v in ("0","-1","nan","inf","1mm"):
+        run("invalid","--voxel",v,ok=False)
+    run("invalid","--min-faces","0",ok=False)
+    report, vertices = run("fine","--voxel","0.01")
+    assert report["components"] == 2 and report["verified_poses"] == 2
+    top = [v[2] for v in vertices if abs(v[0]-.4)<.01]
+    assert abs(statistics.median(top)-3.97) < .003
+    run("fine",ok=False)
+    auto, coarse = run("auto")
+    assert abs(auto["voxel"]-.025)<1e-6 and len(coarse)<len(vertices)
+    refined = root/"refined"
+    refined.mkdir()
+    (refined/"dense.ply").write_bytes(ply.encode())
+    (refined/"refinement.json").write_text(json.dumps(dict(schema=1,input=len(points),points=len(points))))
+    repeat,_ = run("repeat","--refined",refined,"--voxel",".01")
+    assert repeat["refined"] and (root/"repeat/mesh.ply").read_bytes()==(root/"fine/mesh.ply").read_bytes()
+    assert (dense/"dense.ply").read_bytes()==ply.encode()
+    (folder/"depth.json").write_text(json.dumps(dict(info,t=[2,0,0])))
+    run("changed",ok=False)

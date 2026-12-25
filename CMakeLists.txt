@@ -42,7 +42,7 @@ target_link_libraries(ur_gpu PRIVATE ur_volk)
 find_package(OpenCV 4.8 REQUIRED COMPONENTS core imgproc features2d calib3d)
 ur_library(ur_vision vision/matching.cpp vision/sfm.cpp vision/bundle.cpp)
 target_link_libraries(ur_vision PUBLIC ur_core PRIVATE ${OpenCV_LIBS})
-ur_library(ur_pipeline vision/pair_report.cpp vision/align.cpp vision/depth.cpp)
+ur_library(ur_pipeline vision/pair_report.cpp vision/align.cpp vision/depth.cpp vision/surface.cpp)
 target_include_directories(ur_pipeline SYSTEM PRIVATE "${json_SOURCE_DIR}/single_include")
 target_link_libraries(ur_pipeline PUBLIC ur_vision PRIVATE ur_gpu ur_io ${OpenCV_LIBS})
 
@@ -77,6 +77,8 @@ if(NOT ANDROID)
                "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration.py" "$<TARGET_FILE:uowrum>")
       add_test(NAME visibility_cli COMMAND "${Python3_EXECUTABLE}"
                "${CMAKE_CURRENT_SOURCE_DIR}/tests/visibility_cli.py" "$<TARGET_FILE:uowrum>")
+      add_test(NAME mesh_cli COMMAND "${Python3_EXECUTABLE}"
+               "${CMAKE_CURRENT_SOURCE_DIR}/tests/mesh_cli.py" "$<TARGET_FILE:uowrum>")
       execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import PIL"
                       RESULT_VARIABLE pillow_missing ERROR_QUIET)
       if(NOT pillow_missing)

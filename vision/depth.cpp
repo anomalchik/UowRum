@@ -1,6 +1,7 @@
 #include <uowrum/depth.hpp>
 #include <uowrum/io.hpp>
 #include "scene.hpp"
+#include "surface.hpp"
 #include <opencv2/imgproc.hpp>
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -602,7 +603,7 @@ size_t cloudHeader(std::istream& input,const fs::path& dense) {
     return count;
 }
 
-V readVertex(std::istream& input,std::string& line) {
+V readVertex(std::istream& input,std::string& line,V* color=nullptr) {
     V p;
     int red,green,blue;
     std::string extra;
@@ -611,6 +612,7 @@ V readVertex(std::istream& input,std::string& line) {
     if (!(row>>p[0]>>p[1]>>p[2]>>red>>green>>blue) || row>>extra ||
         !std::isfinite(cv::norm(p)) || std::min({red,green,blue})<0 || std::max({red,green,blue})>255)
         throw std::runtime_error("Invalid dense vertex");
+    if (color) *color=V(red,green,blue);
     return p;
 }
 
@@ -711,6 +713,93 @@ struct GapIndex {
             }
     }
 };
+}
+
+MeshReport reconstructMesh(const Project& project,const fs::path& alignment,const fs::path& dense,
+                           const fs::path& out,const MeshOptions& options) {
+    if (fs::exists(out) || !options.minFaces) throw std::runtime_error("Invalid mesh directory or minimum");
+    std::ifstream cameras(alignment/"cameras.json"),summary(dense/"dense.json");
+    const auto meta=Json::parse(summary);
+    if (meta.at("schema")!=1) throw std::runtime_error("Invalid dense report");
+    const auto cams=readCameras(project,Json::parse(cameras),meta.at("detail").get<bool>());
+    const auto [maps,verified]=checkMaps(dense,meta,cams);
+    const auto& source=options.refined?*options.refined:dense;
+    std::ifstream input(source/"dense.ply",std::ios::binary);
+    const auto count=cloudHeader(input,source);
+    if (options.refined) {
+        std::ifstream f(source/"refinement.json");
+        auto doc=Json::parse(f);
+        if (doc.at("schema")!=1 || doc.at("input")!=meta.at("points") || doc.at("points")!=count)
+            throw std::runtime_error("Refinement does not match dense report");
+    } else if (meta.at("points")!=count) throw std::runtime_error("Dense point count mismatch");
+    auto depths=[&](size_t i) {
+        auto z=readDepth(dense/("frame-"+std::to_string(i+1))/"depth.pfm",cams[i].k.size);
+        for (auto d:z) if (!(d>=0 && std::isfinite(d))) throw std::runtime_error("Invalid depth map");
+        return z;
+    };
+    double step=options.voxel;
+    if (step==0) {
+        std::vector<double> scales;
+        for (auto i:maps) {
+            auto z=depths(i);
+            auto end=std::remove(z.begin(),z.end(),0.f);
+            if (end==z.begin()) continue;
+            auto mid=z.begin()+(end-z.begin())/2;
+            std::nth_element(z.begin(),mid,end);
+            scales.push_back(*mid/cams[i].k.fx);
+        }
+        if (scales.empty()) throw std::runtime_error("No depth support");
+        std::sort(scales.begin(),scales.end());
+        step=2.5*scales[scales.size()/2];
+    }
+    if (!(step>0 && std::isfinite(step))) throw std::runtime_error("Invalid mesh scale");
+    std::vector<surface::Sample> samples;
+    {
+        std::unordered_map<Cell,size_t,CellHash> bins;
+        std::string row;
+        for (size_t i=0;i<count;++i) {
+            V rgb;
+            const auto p=readVertex(input,row,&rgb);
+            Cell key;
+            for (int j=0;j<3;++j) {
+                if (!(std::abs(p[j]/step)<1e7)) throw std::runtime_error("Mesh grid extent exceeded");
+                key[j]=int64_t(std::floor(p[j]/step));
+            }
+            const auto [it,created]=bins.emplace(key,samples.size());
+            if (created) {
+                if (samples.size()>=4000000) throw std::runtime_error("Too many mesh cells; increase --voxel");
+                samples.emplace_back();
+            }
+            auto& s=samples[it->second];
+            s.point+=p; s.color+=rgb; ++s.count;
+        }
+        if (std::getline(input,row) || !input.eof()) throw std::runtime_error("Unexpected dense cloud data");
+    }
+    for (auto& s:samples) { s.point/=double(s.count); s.color/=double(s.count); }
+    for (auto i:maps) {
+        auto z=depths(i);
+        const auto& a=cams[i];
+        const auto& k=a.k;
+        const V direction(-a.r(2,0),-a.r(2,1),-a.r(2,2));
+        for (auto& s:samples) {
+            V p=a.r*s.point+a.t;
+            if (!(p[2]>0)) continue;
+            double x=k.fx*p[0]/p[2]+k.cx+.5,y=k.fy*p[1]/p[2]+k.cy+.5;
+            if (!(x>=0 && y>=0 && x<k.size.width && y<k.size.height)) continue;
+            if (std::abs(z[size_t(y)*k.size.width+size_t(x)]-p[2])<.004*p[2]) s.direction+=direction;
+        }
+    }
+    std::erase_if(samples,[](const auto& s){return cv::norm(s.direction)<1e-8;});
+    for (auto& s:samples) { s.direction=cv::normalize(s.direction); s.point/=step; }
+    if (!fs::create_directories(out)) throw std::runtime_error("Mesh directory exists");
+    const auto result=surface::extract(samples,step,options.minFaces,out/"mesh.ply");
+    auto report=outputFile(out/"mesh.json");
+    report<<Json{{"schema",1},{"points",count},{"samples",samples.size()},{"maps",maps.size()},
+        {"verified_poses",verified},{"voxel",step},{"min_faces",options.minFaces},
+        {"vertices",result.vertices},{"faces",result.faces},{"components",result.components},
+        {"refined",bool(options.refined)}}.dump(2)<<'\n';
+    report.close();
+    return result;
 }
 
 RefinementReport refineSeries(const Project& project,const fs::path& alignment,const fs::path& dense,

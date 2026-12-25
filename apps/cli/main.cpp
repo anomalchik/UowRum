@@ -4,6 +4,8 @@
 #include <uowrum/pair_report.hpp>
 #include <uowrum/sfm.hpp>
 #include <uowrum/depth.hpp>
+#include <uowrum/mesh.hpp>
+#include <cmath>
 #include <algorithm>
 #include <charconv>
 #include <iostream>
@@ -30,6 +32,7 @@ void help() {
   uowrum filter-visibility PROJECT ALIGN_DIR DENSE_DIR NEW_DIR
   uowrum refine-gaps PROJECT ALIGN_DIR DEPTH_DIR NEW_DIR [--use-masks]
   uowrum refine-series PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--use-masks] [--limit N]
+  uowrum mesh PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--refined DIR] [--voxel SIZE] [--min-faces N]
   uowrum scan PHOTOS [--masks-dir DIR] [--template "{stem}_msk.png"]
   uowrum import PHOTOS NEW_PROJECT [--mode object|turntable]
                 [--masks-dir DIR] [--template "mask_{stem}.png"] [--use-masks]
@@ -118,6 +121,29 @@ void pairs(const std::vector<std::string>& args) {
 int run(const std::vector<std::string>& args) {
     if (args.empty() || args[0]=="--help") { help(); return 0; }
     const auto& cmd=args[0];
+    if (cmd=="mesh" && args.size()>=5) {
+        ur::MeshOptions options;
+        bool minimum=false;
+        for (size_t i=5;i<args.size();i+=2) {
+            if (i+1>=args.size()) throw std::invalid_argument("Missing mesh option value");
+            const auto& value=args[i+1];
+            if (args[i]=="--refined" && !options.refined) options.refined=ur::pathFromUtf8(value);
+            else if (args[i]=="--min-faces" && !minimum) {
+                options.minFaces=positiveNumber(value);
+                minimum=true;
+            } else if (args[i]=="--voxel" && !options.voxel) {
+                const auto end=value.data()+value.size();
+                const auto [ptr,ec]=std::from_chars(value.data(),end,options.voxel);
+                if (ec!=std::errc{} || ptr!=end || !(options.voxel>0 && std::isfinite(options.voxel)))
+                    throw std::invalid_argument("Invalid voxel size");
+            } else throw std::invalid_argument("Invalid mesh option");
+        }
+        const auto r=ur::reconstructMesh(ur::loadProject(ur::pathFromUtf8(args[1])),ur::pathFromUtf8(args[2]),
+                                         ur::pathFromUtf8(args[3]),ur::pathFromUtf8(args[4]),options);
+        std::cout<<"Voxel: "<<r.voxel<<"\nVertices: "<<r.vertices<<"\nFaces: "<<r.faces
+                 <<"\nComponents: "<<r.components<<'\n';
+        return 0;
+    }
     if (cmd=="refine-series" && args.size()>=5) {
         bool masks=false;
         size_t limit=0;
