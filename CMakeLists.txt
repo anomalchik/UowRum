@@ -42,9 +42,9 @@ target_link_libraries(ur_gpu PRIVATE ur_volk)
 find_package(OpenCV 4.8 REQUIRED COMPONENTS core imgproc features2d calib3d)
 ur_library(ur_vision vision/matching.cpp vision/sfm.cpp vision/bundle.cpp)
 target_link_libraries(ur_vision PUBLIC ur_core PRIVATE ${OpenCV_LIBS})
-ur_library(ur_pipeline vision/pair_report.cpp vision/align.cpp vision/calibrate.cpp vision/depth.cpp vision/surface.cpp)
+ur_library(ur_pipeline vision/pair_report.cpp vision/align.cpp vision/calibrate.cpp vision/depth.cpp vision/surface.cpp vision/texture.cpp)
 target_include_directories(ur_pipeline SYSTEM PRIVATE "${json_SOURCE_DIR}/single_include")
-target_link_libraries(ur_pipeline PUBLIC ur_vision PRIVATE ur_gpu ur_io ${OpenCV_LIBS})
+target_link_libraries(ur_pipeline PUBLIC ur_vision PRIVATE ur_gpu ur_io ur_xatlas ${OpenCV_LIBS})
 
 if(NOT ANDROID)
   add_executable(uowrum apps/cli/main.cpp)
@@ -88,6 +88,13 @@ if(NOT ANDROID)
       execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import PIL"
                       RESULT_VARIABLE pillow_missing ERROR_QUIET)
       if(NOT pillow_missing)
+        add_test(NAME texture_cli COMMAND "${Python3_EXECUTABLE}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/texture_cli.py" "$<TARGET_FILE:uowrum>")
+        if(NOT numpy_missing)
+          add_test(NAME turntable_cli COMMAND "${Python3_EXECUTABLE}"
+                   "${CMAKE_CURRENT_SOURCE_DIR}/tests/turntable_cli.py" "$<TARGET_FILE:uowrum>")
+          set_tests_properties(turntable_cli PROPERTIES LABELS gpu)
+        endif()
         foreach(test IN ITEMS metadata orientation)
           add_test(NAME ${test} COMMAND "${Python3_EXECUTABLE}"
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/metadata.py" "$<TARGET_FILE:uowrum>" ${test})

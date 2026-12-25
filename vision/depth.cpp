@@ -2,6 +2,7 @@
 #include <uowrum/io.hpp>
 #include "scene.hpp"
 #include "surface.hpp"
+#include "texture.hpp"
 #include <opencv2/imgproc.hpp>
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -737,6 +738,23 @@ struct GapIndex {
             }
     }
 };
+}
+
+TextureReport textureMesh(const Project& project,const fs::path& alignment,const fs::path& dense,
+                          const fs::path& mesh,const fs::path& out,size_t resolution) {
+    if (resolution<256 || resolution>4096 || !std::has_single_bit(resolution) || fs::exists(out))
+        throw std::invalid_argument("Choose a new directory and a power of two from 256 to 4096");
+    std::ifstream cameras(alignment/"cameras.json"),summary(dense/"dense.json");
+    const auto meta=Json::parse(summary);
+    if (meta.at("schema")!=1) throw std::runtime_error("Invalid dense report");
+    const auto cams=readCameras(project,Json::parse(cameras),meta.at("detail").get<bool>());
+    const auto [maps,verified]=checkMaps(dense,meta,cams);
+    if (verified!=maps.size()) throw std::runtime_error("Texture requires depth maps with poses");
+    return bake(project,cams,maps,[&](size_t i) {
+        auto z=readDepth(dense/("frame-"+std::to_string(i+1))/"depth.pfm",cams[i].k.size);
+        for (auto d:z) if (!(d>=0 && std::isfinite(d))) throw std::runtime_error("Invalid depth map");
+        return z;
+    },meta.value("use_masks",false),mesh,out,uint32_t(resolution));
 }
 
 MeshReport reconstructMesh(const Project& project,const fs::path& alignment,const fs::path& dense,

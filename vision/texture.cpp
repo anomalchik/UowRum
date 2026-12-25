@@ -1,0 +1,323 @@
+#include "texture.hpp"
+#include <uowrum/io.hpp>
+#include <xatlas.h>
+#include <nlohmann/json.hpp>
+#include <algorithm>
+#include <bit>
+#include <fstream>
+#include <memory>
+#include <numeric>
+
+namespace ur {
+namespace {
+using namespace sfm;
+using Json=nlohmann::json;
+using Face=std::array<uint32_t,3>;
+using UV=cv::Vec2d;
+struct Point {
+    cv::Vec3f position;
+    cv::Vec3b rgb;
+    V normal{};
+};
+struct Geometry {
+    std::vector<Point> points;
+    std::vector<Face> faces;
+};
+Geometry load(const fs::path& dir,size_t maps) {
+    static_assert(std::endian::native==std::endian::little);
+    std::ifstream report(dir/"mesh.json");
+    const auto doc=Json::parse(report);
+    const size_t n=doc.at("vertices"),m=doc.at("faces");
+    if (doc.at("schema")!=1 || doc.at("maps")!=maps || !n || !m || n>2000000 || m>3000000)
+        throw std::runtime_error("Incompatible mesh or texture budget exceeded");
+    std::ifstream in(dir/"mesh.ply",std::ios::binary);
+    in.exceptions(std::ios::failbit|std::ios::badbit);
+    auto expect=[&](const std::string& line) {
+        std::string s;
+        std::getline(in,s);
+        if (s!=line) throw std::runtime_error("Expected UowRum binary mesh");
+    };
+    expect("ply"); expect("format binary_little_endian 1.0");
+    expect("element vertex "+std::to_string(n));
+    for (auto key:{"x","y","z"}) expect(std::string("property float ")+key);
+    for (auto key:{"red","green","blue"}) expect(std::string("property uchar ")+key);
+    expect("element face "+std::to_string(m));
+    expect("property list uchar int vertex_indices"); expect("end_header");
+    if (fs::file_size(dir/"mesh.ply")!=size_t(in.tellg())+15*n+13*m)
+        throw std::runtime_error("Unexpected mesh length");
+    Geometry g;
+    g.points.resize(n); g.faces.resize(m);
+    for (auto& p:g.points) {
+        in.read(reinterpret_cast<char*>(p.position.val),12);
+        in.read(reinterpret_cast<char*>(p.rgb.val),3);
+        if (!(cv::norm(p.position)<1e12)) throw std::runtime_error("Invalid mesh position");
+    }
+    for (auto& f:g.faces) {
+        if (in.get()!=3) throw std::runtime_error("Non-triangular mesh");
+        in.read(reinterpret_cast<char*>(f.data()),12);
+        for (auto j:f) if (j>=n) throw std::runtime_error("Invalid face index");
+        const V a=g.points[f[0]].position,b=g.points[f[1]].position,c=g.points[f[2]].position;
+        const V normal=(b-a).cross(c-a);
+        if (!(normal.dot(normal)>0)) throw std::runtime_error("Empty face");
+        for (auto j:f) g.points[j].normal+=normal;
+    }
+    for (auto& p:g.points) {
+        const double length=cv::norm(p.normal);
+        if (!(length>0)) throw std::runtime_error("Undefined vertex normal");
+        p.normal*=1./length;
+    }
+    return g;
+}
+struct Layout {
+    std::vector<UV> uv;
+    std::vector<uint32_t> original,indices;
+    uint32_t charts{};
+};
+Layout unwrap(const Geometry& g,uint32_t size) {
+    std::unique_ptr<xatlas::Atlas,decltype(&xatlas::Destroy)> atlas(xatlas::Create(),xatlas::Destroy);
+    xatlas::MeshDecl d;
+    d.vertexCount=uint32_t(g.points.size());
+    d.vertexPositionData=g.points.front().position.val;
+    d.vertexPositionStride=sizeof(Point);
+    d.indexCount=uint32_t(g.faces.size()*3);
+    d.indexData=g.faces.data();
+    d.indexFormat=xatlas::IndexFormat::UInt32;
+    d.epsilon=0;
+    if (xatlas::AddMesh(atlas.get(),d)!=xatlas::AddMeshError::Success)
+        throw std::runtime_error("Cannot create UV charts");
+    xatlas::PackOptions pack;
+    pack.resolution=size;
+    pack.padding=4;
+    xatlas::Generate(atlas.get(),{},pack);
+    if (atlas->atlasCount!=1 || !atlas->width || !atlas->height || atlas->meshCount!=1)
+        throw std::runtime_error("Expected a single UV atlas");
+    auto& mesh=atlas->meshes[0];
+    if (mesh.indexCount!=d.indexCount) throw std::runtime_error("Missing UV triangles");
+    Layout out;
+    out.charts=atlas->chartCount;
+    out.indices.assign(mesh.indexArray,mesh.indexArray+mesh.indexCount);
+    for (uint32_t j=0;j<mesh.vertexCount;++j) {
+        auto& v=mesh.vertexArray[j];
+        UV uv(double(v.uv[0])/atlas->width,double(v.uv[1])/atlas->height);
+        if (v.xref>=g.points.size() || !(uv[0]>=0 && uv[0]<=1 && uv[1]>=0 && uv[1]<=1))
+            throw std::runtime_error("Invalid UV vertex");
+        out.uv.push_back(uv); out.original.push_back(v.xref);
+    }
+    for (size_t j=0;j<out.indices.size();++j)
+        if (out.original.at(out.indices[j])!=g.faces[j/3][j%3])
+            throw std::runtime_error("UV remapping changed face order");
+    return out;
+}
+struct Pick { double score{}; size_t view{}; };
+using Picks=std::array<Pick,3>;
+std::vector<Picks> select(const Geometry& g,const std::vector<Camera>& cams,
+                          const std::vector<size_t>& maps,const DepthReader& depths) {
+    std::vector<Picks> choices(g.points.size());
+    for (size_t i:maps) {
+        auto& cam=cams[i];
+        const auto& k=cam.k;
+        auto z=depths(i);
+        for (size_t j=0;j<g.points.size();++j) {
+            const auto& v=g.points[j];
+            V p=cam.r*V(v.position)+cam.t;
+            if (p[2]<=0) continue;
+            double x=k.fx*p[0]/p[2]+k.cx+.5,y=k.fy*p[1]/p[2]+k.cy+.5;
+            if (!(x>=1 && x<k.size.width-1 && y>=1 && y<k.size.height-1)) continue;
+            const double error=std::abs(z[size_t(y)*k.size.width+size_t(x)]/p[2]-1.);
+            if (error>=.007) continue;
+            const double facing=-(cam.r*v.normal).dot(p)/cv::norm(p);
+            if (facing<=.35) continue;
+            const double s=facing*facing*k.fx/(p[2]*(1+error*error/9e-6));
+            auto& list=choices[j];
+            auto worst=std::min_element(list.begin(),list.end(),[](auto a,auto b){return a.score<b.score;});
+            if (worst->score<s) *worst={s,i};
+        }
+    }
+    for (auto& list:choices) {
+        double sum=0;
+        for (auto& a:list) { a.score=std::pow(a.score,4); sum+=a.score; }
+        if (sum>0) for (auto& a:list) a.score/=sum;
+    }
+    return choices;
+}
+template<class Fn>
+void raster(const Layout& l,size_t face,int size,Fn fn) {
+    auto at=[&](int i){return l.uv[l.indices[3*face+i]]*size-UV(.5,.5);};
+    const auto a=at(0),b=at(1),c=at(2),u=b-a,v=c-a;
+    const double det=u[0]*v[1]-u[1]*v[0];
+    if (std::abs(det)<1e-12) return;
+    auto lo=[&](int k){return std::max(0,int(std::ceil(std::min({a[k],b[k],c[k]}))));};
+    auto hi=[&](int k){return std::min(size-1,int(std::floor(std::max({a[k],b[k],c[k]}))));};
+    for (int y=lo(1);y<=hi(1);++y) for (int x=lo(0);x<=hi(0);++x) {
+        const double s=((x-a[0])*v[1]-(y-a[1])*v[0])/det;
+        const double t=((y-a[1])*u[0]-(x-a[0])*u[1])/det;
+        if (s>=0 && t>=0 && s+t<=1) fn(y*size+x,V(1-s-t,s,t));
+    }
+}
+double linear(double byte) {
+    const double s=byte/255;
+    return s<=.04045?s/12.92:std::pow((s+.055)/1.055,2.4);
+}
+uint8_t srgb(double x) {
+    return cv::saturate_cast<uint8_t>(255*(x<=.0031308?12.92*x:1.055*std::pow(x,1/2.4)-.055));
+}
+struct Work { uint32_t face; cv::Vec3f weights; };
+std::vector<uint8_t> paint(const Project& project,const std::vector<Camera>& cams,
+                           const std::vector<size_t>& maps,const DepthReader& depths,bool masks,
+                           const Geometry& g,const Layout& layout,int size,TextureReport& report) {
+    const auto picks=select(g,cams,maps,depths);
+    std::vector<std::vector<Work>> jobs(cams.size());
+    std::vector<cv::Vec4f> accum(size*size);
+    std::vector<int> owner(size*size,-1);
+    for (uint32_t i=0;i<g.faces.size();++i) {
+        const auto& f=g.faces[i];
+        raster(layout,i,size,[&](int k,V){owner[k]=int(i);});
+        for (int j=0;j<3;++j) for (const auto& a:picks[f[j]]) if (a.score>0) {
+            auto& list=jobs[a.view];
+            if (list.empty() || list.back().face!=i) list.push_back({i,{}});
+            list.back().weights[j]=float(a.score);
+        }
+    }
+    std::array<double,256> lut;
+    for (int j=0;j<256;++j) lut[j]=linear(j);
+    for (auto i:maps) {
+        if (jobs[i].empty()) continue;
+        const auto& view=project.views[i];
+        auto image=loadImage(view,masks);
+        auto z=depths(i);
+        const auto& camera=cams[i];
+        const auto& k=camera.k;
+        const auto native=k.resized(view.size);
+        const auto [w,h]=view.size;
+        for (const auto& job:jobs[i]) {
+            const auto& f=g.faces[job.face];
+            V q[3];
+            for (int j=0;j<3;++j) q[j]=camera.r*V(g.points[f[j]].position)+camera.t;
+            raster(layout,job.face,size,[&](int idx,V b) {
+                if (owner[idx]!=int(job.face)) return;
+                const double weight=b.dot(V(job.weights));
+                if (weight<=0) return;
+                const V p=q[0]*b[0]+q[1]*b[1]+q[2]*b[2];
+                if (p[2]<=0) return;
+                const double u=p[0]/p[2],v=p[1]/p[2];
+                const double x=native.fx*u+native.cx,y=native.fy*v+native.cy;
+                if (!(x>=0 && x<w-1 && y>=0 && y<h-1)) return;
+                const double mx=k.fx*u+k.cx+.5,my=k.fy*v+k.cy+.5;
+                if (!(mx>=0 && my>=0 && mx<k.size.width && my<k.size.height)) return;
+                const double d=z[size_t(my)*k.size.width+size_t(mx)];
+                if (!(d>0) || std::abs(d/p[2]-1)>.01) return;
+                const size_t a=size_t(y)*w+size_t(x);
+                if (masks && std::min({image.mask[a],image.mask[a+1],image.mask[a+w],image.mask[a+w+1]})<128) return;
+                auto& sum=accum[idx];
+                for (int j=0;j<3;++j) {
+                    auto channel=[&](size_t t){return lut[image.rgb[3*t+j]];};
+                    auto row=[&](size_t t){return std::lerp(channel(t),channel(t+1),x-int(x));};
+                    sum[j]+=float(weight*std::lerp(row(a),row(a+w),y-int(y)));
+                }
+                sum[3]+=float(weight);
+            });
+        }
+    }
+    std::vector<uint8_t> rgb(size*size*3);
+    std::vector<int> boundary;
+    for (size_t i=0;i<g.faces.size();++i) {
+        raster(layout,i,size,[&](int k,V b) {
+            if (owner[k]!=int(i)) return;
+            ++report.texels;
+            const auto sum=accum[k];
+            if (sum[3]>0) ++report.photographic;
+            for (int c=0;c<3;++c) {
+                double fallback=0;
+                for (int j=0;j<3;++j) fallback+=b[j]*lut[g.points[g.faces[i][j]].rgb[c]];
+                rgb[3*k+c]=srgb(sum[3]>0?sum[c]/sum[3]:fallback);
+            }
+            if ((k%size && owner[k-1]<0) || (k%size<size-1 && owner[k+1]<0) ||
+                (k>=size && owner[k-size]<0) || (k<size*(size-1) && owner[k+size]<0)) boundary.push_back(k);
+        });
+    }
+    if (!report.photographic) throw std::runtime_error("No depth-supported photo texels");
+    for (int pass=0;pass<6;++pass) {
+        std::vector<int> next;
+        for (int k:boundary) for (int j:{k-1,k+1,k-size,k+size}) {
+            if (j<0 || j>=size*size || std::abs(j%size-k%size)>1 || owner[j]!=-1) continue;
+            owner[j]=owner[k];
+            std::copy_n(rgb.data()+3*k,3,rgb.data()+3*j);
+            next.push_back(j);
+        }
+        boundary.swap(next);
+    }
+    return rgb;
+}
+void writeGlb(const fs::path& dir,const Geometry& g,const Layout& l) {
+    std::vector<float> attributes;
+    std::array<float,3> low{INFINITY,INFINITY,INFINITY},high{-INFINITY,-INFINITY,-INFINITY};
+    for (size_t i=0;i<l.original.size();++i) {
+        const auto& p=g.points[l.original[i]];
+        for (int k=0;k<3;++k) {
+            float v=k==0?p.position[k]:-p.position[k];
+            low[k]=std::min(low[k],v); high[k]=std::max(high[k],v);
+            attributes.push_back(v);
+        }
+        for (int k=0;k<3;++k) attributes.push_back(float(k==0?p.normal[k]:-p.normal[k]));
+        for (int k=0;k<2;++k) attributes.push_back(float(l.uv[i][k]));
+    }
+    const size_t a=attributes.size()*4,b=l.indices.size()*4,c=fs::file_size(dir/"texture.png");
+    const size_t length=a+b+c,pad=(4-length%4)%4;
+    Json doc=Json::parse(R"({
+      "asset":{"version":"2.0","generator":"UowRum","extras":{"metricScaleKnown":false,"metresPerUnit":1}},
+      "scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+      "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2},"indices":3,"material":0}]}],
+      "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0},"metallicFactor":0,"roughnessFactor":1}}],
+      "textures":[{"source":0,"sampler":0}],"samplers":[{"wrapS":33071,"wrapT":33071}],
+      "images":[{"bufferView":2,"mimeType":"image/png"}]
+    })");
+    doc["buffers"]=Json::array({{{"byteLength",length}}});
+    doc["bufferViews"]=Json::array({
+        {{"buffer",0},{"byteLength",a},{"byteStride",32},{"target",34962}},
+        {{"buffer",0},{"byteOffset",a},{"byteLength",b},{"target",34963}},
+        {{"buffer",0},{"byteOffset",a+b},{"byteLength",c}}});
+    const auto n=l.uv.size();
+    doc["accessors"]=Json::array({
+        {{"bufferView",0},{"componentType",5126},{"count",n},{"type","VEC3"},{"min",low},{"max",high}},
+        {{"bufferView",0},{"byteOffset",12},{"componentType",5126},{"count",n},{"type","VEC3"}},
+        {{"bufferView",0},{"byteOffset",24},{"componentType",5126},{"count",n},{"type","VEC2"}},
+        {{"bufferView",1},{"componentType",5125},{"count",l.indices.size()},{"type","SCALAR"}}});
+    std::string text=doc.dump();
+    while (text.size()%4) text+=' ';
+    const size_t total=28+text.size()+length+pad;
+    if (total>UINT32_MAX) throw std::runtime_error("GLB too large");
+    std::ofstream out(dir/"model.glb",std::ios::binary);
+    out.exceptions(std::ios::badbit|std::ios::failbit);
+    auto word=[&](uint32_t x){out.write(reinterpret_cast<const char*>(&x),4);};
+    word(0x46546c67); word(2); word(uint32_t(total)); word(uint32_t(text.size())); word(0x4e4f534a);
+    out.write(text.data(),text.size());
+    word(uint32_t(length+pad)); word(0x004e4942);
+    out.write(reinterpret_cast<const char*>(attributes.data()),a);
+    out.write(reinterpret_cast<const char*>(l.indices.data()),b);
+    std::ifstream png(dir/"texture.png",std::ios::binary);
+    out<<png.rdbuf();
+    for (size_t i=0;i<pad;++i) out.put(0);
+    if (size_t(out.tellp())!=total) throw std::runtime_error("Incomplete embedded texture");
+    out.close();
+}
+}
+
+TextureReport bake(const Project& project,const std::vector<Camera>& cams,const std::vector<size_t>& maps,
+                   const DepthReader& depths,bool masks,const fs::path& mesh,const fs::path& out,uint32_t size) {
+    const auto g=load(mesh,maps.size());
+    auto layout=unwrap(g,size);
+    TextureReport report{g.faces.size()};
+    auto rgb=paint(project,cams,maps,depths,masks,g,layout,int(size),report);
+    if (!fs::create_directories(out)) throw std::runtime_error("Texture directory exists");
+    writePng(out/"texture.png",{size,size},rgb,3);
+    writeGlb(out,g,layout);
+    std::ofstream file(out/"texture.json");
+    file.exceptions(std::ios::badbit|std::ios::failbit);
+    file<<Json{{"schema",1},{"size",size},{"charts",layout.charts},{"vertices",layout.uv.size()},
+               {"faces",report.faces},{"texels",report.texels},{"photo_texels",report.photographic},
+               {"fallback_texels",report.texels-report.photographic},{"use_masks",masks},
+               {"metric_scale_known",false},{"metres_per_unit",1},{"axes","X,-Y,-Z"}}.dump(2)<<'\n';
+    file.close();
+    return report;
+}
+}

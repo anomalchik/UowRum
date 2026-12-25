@@ -35,6 +35,7 @@ void help() {
   uowrum refine-region PROJECT ALIGN_DIR DEPTH_DIR NEW_DIR X Y WIDTH HEIGHT [--use-masks]
   uowrum refine-series PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--use-masks] [--limit N]
   uowrum mesh PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--refined DIR] [--voxel SIZE] [--min-faces N] [--adaptive [--relief]] [--denoise] [--photo-colors]
+  uowrum texture PROJECT ALIGN_DIR DENSE_DIR MESH_DIR NEW_DIR [--size N]
   uowrum scan PHOTOS [--masks-dir DIR] [--template "{stem}_msk.png"]
   uowrum import PHOTOS NEW_PROJECT [--mode object|turntable]
                 [--masks-dir DIR] [--template "mask_{stem}.png"] [--use-masks]
@@ -153,6 +154,14 @@ int run(const std::vector<std::string>& args) {
                                          ur::pathFromUtf8(args[3]),ur::pathFromUtf8(args[4]),options);
         std::cout<<"Voxel: "<<r.voxel<<"\nVertices: "<<r.vertices<<"\nFaces: "<<r.faces
                  <<"\nComponents: "<<r.components<<'\n';
+        return 0;
+    }
+    if (cmd=="texture" && (args.size()==6 || (args.size()==8 && args[6]=="--size"))) {
+        const auto r=ur::textureMesh(ur::loadProject(ur::pathFromUtf8(args[1])),ur::pathFromUtf8(args[2]),
+            ur::pathFromUtf8(args[3]),ur::pathFromUtf8(args[4]),ur::pathFromUtf8(args[5]),
+            args.size()==8?positiveNumber(args[7]):4096);
+        std::cout<<"Faces: "<<r.faces<<"\nPhoto texels: "<<r.photographic<<" / "<<r.texels
+                 <<"\nScale is arbitrary: 1 reconstruction unit exported as 1 metre.\n";
         return 0;
     }
     if (cmd=="refine-series" && args.size()>=5) {

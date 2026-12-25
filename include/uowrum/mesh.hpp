@@ -18,4 +18,7 @@ struct MeshReport {
 };
 MeshReport reconstructMesh(const Project&,const fs::path& alignment,const fs::path& dense,
                            const fs::path& output,const MeshOptions& options={});
+struct TextureReport { size_t faces{},texels{},photographic{}; };
+TextureReport textureMesh(const Project&,const fs::path& alignment,const fs::path& dense,
+                          const fs::path& mesh,const fs::path& output,size_t resolution=4096);
 }

@@ -8,6 +8,7 @@ Pinned sources and SHA-256 digests: `cmake/Dependencies.cmake`. License files be
 | volk | 1.3.295 | `_deps/volk-src/LICENSE.md` (MIT) |
 | stb_image, stb_image_write | 21866938dc8288aec83f31bb02e655a0d3847cd7 | `_deps/stb-src/LICENSE` (MIT option) |
 | JSON for Modern C++ | v3.12.0 | `_deps/json-src/LICENSE.MIT` |
+| xatlas | f700c7790aaa030e794b52ba7791a05c085faf0c | `_deps/xatlas-src/LICENSE` (MIT); retain the notices in `source/xatlas/xatlas.cpp` for thekla_atlas and Fast-BVH |
 | OpenCV | 4.12.0 (Windows script) | Apache-2.0, `.tools/opencv-4.12.0/LICENSE` relative to repository root |
 
 `tools/opencv.ps1` pins the OpenCV archive and adds an explicit `<iterator>` include to the local `stereo_geom.cpp` for libc++ compatibility. For system OpenCV packages retain the supplied notices for their components.
