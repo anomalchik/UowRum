@@ -87,6 +87,37 @@ def evaluate(root, slanted, masked):
     return statistics.median(errors), correct/edge, sum(e>.05 for e in errors)
 
 
+def check_hull(root):
+    # Real cylinder samples, an exterior point, an interior point and a point
+    # outside every image. The reference mask alone has a horizontal gap.
+    surface = [f"{math.sin(a/10)} 0 {5-math.cos(a/10)} 7 8 9" for a in range(-12,13)]
+    keep = surface + ["0 0 5 4 5 6", "100 0 5 1 2 3"]
+    points = keep + ["1.4 0 5 10 11 12", "-1.4 0 5 13 14 15"]
+    header = (root/"sparse.ply").read_text().splitlines()[:10]
+    header[2] = f"element vertex {len(points)}"
+    source = root/"dense.ply"
+    original = ("\n".join(header+points)+"\n").encode()
+    source.write_bytes(original)
+    out = root/"hull"
+    cmd = [sys.argv[1], "filter-hull", root, root, root, out]
+    assert subprocess.run(cmd, capture_output=True).returncode != 0
+    cmd.append("--use-masks")
+    subprocess.run(cmd, check=True)
+    report = json.loads((out/"hull.json").read_bytes())
+    assert report["input"] == len(points) and report["kept"] == len(keep)
+    assert report["untested"] == 1
+    result = (out/"dense.ply").read_text().splitlines()
+    assert int(result[2].split()[-1]) == len(keep) and result[10:] == keep
+    assert subprocess.run(cmd, capture_output=True).returncode != 0
+    assert source.read_bytes() == original
+    cmd[-2] = root/"bad-header"
+    source.write_bytes(original.replace(b"vertex 29", b"vertex 29 extra"))
+    assert subprocess.run(cmd, capture_output=True).returncode != 0
+    source.write_bytes(original)
+    (root/"mask0.png").unlink()
+    assert subprocess.run(cmd, capture_output=True).returncode != 0
+
+
 for masked in (False, True):
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
@@ -95,3 +126,5 @@ for masked in (False, True):
         refined = evaluate(root, True, masked)
         assert refined[0] < .003 and refined[1] > baseline[1]+.07
         assert refined[2] <= baseline[2]+20 and refined[2] < 150
+        if masked:
+            check_hull(root)

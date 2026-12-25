@@ -24,4 +24,7 @@ DepthReport estimateDepth(const Project&,const fs::path& alignment,size_t refere
 struct DenseReport { size_t maps{},points{}; };
 DenseReport reconstructDense(const Project&,const fs::path& alignment,const fs::path& output,bool useMasks,
                              bool detail=false,bool slanted=false);
+struct HullReport { size_t input{}, kept{}, untested{}; };
+HullReport filterHull(const Project&,const fs::path& alignment,const fs::path& dense,
+                      const fs::path& output);
 }

@@ -399,4 +399,92 @@ DenseReport reconstructDense(const Project& project,const fs::path& alignment,co
     summary.close();
     return result;
 }
+
+HullReport filterHull(const Project& project,const fs::path& alignment,const fs::path& dense,
+                      const fs::path& out) {
+    if (fs::exists(out)) throw std::runtime_error("Choose a new hull directory");
+#ifdef __MINGW32__
+    cv::setNumThreads(1);
+#endif
+    std::ifstream cameras(alignment/"cameras.json");
+    const auto cams=readCameras(project,Json::parse(cameras),true);
+    std::ifstream input(dense/"dense.ply",std::ios::binary);
+    std::string line;
+    auto expect=[&](const std::string& text) {
+        if (!std::getline(input,line) || line!=text) throw std::runtime_error("Expected UowRum dense PLY");
+    };
+    expect("ply");
+    expect("format ascii 1.0");
+    HullReport report;
+    std::string element,vertexType,extra;
+    std::getline(input,line);
+    std::istringstream countLine(line);
+    if (!(countLine>>element>>vertexType>>report.input) || countLine>>extra ||
+        element!="element" || vertexType!="vertex" || report.input==0 ||
+        report.input>fs::file_size(dense/"dense.ply")/12)
+        throw std::runtime_error("Invalid dense vertex count");
+    for (auto name : {"x","y","z"}) expect(std::string("property double ")+name);
+    for (auto name : {"red","green","blue"}) expect(std::string("property uchar ")+name);
+    expect("end_header");
+
+    // One bit per mask pixel. A small dilation tolerates uncertain boundaries.
+    std::vector<std::vector<bool>> masks(cams.size());
+    size_t active=0;
+    for (size_t i=0;i<cams.size();++i) {
+        if (!cams[i].active) continue;
+        const auto& view=project.views[i];
+        auto raw=loadMask(view);
+        const auto [w,h]=cams[i].k.size;
+        cv::Mat mask;
+        cv::resize(cv::Mat(int(view.size.height),int(view.size.width),CV_8U,raw.data()),mask,
+                   cv::Size(int(w),int(h)),0,0,cv::INTER_AREA);
+        cv::dilate(mask,mask,cv::Mat(),cv::Point(-1,-1),2);
+        masks[i].resize(mask.total());
+        for (size_t j=0;j<mask.total();++j) masks[i][j]=mask.data[j]>=128;
+        ++active;
+    }
+    if (active<3) throw std::runtime_error("Need three registered mask views");
+    if (!fs::create_directories(out)) throw std::runtime_error("Hull directory exists");
+    auto cloud=outputFile(out/"dense.ply");
+    cloud<<"ply\nformat ascii 1.0\nelement vertex ";
+    const auto pos=cloud.tellp();
+    cloud<<std::string(20,' ');
+    properties(cloud);
+    for (size_t n=0;n<report.input;++n) {
+        V p;
+        int red,green,blue;
+        if (!std::getline(input,line)) throw std::runtime_error("Incomplete dense cloud");
+        std::istringstream row(line);
+        if (!(row>>p[0]>>p[1]>>p[2]>>red>>green>>blue) || row>>extra ||
+            !std::isfinite(cv::norm(p)) || std::min({red,green,blue})<0 || std::max({red,green,blue})>255)
+            throw std::runtime_error("Invalid dense vertex");
+        size_t seen=0,miss=0;
+        for (size_t i=0;i<cams.size();++i) {
+            const auto& cam=cams[i];
+            if (!cam.active) continue;
+            const V q=cam.r*p+cam.t;
+            if (!(q[2]>0)) continue;
+            const auto& k=cam.k;
+            const double x=k.fx*q[0]/q[2]+k.cx+.5,y=k.fy*q[1]/q[2]+k.cy+.5;
+            if (!(x>=0 && y>=0 && x<k.size.width && y<k.size.height)) continue;
+            ++seen;
+            if (!masks[i][size_t(y)*k.size.width+size_t(x)]) ++miss;
+            if (miss>=2 && seen>=3) break;
+        }
+        if (seen<3) ++report.untested;
+        else if (miss>=2) continue;
+        cloud<<line<<'\n';
+        ++report.kept;
+    }
+    if (std::getline(input,line) || !input.eof()) throw std::runtime_error("Unexpected dense cloud data");
+    cloud.seekp(pos);
+    cloud<<report.kept;
+    cloud.close();
+    auto summary=outputFile(out/"hull.json");
+    summary<<Json{{"schema",1},{"input",report.input},{"kept",report.kept},{"untested",report.untested},
+                  {"registered",active},{"mask_max_side",1600},{"margin_pixels",2},
+                  {"min_views",3},{"reject_misses",2}}.dump(2)<<'\n';
+    summary.close();
+    return report;
+}
 }
