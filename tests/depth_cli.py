@@ -98,16 +98,69 @@ with tempfile.TemporaryDirectory() as temp:
     fused = read_cloud(dense / "dense.ply")
     assert report["points"] == len(fused) and len(fused) > 8000
     assert sum(abs(p[2]-4) < 0.02 for p in fused) > 0.99*len(fused)
+    run("depth", root, root, "1", root/"no-masks", "--guide-depth", ok=False)
+    run("dense",root,root,root/"no-dense-masks","--guide-depth",ok=False)
+    assert not (root/"no-dense-masks").exists()
+    # A period of three pixels produces a second depth peak at disparity 35
+    # for a true shift of 32. Two side silhouettes constrain world Z to 4.
+    with tempfile.TemporaryDirectory() as other:
+        scene = Path(other)
+        shifted, poses = [], []
+        pattern = Image.new("RGB", (w+128,h))
+        for y in range(h):
+            for x in range(w+128):
+                v = (20,120,240)[(x+y*y)%3] if y < 65 else rng.randrange(256)
+                pattern.putpixel((x,y), (v,v,v))
+        for i,shift in enumerate((0,32,-32,64,0,0)):
+            photo,mask = f"p{i}.png",f"m{i}.png"
+            pattern.crop((64+shift,0,64+shift+w,h)).save(scene/photo)
+            m = Image.new("L",(w,h),255 if i<4 else 0)
+            cam = dict(cameras[0],frame=i+1,file=photo,t=[-shift*z/focal,0,1])
+            if i>=4:
+                sign = 1 if i==4 else -1
+                cam.update(R=[0,0,sign,1,0,0,0,sign,0],t=[-4*sign,0,6])
+                m.paste(255,(76,0,79,h))
+            m.save(scene/mask)
+            poses.append(cam)
+            shifted.append(dict(views[0],photo=photo,mask=mask))
+        (scene/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=shifted)))
+        (scene/"cameras.json").write_text(json.dumps(dict(doc,cameras=poses)))
+        (scene/"sparse.ply").write_bytes((root/"sparse.ply").read_bytes())
+        with (scene/"tracks.csv").open("w") as tracks:
+            tracks.write("point,frame,feature,x,y\n")
+            for n,(x,y) in enumerate(coords):
+                for i,shift in enumerate((0,32,-32,64)):
+                    if 0 <= x-shift < w:
+                        tracks.write(f"{n},{i+1},{n},{x-shift},{y}\n")
+        for mode in ("plain","guided","one-side"):
+            if mode=="one-side":
+                Image.new("L",(w,h),255).save(scene/"m5.png")
+            dest = scene/mode
+            options = [] if mode=="plain" else ["--guide-depth"]
+            run("depth",scene,scene,"1",dest,"--use-masks",*options)
+            meta = json.loads((dest/"depth.json").read_bytes())
+            samples = pfm(dest/"depth.pfm")
+            recovered = [row[x] for row in samples[6:60] for x in range(72,110) if row[x]]
+            print(mode,meta["ambiguous_pairs"],meta["guided_valid"],len(recovered))
+            if mode=="guided":
+                assert meta["guided_valid"] > 1000 and len(recovered)>1500
+                assert max(abs(d-z) for d in recovered)<.01
+                assert all(a==b for old,new in zip(plain,samples) for a,b in zip(old,new) if a)
+            else:
+                assert meta["guided_valid"]==0 and not recovered
+            if mode=="plain":
+                plain = samples
     # With only two sources, the detail mode requires agreement of both.
     track_file = root / "tracks.csv"
     original_tracks = track_file.read_bytes()
     track_file.write_text("\n".join(row for row in track_file.read_text().splitlines()
                                     if row.split(",")[1] != "4"))
     run("depth", root, root, "1", root / "two-standard", ok=False)
-    run("dense", root, root, root / "two", "--detail", "--use-masks")
+    run("dense", root, root, root / "two", "--detail", "--use-masks", "--guide-depth")
     two = json.loads((root / "two/frame-1/depth.json").read_bytes())
     assert sorted(two["sources"]) == [2, 3] and two["detail"]
-    assert json.loads((root / "two/dense.json").read_bytes())["maps"] == 3
+    summary = json.loads((root / "two/dense.json").read_bytes())
+    assert summary["maps"] == 3 and summary["guide_depth"] and two["guide_depth"]
     two_tracks = track_file.read_text()
     for common in (5, 6):
         track_file.write_text("\n".join(row for row in two_tracks.splitlines()
@@ -137,9 +190,9 @@ with tempfile.TemporaryDirectory() as temp:
     assert len(errors)>150000 and statistics.median(errors)<0.005
     angled = root / "high-slanted"
     run("depth", root, root, "1", angled, "--slanted", "--slanted", ok=False)
-    run("depth", root, root, "1", angled, "--slanted", "--detail", "--use-masks")
+    run("depth", root, root, "1", angled, "--slanted", "--detail", "--use-masks", "--guide-depth")
     info = json.loads((angled / "depth.json").read_bytes())
-    assert info["slanted"] and info["detail"] and len(info["sources"]) == 2
+    assert info["slanted"] and info["detail"] and info["guide_depth"] and len(info["sources"]) == 2
     refined = pfm(angled / "depth.pfm", w*scale,h*scale)
     assert all(not any(row[:30*scale]) for row in refined)
     errors = [abs(value-z) for row in refined for value in row if value]

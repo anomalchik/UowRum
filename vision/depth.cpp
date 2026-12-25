@@ -193,8 +193,51 @@ std::vector<float> reduce(std::vector<float>& input,Size size,Size low) {
     return {small.ptr<float>(),small.ptr<float>()+small.total()};
 }
 
+enum class HullVote { Unknown, Inside, Outside };
+struct HullView { Camera camera; std::vector<bool> mask; };
+using Hull=std::vector<HullView>;
+
+Hull buildHull(const Project& project,const std::vector<Camera>& cams,bool masks) {
+    if (!masks) throw std::invalid_argument("--guide-depth requires --use-masks");
+#ifdef __MINGW32__
+    cv::setNumThreads(1);
+#endif
+    Hull hull;
+    for (size_t i=0;i<cams.size();++i) {
+        if (!cams[i].active) continue;
+        const auto& view=project.views[i];
+        auto raw=loadMask(view);
+        auto cam=cams[i];
+        cam.k=cam.k.resized(workingSize(view.size,true));
+        const auto [w,h]=cam.k.size;
+        cv::Mat mask;
+        cv::resize(cv::Mat(int(view.size.height),int(view.size.width),CV_8U,raw.data()),mask,
+                   cv::Size(int(w),int(h)),0,0,cv::INTER_AREA);
+        cv::dilate(mask,mask,cv::Mat(),cv::Point(-1,-1),2);
+        auto& bits=hull.emplace_back(HullView{cam,std::vector<bool>(mask.total())}).mask;
+        for (size_t j=0;j<mask.total();++j) bits[j]=mask.data[j]>=128;
+    }
+    if (hull.size()<3) throw std::runtime_error("Need three registered mask views");
+    return hull;
+}
+
+HullVote classify(const Hull& hull,V p) {
+    size_t seen=0,miss=0;
+    for (const auto& [cam,mask] : hull) {
+        const V q=cam.r*p+cam.t;
+        if (!(q[2]>0)) continue;
+        const auto& k=cam.k;
+        const double x=k.fx*q[0]/q[2]+k.cx+.5,y=k.fy*q[1]/q[2]+k.cy+.5;
+        if (!(x>=0 && y>=0 && x<k.size.width && y<k.size.height)) continue;
+        ++seen;
+        if (!mask[size_t(y)*k.size.width+size_t(x)]) ++miss;
+        if (miss>=2 && seen>=3) return HullVote::Outside;
+    }
+    return seen<3?HullVote::Unknown:HullVote::Inside;
+}
+
 DepthReport compute(const Project& project,const std::vector<Camera>& cams,Support& support,size_t ref,
-                    const fs::path& out,bool masks,bool single,bool detail,bool slanted) {
+                    const fs::path& out,bool masks,bool single,bool detail,bool slanted,const Hull& hull) {
     static_assert(std::endian::native==std::endian::little && sizeof(float)==4);
     if (fs::exists(out)) throw std::runtime_error("Choose a new depth directory");
 #ifdef __MINGW32__
@@ -246,7 +289,21 @@ DepthReport compute(const Project& project,const std::vector<Camera>& cams,Suppo
         smooth(reference);
         for (size_t i=0;i<selected.size();++i) smooth(images[i]);
     }
-    auto map=sweepGpu(size,reference,sources,nearZ,farZ,prior,slanted?float(a.k.fx):0.f);
+    auto map=sweepGpu(size,reference,sources,nearZ,farZ,prior,slanted?float(a.k.fx):0.f,!hull.empty());
+    size_t ambiguous=0,guided=0;
+    for (size_t i=0;i<map.ambiguous.size();++i) {
+        const auto [z1,s1,z2,s2]=map.ambiguous[i];
+        if (!(z1>0)) continue;
+        ++ambiguous;
+        const auto one=classify(hull,world(a,i,z1)),two=classify(hull,world(a,i,z2));
+        if (one==HullVote::Inside && two==HullVote::Outside) {
+            map.z[i]=z1;
+            map.confidence[i]=s1;
+        } else if (s2>0 && two==HullVote::Inside && one==HullVote::Outside) {
+            map.z[i]=z2;
+            map.confidence[i]=s2;
+        }
+    }
     const auto original=map.z;
     size_t valid=0;
     for (size_t i=0;i<original.size();++i) if (original[i]>0) {
@@ -255,7 +312,10 @@ DepthReport compute(const Project& project,const std::vector<Camera>& cams,Suppo
         for (int y=-1;y<=1;++y) for (int x=-1;x<=1;++x)
             support+=std::abs(original[i+y*int(w)+x]-original[i])<0.02f*original[i];
         if (support<5) map.z[i]=map.confidence[i]=0;
-        else ++valid;
+        else {
+            ++valid;
+            if (!map.ambiguous.empty() && map.ambiguous[i][0]>0) ++guided;
+        }
     }
     if (!valid) throw UnsupportedView("No reliable depths");
     if (!fs::create_directories(out)) throw std::runtime_error("Depth directory exists");
@@ -279,6 +339,7 @@ DepthReport compute(const Project& project,const std::vector<Camera>& cams,Suppo
     auto frames=selected;
     for (auto& frame : frames) ++frame;
     report<<Json{{"schema",1},{"reference",ref+1},{"sources",frames},{"detail",detail},{"slanted",slanted},
+        {"guide_depth",!hull.empty()},{"ambiguous_pairs",ambiguous},{"guided_valid",guided},
         {"refinement_planes",prior.empty()?0:25},{"fallback_planes",prior.empty()?0:191},
         {"width",w},{"height",h},{"fx",a.k.fx},{"fy",a.k.fy},{"cx",a.k.cx},{"cy",a.k.cy},
         {"near",nearZ},{"far",farZ},{"planes",96},{"valid",valid},{"use_masks",masks}}.dump(2)<<'\n';
@@ -317,16 +378,18 @@ std::optional<size_t> confirm(const Camera& a,const Camera& b,V p,Pixel pixel,
 }
 
 DepthReport estimateDepth(const Project& project,const fs::path& alignment,size_t ref,
-                          const fs::path& out,bool masks,bool detail,bool slanted) {
+                          const fs::path& out,bool masks,bool detail,bool slanted,bool guideDepth) {
     if (ref>=project.views.size()) throw std::invalid_argument("Invalid reference frame");
     std::ifstream file(alignment/"cameras.json");
     const auto doc=Json::parse(file);
     const auto cams=readCameras(project,doc,detail);
     auto support=readSupport(alignment,cams,doc.at("points"));
-    return compute(project,cams,support[ref],ref,out,masks,true,detail,slanted);
+    const auto hull=guideDepth?buildHull(project,cams,masks):Hull{};
+    return compute(project,cams,support[ref],ref,out,masks,true,detail,slanted,hull);
 }
 
-DenseReport reconstructDense(const Project& project,const fs::path& alignment,const fs::path& out,bool masks,bool detail,bool slanted) {
+DenseReport reconstructDense(const Project& project,const fs::path& alignment,const fs::path& out,bool masks,
+                             bool detail,bool slanted,bool guideDepth) {
     if (fs::exists(out)) throw std::runtime_error("Choose a new dense directory");
     std::ifstream f(alignment/"cameras.json");
     const auto doc=Json::parse(f);
@@ -334,6 +397,7 @@ DenseReport reconstructDense(const Project& project,const fs::path& alignment,co
     if (masks) for (const auto& view : project.views)
         if (!view.mask) throw std::runtime_error("Missing object mask");
     auto support=readSupport(alignment,cams,doc.at("points"));
+    const auto hull=guideDepth?buildHull(project,cams,masks):Hull{};
     if (!fs::create_directories(out)) throw std::runtime_error("Dense directory exists");
     auto folder=[&](size_t i){return out/("frame-"+std::to_string(i+1));};
     std::vector<DepthReport> reports(cams.size());
@@ -342,7 +406,7 @@ DenseReport reconstructDense(const Project& project,const fs::path& alignment,co
     Json skipped=Json::array();
     for (size_t i=0;i<cams.size();++i) {
         try {
-            reports[i]=compute(project,cams,support[i],i,folder(i),masks,false,detail,slanted);
+            reports[i]=compute(project,cams,support[i],i,folder(i),masks,false,detail,slanted,hull);
             const auto [w,h]=reports[i].size;
             used[i].resize(w*h);
             ++result.maps;
@@ -395,7 +459,8 @@ DenseReport reconstructDense(const Project& project,const fs::path& alignment,co
     if (!result.points) throw std::runtime_error("No mutually consistent depth pixels");
     auto summary=outputFile(out/"dense.json");
     summary<<Json{{"schema",1},{"maps",result.maps},{"points",result.points},
-                  {"skipped",skipped},{"use_masks",masks},{"detail",detail},{"slanted",slanted}}.dump(2)<<'\n';
+                  {"skipped",skipped},{"use_masks",masks},{"detail",detail},{"slanted",slanted},
+                  {"guide_depth",guideDepth}}.dump(2)<<'\n';
     summary.close();
     return result;
 }
@@ -427,23 +492,7 @@ HullReport filterHull(const Project& project,const fs::path& alignment,const fs:
     for (auto name : {"red","green","blue"}) expect(std::string("property uchar ")+name);
     expect("end_header");
 
-    // One bit per mask pixel. A small dilation tolerates uncertain boundaries.
-    std::vector<std::vector<bool>> masks(cams.size());
-    size_t active=0;
-    for (size_t i=0;i<cams.size();++i) {
-        if (!cams[i].active) continue;
-        const auto& view=project.views[i];
-        auto raw=loadMask(view);
-        const auto [w,h]=cams[i].k.size;
-        cv::Mat mask;
-        cv::resize(cv::Mat(int(view.size.height),int(view.size.width),CV_8U,raw.data()),mask,
-                   cv::Size(int(w),int(h)),0,0,cv::INTER_AREA);
-        cv::dilate(mask,mask,cv::Mat(),cv::Point(-1,-1),2);
-        masks[i].resize(mask.total());
-        for (size_t j=0;j<mask.total();++j) masks[i][j]=mask.data[j]>=128;
-        ++active;
-    }
-    if (active<3) throw std::runtime_error("Need three registered mask views");
+    const auto hull=buildHull(project,cams,true);
     if (!fs::create_directories(out)) throw std::runtime_error("Hull directory exists");
     auto cloud=outputFile(out/"dense.ply");
     cloud<<"ply\nformat ascii 1.0\nelement vertex ";
@@ -458,21 +507,9 @@ HullReport filterHull(const Project& project,const fs::path& alignment,const fs:
         if (!(row>>p[0]>>p[1]>>p[2]>>red>>green>>blue) || row>>extra ||
             !std::isfinite(cv::norm(p)) || std::min({red,green,blue})<0 || std::max({red,green,blue})>255)
             throw std::runtime_error("Invalid dense vertex");
-        size_t seen=0,miss=0;
-        for (size_t i=0;i<cams.size();++i) {
-            const auto& cam=cams[i];
-            if (!cam.active) continue;
-            const V q=cam.r*p+cam.t;
-            if (!(q[2]>0)) continue;
-            const auto& k=cam.k;
-            const double x=k.fx*q[0]/q[2]+k.cx+.5,y=k.fy*q[1]/q[2]+k.cy+.5;
-            if (!(x>=0 && y>=0 && x<k.size.width && y<k.size.height)) continue;
-            ++seen;
-            if (!masks[i][size_t(y)*k.size.width+size_t(x)]) ++miss;
-            if (miss>=2 && seen>=3) break;
-        }
-        if (seen<3) ++report.untested;
-        else if (miss>=2) continue;
+        const auto vote=classify(hull,p);
+        if (vote==HullVote::Unknown) ++report.untested;
+        else if (vote==HullVote::Outside) continue;
         cloud<<line<<'\n';
         ++report.kept;
     }
@@ -482,7 +519,7 @@ HullReport filterHull(const Project& project,const fs::path& alignment,const fs:
     cloud.close();
     auto summary=outputFile(out/"hull.json");
     summary<<Json{{"schema",1},{"input",report.input},{"kept",report.kept},{"untested",report.untested},
-                  {"registered",active},{"mask_max_side",1600},{"margin_pixels",2},
+                  {"registered",hull.size()},{"mask_max_side",1600},{"margin_pixels",2},
                   {"min_views",3},{"reject_misses",2}}.dump(2)<<'\n';
     summary.close();
     return report;

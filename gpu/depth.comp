@@ -4,7 +4,7 @@ layout(push_constant) uniform Params { uint width; uint heightAndRow; } args;
 layout(std430,binding=0) buffer Data {
     vec4 range; // first inverse depth, step, source count, refinement flag
     vec4 rows[9];
-    vec4 options; // focal length in pixels for slanted refinement, zero disables it
+    vec4 options; // slanted focal length (zero disables), collect ambiguous peaks
     float data[]; // reference, three source slots, depth, confidence, optional prior
 };
 
@@ -50,6 +50,8 @@ void main() {
     int n=size.x*size.y, id=p.y*size.x+p.x;
     data[4*n+id]=0;
     data[5*n+id]=0;
+    int pairOffset=(range.w>0.?7:6)*n+4*id;
+    if (options.y>0.) for(int k=0;k<4;k++) data[pairOffset+k]=0.;
     int stride=range.w>0. ? 3 : 1;
     if (any(lessThan(p,ivec2(2*stride))) || any(greaterThanEqual(p,size-2*stride))) return;
     float sum=0,sq=0;
@@ -77,15 +79,23 @@ void main() {
         }
     }
     float best=-1,runner=-1,left=-1,mid=-1,peak=0;
+    float third=-1,secondPeak=0;
     for (int i=0;i<planes;i++) {
         float invZ=first+float(i)*stepZ;
         float score=similarity(p,invZ,sum/25.,norm2,size,vec2(0));
         if (i>=2 && mid>left && mid>=score) {
+            float at=float(i-1)+0.5*(score-left)/max(1e-7,(mid-left)+(mid-score));
             if (mid>best) {
+                third=runner;
+                secondPeak=peak;
                 runner=best;
                 best=mid;
-                peak=float(i-1)+0.5*(score-left)/max(1e-7,(mid-left)+(mid-score));
-            } else runner=max(runner,mid);
+                peak=at;
+            } else if (mid>runner) {
+                third=runner;
+                runner=mid;
+                secondPeak=at;
+            } else third=max(third,mid);
         }
         left=mid;
         mid=score;
@@ -111,5 +121,10 @@ void main() {
     if (best>=0.8 && best-runner>=0.04) {
         data[4*n+id]=1./(first+peak*stepZ);
         data[5*n+id]=best;
+    } else if (options.y>0. && best>=0.8 && best-third>=0.04) {
+        data[pairOffset]=1./(first+peak*stepZ);
+        data[pairOffset+1]=best;
+        data[pairOffset+2]=1./(first+secondPeak*stepZ);
+        if (runner>=0.8 && runner-third>=0.04) data[pairOffset+3]=runner;
     }
 }

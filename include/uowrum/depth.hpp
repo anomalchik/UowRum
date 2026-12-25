@@ -11,19 +11,23 @@ struct SweepSource {
 };
 struct DepthMap {
     std::vector<float> z, confidence;
+    // Optional unresolved peaks: first Z, score, second Z, score (zero if ineligible).
+    std::vector<std::array<float,4>> ambiguous;
 };
 DepthMap sweepGpu(Size,std::span<const float> reference,std::span<const SweepSource>,
-                  float nearZ,float farZ,std::span<const float> prior={},float slantFocal=0);
+                  float nearZ,float farZ,std::span<const float> prior={},float slantFocal=0,
+                  bool collectPeaks=false);
 struct DepthReport {
     Size size;
     std::vector<size_t> sources; // zero-based frame indices
     size_t valid{};
 };
 DepthReport estimateDepth(const Project&,const fs::path& alignment,size_t reference,
-                          const fs::path& output,bool useMasks,bool detail=false,bool slanted=false);
+                          const fs::path& output,bool useMasks,bool detail=false,bool slanted=false,
+                          bool guideDepth=false);
 struct DenseReport { size_t maps{},points{}; };
 DenseReport reconstructDense(const Project&,const fs::path& alignment,const fs::path& output,bool useMasks,
-                             bool detail=false,bool slanted=false);
+                             bool detail=false,bool slanted=false,bool guideDepth=false);
 struct HullReport { size_t input{}, kept{}, untested{}; };
 HullReport filterHull(const Project&,const fs::path& alignment,const fs::path& dense,
                       const fs::path& output);

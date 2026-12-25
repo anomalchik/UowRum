@@ -228,7 +228,7 @@ struct Context {
 }
 
 DepthMap sweepGpu(Size size,std::span<const float> reference,std::span<const SweepSource> sources,
-                  float nearZ,float farZ,std::span<const float> prior,float slantFocal) {
+                  float nearZ,float farZ,std::span<const float> prior,float slantFocal,bool collectPeaks) {
     const auto [w,h]=size;
     if (w<8 || h<8 || w>1600 || h>1600 || !(nearZ>0 && nearZ<farZ && std::isfinite(farZ)))
         throw std::invalid_argument("Invalid sweep dimensions or depth range");
@@ -237,7 +237,8 @@ DepthMap sweepGpu(Size size,std::span<const float> reference,std::span<const Swe
         !(slantFocal>=0 && std::isfinite(slantFocal)))
         throw std::invalid_argument("Invalid sweep inputs");
     constexpr size_t header=44;
-    const size_t bytes=(header+(prior.empty()?6:7)*n)*sizeof(float);
+    const size_t channels=(prior.empty()?6:7)+(collectPeaks?4:0);
+    const size_t bytes=(header+channels*n)*sizeof(float);
     std::lock_guard lock(dispatchGuard);
     Context ctx;
     ctx.init(bytes);
@@ -251,6 +252,7 @@ DepthMap sweepGpu(Size size,std::span<const float> reference,std::span<const Swe
     data[3]=prior.empty()?0.f:1.f;
     if (!(data[1]>0 && std::isfinite(data[1]))) throw std::invalid_argument("Invalid inverse depth");
     data[40]=slantFocal;
+    data[41]=collectPeaks?1.f:0.f;
     std::copy(reference.begin(),reference.end(),data+header);
     if (!prior.empty()) std::copy(prior.begin(),prior.end(),data+header+6*n);
     for (size_t i=0;i<sources.size();++i) {
@@ -263,7 +265,13 @@ DepthMap sweepGpu(Size size,std::span<const float> reference,std::span<const Swe
     const uint32_t rows=prior.empty()?32:8;
     for (uint32_t y=0;y<h;y+=rows) ctx.run(w,h|(y<<16),(w+7)/8,rows/8);
     const auto z=data+header+4*n;
-    return {{z,z+n},{z+n,z+2*n}};
+    DepthMap result{{z,z+n},{z+n,z+2*n},{}};
+    if (collectPeaks) {
+        result.ambiguous.resize(n);
+        static_assert(sizeof(std::array<float,4>)==4*sizeof(float));
+        std::memcpy(result.ambiguous.data(),data+header+(channels-4)*n,4*n*sizeof(float));
+    }
+    return result;
 }
 
 DeviceInfo applyMask(std::span<uint32_t> pixels,bool invert,uint32_t maxBufferBytes) {
