@@ -285,7 +285,7 @@ DepthMap sweepGpu(Size size,std::span<const float> reference,std::span<const Swe
 }
 
 std::vector<float> gapsGpu(Size size,float focal,const std::array<GapView,3>& views,
-                           std::span<const std::array<float,3>> queries) {
+                           std::span<const std::array<float,3>> queries,bool shadows) {
     const auto [w,h]=size;
     if (w<13 || h<13 || uint64_t(w)*h>32000000 || queries.size()>2560000 ||
         !(focal>0 && std::isfinite(focal))) throw std::invalid_argument("Invalid gap dimensions");
@@ -295,7 +295,8 @@ std::vector<float> gapsGpu(Size size,float focal,const std::array<GapView,3>& vi
     for (const auto& view:views) if (view.pixels.size()!=w*h) throw std::invalid_argument("Invalid gap image");
     if (queries.empty()) return {};
     const uint32_t stride=(w*h+3)/4;
-    const size_t bytes=(28+3*stride+4*queries.size())*4;
+    constexpr size_t header=29;
+    const size_t bytes=(header+3*stride+4*queries.size())*4;
     std::lock_guard lock(dispatchGuard);
     Context ctx;
     ctx.init(bytes);
@@ -304,11 +305,12 @@ std::vector<float> gapsGpu(Size size,float focal,const std::array<GapView,3>& vi
     ctx.createCommands();
     auto data=static_cast<uint32_t*>(ctx.mapped);
     data[24]=w; data[25]=h; data[26]=stride; data[27]=std::bit_cast<uint32_t>(focal);
+    data[28]=shadows;
     for (size_t i=0;i<3;++i) {
         if (i) std::memcpy(data+12*(i-1),views[i].warp.data(),48);
-        std::memcpy(data+28+i*stride,views[i].pixels.data(),w*h);
+        std::memcpy(data+header+i*stride,views[i].pixels.data(),w*h);
     }
-    auto items=data+28+3*stride;
+    auto items=data+header+3*stride;
     const auto n=uint32_t(queries.size());
     for (uint32_t i=0;i<n;++i) std::memcpy(items+4*i,queries[i].data(),12);
     for (uint32_t i=0;i<n;i+=2048) ctx.run(i,n,std::min(2048u,n-i));

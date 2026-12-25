@@ -5,11 +5,17 @@ layout(push_constant) uniform Params { uint start; uint count; } args;
 layout(std430,binding=0) buffer Data {
     vec4 rows[6];
     uvec4 config; // width, height, words per image, focal length bits
+    uint shadows;
     uint words[];
 };
 shared float scores[128];
 shared float patchValues[25];
 shared float variance;
+float floorVariance(float sum) {
+    if (shadows==0u) return 100.;
+    float sigma=mix(1.2,2.,smoothstep(32.,96.,sum/25.));
+    return 25.*sigma*sigma;
+}
 float intensity(uint view,ivec2 p) {
     uint i=uint(p.y)*config.x+uint(p.x);
     return float((words[view*config.z+i/4]>>((i%4)*8))&255u);
@@ -35,7 +41,7 @@ float corr(uint view,vec2 uv,float invZ,vec2 slope) {
         prod+=patchValues[k]*val;
     }
     float norm=sq-sum*sum/25.;
-    return norm>=100. ? clamp(prod*inversesqrt(variance*norm),-1.,1.) : -1.;
+    return norm>=floorVariance(sum) ? clamp(prod*inversesqrt(variance*norm),-1.,1.) : -1.;
 }
 void main() {
     uint lane=gl_LocalInvocationIndex;
@@ -56,12 +62,13 @@ void main() {
             sq+=v*v;
         }
         for(int k=0;k<25;k++) patchValues[k]-=sum/25.;
-        variance=valid?sq-sum*sum/25.:0.;
+        float norm=sq-sum*sum/25.;
+        variance=valid && norm>=floorVariance(sum)?norm:0.;
     }
     barrier();
     float invZ=(1.+(float(lane)-64.)*.000625)/prior;
     float best=-1.;
-    if (variance>=100.) for(int k=0;k<25;k++) {
+    if (variance>0.) for(int k=0;k<25;k++) {
         float theta=float(k)*(k<=8?.7853981634:.3926990817);
         vec2 slope=vec2(cos(theta),sin(theta))*(k==0?0.:(k<=8?1.35:2.7))*invZ/uintBitsToFloat(config.w);
         float a=corr(1,uv,invZ,slope);

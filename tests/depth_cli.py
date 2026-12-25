@@ -283,6 +283,28 @@ with tempfile.TemporaryDirectory() as temp:
         assert 330<=u<440 and 180<=v<260 and not 300<=(u+.5)*lw/(w*scale)<312
         pixels.add((u,v))
     assert len(pixels)==len(patch) and depth_file.read_bytes()==prior
+    # Native search inherits the map's contrast policy, including for
+    # reverse confirmation. Missing metadata must keep the previous floor.
+    weak = native.point(lambda v: 12+v//13)
+    for view,shift in zip(views,shifts):
+        left = (32+shift)*scale
+        weak.crop((left,0,left+w*scale,h*scale)).convert("RGB").save(root/view["photo"])
+    sizes=[]
+    for enabled in (False,True):
+        settings=dict(low_info)
+        settings.pop("shadows")
+        if enabled:
+            settings["shadows"]=True
+        (low/"depth.json").write_text(json.dumps(settings))
+        dest=root/f"weak-native-{enabled}"
+        run("refine-region",root,root,low,dest,"330","180","110","80","--use-masks")
+        assert json.loads((dest/"region.json").read_bytes())["shadows"]==enabled
+        pts=read_cloud(dest/"region.ply")
+        sizes.append(len(pts))
+        if enabled:
+            assert len(pts)>500 and statistics.median(abs(p[2]-4) for p in pts)<.01
+    assert sizes[1]>2*sizes[0],sizes
+    (low/"depth.json").write_text(json.dumps(low_info))
     for rect in [("-1","0","1","1"),("0","0","0","1"),("774","0","2","1"),
                  ("0","0","775","400"),("1","0","4294967295","1")]:
         run("refine-region",root,root,low,root/"invalid-region",*rect,"--use-masks",ok=False)

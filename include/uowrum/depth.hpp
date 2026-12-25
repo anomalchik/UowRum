@@ -10,7 +10,7 @@ struct GapView {
 };
 // Queries: native pixel x, y, approximate Z. Returns Z or zero.
 std::vector<float> gapsGpu(Size,float focal,const std::array<GapView,3>&,
-                           std::span<const std::array<float,3>> queries);
+                           std::span<const std::array<float,3>> queries,bool shadows=false);
 struct DepthRegion { uint32_t x,y,width,height; };
 size_t refineGaps(const Project&,const fs::path& alignment,const fs::path& depth,
                   const fs::path& output,bool useMasks,std::optional<DepthRegion> region={});

@@ -462,6 +462,7 @@ size_t refineGaps(const Project& project,const fs::path& alignment,const fs::pat
                 sum.at<float>(y,x)/count.at<float>(y,x));
         }
     }
+    const bool shadows=meta.value("shadows",false);
     auto search=[&](size_t j,const std::vector<Query>& rays) {
         std::array<GapView,3> views;
         const auto& a=cams[frames[j]];
@@ -469,7 +470,7 @@ size_t refineGaps(const Project& project,const fs::path& alignment,const fs::pat
             const auto b=(j+l)%3;
             views[l]={warp(a,cams[frames[b]]),{gray[b].data,size_t(w)*h}};
         }
-        return gapsGpu(raw,float(a.k.fx),views,rays);
+        return gapsGpu(raw,float(a.k.fx),views,rays,shadows);
     };
     auto measured=search(0,queries);
     const auto& a=cams[ref];
@@ -509,6 +510,7 @@ size_t refineGaps(const Project& project,const fs::path& alignment,const fs::pat
         {"width",w},{"height",h},{"use_masks",masks},{"queries",queries.size()},
         {"matched",std::count_if(measured.begin(),measured.end(),[](float d){return d>0;})},
         {"points",points}};
+    info["shadows"]=shadows;
     if (region) info["region"]={region->x,region->y,region->width,region->height};
     report<<info.dump(2)<<'\n';
     report.close();
