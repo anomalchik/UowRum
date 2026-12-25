@@ -121,6 +121,47 @@ def check_hull(root):
     assert subprocess.run(cmd, capture_output=True).returncode != 0
 
 
+def check_gaps(root):
+    # Remove a strip of measured depths on a known cylinder. Also hide part
+    # of the strip in one source: a single remaining match is insufficient.
+    folder = root/"patch"
+    meta = json.loads((folder/"depth.json").read_bytes())
+    path = folder/"depth.pfm"
+    header = f"Pf\n{w} {h}\n-1.0\n".encode()
+    values = list(struct.unpack(f"<{w*h}f", path.read_bytes()[len(header):]))
+    for y in range(20,120):
+        for x in range(149,171):
+            values[(h-1-y)*w+x] = 0
+    original = header+struct.pack(f"<{w*h}f", *values)
+    path.write_bytes(original)
+    src = root/f"{meta['sources'][0]-1}.png"
+    with Image.open(src) as image:
+        image.paste((100,100,100), (0,21,w,50))
+        image.save(src)
+    cmd = [sys.argv[1],"refine-gaps",root,root,folder,root/"gaps"]
+    assert subprocess.run(cmd,capture_output=True).returncode != 0
+    subprocess.run(cmd+["--use-masks"],check=True)
+    assert subprocess.run(cmd+["--use-masks"],capture_output=True).returncode != 0
+    assert path.read_bytes() == original
+    rows = (root/"gaps/additional.ply").read_text().splitlines()
+    stats = json.loads((root/"gaps/gaps.json").read_bytes())
+    assert int(rows[2].split()[-1]) == stats["points"] == len(rows)-10
+    errors = []
+    for row in rows[10:]:
+        X,Y,Z = map(float,row.split()[:3])
+        x,y = round(cx+f*X/Z),round(cy+f*Y/Z)
+        assert not values[(h-1-y)*w+x] and not 63<=y<70
+        if 149<=x<171 and 20<=y<120:
+            assert not 30<=y<41
+            errors.append(abs(hit(x,0)-Z))
+    print("Recovered cylinder samples",len(errors))
+    assert len(errors)>200 and statistics.median(errors)<.01
+    assert sum(e>.025 for e in errors)<.02*len(errors)
+    meta["t"] = [0,1,0]
+    (folder/"depth.json").write_text(json.dumps(meta))
+    assert subprocess.run(cmd[:-1]+[root/"wrong","--use-masks"],capture_output=True).returncode != 0
+
+
 for masked in (False, True):
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
@@ -138,4 +179,5 @@ for masked in (False, True):
         assert refined[0] < .003 and refined[1] > baseline[1]+.07
         assert refined[2] <= baseline[2]+20 and refined[2] < 150
         if masked:
+            check_gaps(root)
             check_hull(root)

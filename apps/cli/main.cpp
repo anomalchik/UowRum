@@ -28,6 +28,7 @@ void help() {
   uowrum dense PROJECT ALIGN_DIR NEW_DIR [--use-masks [--guide-depth]] [--detail] [--slanted] [--patchmatch]
   uowrum filter-hull PROJECT ALIGN_DIR DENSE_DIR NEW_DIR --use-masks
   uowrum filter-visibility PROJECT ALIGN_DIR DENSE_DIR NEW_DIR
+  uowrum refine-gaps PROJECT ALIGN_DIR DEPTH_DIR NEW_DIR [--use-masks]
   uowrum scan PHOTOS [--masks-dir DIR] [--template "{stem}_msk.png"]
   uowrum import PHOTOS NEW_PROJECT [--mode object|turntable]
                 [--masks-dir DIR] [--template "mask_{stem}.png"] [--use-masks]
@@ -116,6 +117,12 @@ void pairs(const std::vector<std::string>& args) {
 int run(const std::vector<std::string>& args) {
     if (args.empty() || args[0]=="--help") { help(); return 0; }
     const auto& cmd=args[0];
+    if (cmd=="refine-gaps" && (args.size()==5 || (args.size()==6 && args[5]=="--use-masks"))) {
+        const auto count=ur::refineGaps(ur::loadProject(ur::pathFromUtf8(args[1])),ur::pathFromUtf8(args[2]),
+                                        ur::pathFromUtf8(args[3]),ur::pathFromUtf8(args[4]),args.size()==6);
+        std::cout<<"Additional points: "<<count<<'\n';
+        return 0;
+    }
     if (cmd=="filter-visibility" && args.size()==5) {
         const auto r=ur::filterVisibility(ur::loadProject(ur::pathFromUtf8(args[1])),ur::pathFromUtf8(args[2]),
                                           ur::pathFromUtf8(args[3]),ur::pathFromUtf8(args[4]));

@@ -28,7 +28,7 @@ target_include_directories(ur_io SYSTEM PRIVATE "${json_SOURCE_DIR}/single_inclu
 
 find_program(GLSLANG NAMES glslang glslangValidator HINTS "$ENV{VULKAN_SDK}/Bin" REQUIRED NO_CMAKE_FIND_ROOT_PATH)
 set(shaders)
-foreach(kernel IN ITEMS mask knn depth)
+foreach(kernel IN ITEMS mask knn depth gaps)
   set(shader "${CMAKE_CURRENT_BINARY_DIR}/${kernel}_spv.h")
   add_custom_command(OUTPUT "${shader}"
     COMMAND "${GLSLANG}" -V --target-env vulkan1.1 --vn ${kernel}_spv -o "${shader}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/${kernel}.comp"

@@ -210,6 +210,37 @@ with tempfile.TemporaryDirectory() as temp:
     (root / "project.json").write_text(json.dumps(dict(schema=2, mode="object", views=views)))
     (root / "cameras.json").write_text(json.dumps(doc))
     high = root / "high"
+    # A coarse 640px map must sample the original 775px images on the
+    # correct rays. Use a deliberately biased prior outside the missing strip.
+    low = root/"low"
+    track_file.write_bytes(original_tracks)
+    run("depth",root,root,"1",low,"--use-masks")
+    track_file.write_text(two_tracks)
+    low_info = json.loads((low/"depth.json").read_bytes())
+    lw,lh = low_info["width"],low_info["height"]
+    assert lw==640 and lh<h*scale
+    depth_file = low/"depth.pfm"
+    header = f"Pf\n{lw} {lh}\n-1.0\n".encode()
+    data = [0 if 300<=x<312 else z*1.02 for y in range(lh) for x in range(lw)]
+    depth_file.write_bytes(header+struct.pack(f"<{lw*lh}f",*data))
+    originals = [(root/view["photo"]).read_bytes() for view in views]
+    native = Image.frombytes("L",((w+64)*scale,h*scale),rng.randbytes((w+64)*h*scale*scale))
+    for view,shift in zip(views,shifts):
+        left = (32+shift)*scale
+        native.crop((left,0,left+w*scale,h*scale)).convert("RGB").save(root/view["photo"])
+    run("refine-gaps",root,root,low,root/"gaps","--use-masks")
+    recovered = read_cloud(root/"gaps/additional.ply")
+    print("Native resolution:",len(recovered))
+    assert len(recovered)>500
+    for X,Y,Z,*rgb in recovered:
+        px = cx+(Y*-focal/(Z+1))
+        assert 300 <= (px+.5)*lw/w < 312
+    assert statistics.median(abs(p[2]-4) for p in recovered)<.01
+    depth_file.write_bytes(header+bytes(lw*lh*4))
+    run("refine-gaps",root,root,low,root/"empty","--use-masks")
+    assert json.loads((root/"empty/gaps.json").read_bytes())["points"]==0
+    for view,original in zip(views,originals):
+        (root/view["photo"]).write_bytes(original)
     run("depth", root, root, "1", high, "--detail", "--use-masks")
     info = json.loads((high / "depth.json").read_bytes())
     assert info["refinement_planes"] == 25 and info["fallback_planes"] == 191

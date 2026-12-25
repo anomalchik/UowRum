@@ -4,6 +4,15 @@
 #include <span>
 
 namespace ur {
+struct GapView {
+    std::array<float,12> warp;
+    std::span<const uint8_t> pixels; // 0 outside mask, 1..255 grayscale
+};
+// Queries: native pixel x, y, approximate Z. Returns Z or zero.
+std::vector<float> gapsGpu(Size,float focal,const std::array<GapView,3>&,
+                           std::span<const std::array<float,3>> queries);
+size_t refineGaps(const Project&,const fs::path& alignment,const fs::path& depth,
+                  const fs::path& output,bool useMasks);
 struct SweepSource {
     // Row-major [A | b]: project A*(u,v,1) + b/Z by homogeneous division.
     std::array<float,12> warp;

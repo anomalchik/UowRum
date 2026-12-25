@@ -1,0 +1,84 @@
+#version 450
+// One group evaluates 128 inverse depths on a single ray.
+layout(local_size_x=128) in;
+layout(push_constant) uniform Params { uint start; uint count; } args;
+layout(std430,binding=0) buffer Data {
+    vec4 rows[6];
+    uvec4 config; // width, height, words per image, focal length bits
+    uint words[];
+};
+shared float scores[128];
+shared float patchValues[25];
+shared float variance;
+float intensity(uint view,ivec2 p) {
+    uint i=uint(p.y)*config.x+uint(p.x);
+    return float((words[view*config.z+i/4]>>((i%4)*8))&255u);
+}
+float corr(uint view,vec2 uv,float invZ,vec2 slope) {
+    uint j=(view-1)*3;
+    vec4 a=rows[j],b=rows[j+1],c=rows[j+2];
+    float sum=0.,sq=0.,prod=0.;
+    for(int k=0;k<25;k++) {
+        vec2 d=vec2(k%5-2,k/5-2)*3.;
+        vec4 ray=vec4(uv+d,1.,invZ+dot(slope,d));
+        float w=dot(c,ray);
+        vec2 q=vec2(dot(a,ray),dot(b,ray))/w;
+        if (!(w>0. && all(greaterThanEqual(q,vec2(0))) && all(lessThan(q,vec2(config.xy)-1.)))) return -1.;
+        ivec2 p=ivec2(q);
+        vec2 f=fract(q);
+        vec4 g=vec4(intensity(view,p),intensity(view,p+ivec2(1,0)),
+                    intensity(view,p+ivec2(0,1)),intensity(view,p+ivec2(1)));
+        if (any(equal(g,vec4(0)))) return -1.;
+        float val=mix(mix(g.x,g.y,f.x),mix(g.z,g.w,f.x),f.y);
+        sum+=val;
+        sq+=val*val;
+        prod+=patchValues[k]*val;
+    }
+    float norm=sq-sum*sum/25.;
+    return norm>=100. ? clamp(prod*inversesqrt(variance*norm),-1.,1.) : -1.;
+}
+void main() {
+    uint lane=gl_LocalInvocationIndex;
+    uint id=args.start+gl_WorkGroupID.x;
+    if (id>=args.count) return;
+    uint base=3*config.z+4*id;
+    vec2 uv=vec2(uintBitsToFloat(words[base]),uintBitsToFloat(words[base+1]));
+    float prior=uintBitsToFloat(words[base+2]);
+    if (lane==0) {
+        words[base+3]=0;
+        float sum=0.,sq=0.;
+        bool valid=true;
+        for(int k=0;k<25;k++) {
+            float v=intensity(0,ivec2(uv)+ivec2(k%5-2,k/5-2)*3);
+            if (v==0.) valid=false;
+            patchValues[k]=v;
+            sum+=v;
+            sq+=v*v;
+        }
+        for(int k=0;k<25;k++) patchValues[k]-=sum/25.;
+        variance=valid?sq-sum*sum/25.:0.;
+    }
+    barrier();
+    float invZ=(1.+(float(lane)-64.)*.000625)/prior;
+    float best=-1.;
+    if (variance>=100.) for(int k=0;k<25;k++) {
+        float theta=float(k)*(k<=8?.7853981634:.3926990817);
+        vec2 slope=vec2(cos(theta),sin(theta))*(k==0?0.:(k<=8?1.35:2.7))*invZ/uintBitsToFloat(config.w);
+        float a=corr(1,uv,invZ,slope);
+        if (a<.74) continue;
+        float b=corr(2,uv,invZ,slope);
+        if (b>=.74) best=max(best,(a+b)*.5);
+    }
+    scores[lane]=best;
+    barrier();
+    if (lane==0) {
+        int peak=0;
+        for(int k=1;k<128;k++) if(scores[k]>scores[peak]) peak=k;
+        if (peak==0 || peak==127 || scores[peak]<.86) return;
+        for(int k=0;k<128;k++)
+            if(abs(k-peak)>8 && scores[k]>scores[peak]-.04) return;
+        float l=scores[peak-1],r=scores[peak+1];
+        float offset=.5*(r-l)/max(1e-6,2.*scores[peak]-l-r);
+        words[base+3]=floatBitsToUint(prior/(1.+(float(peak)-64.+offset)*.000625));
+    }
+}

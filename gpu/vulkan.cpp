@@ -4,6 +4,8 @@
 #include "mask_spv.h"
 #include "knn_spv.h"
 #include "depth_spv.h"
+#include "gaps_spv.h"
+#include <bit>
 #include <uowrum/depth.hpp>
 #include <cmath>
 #include <algorithm>
@@ -277,6 +279,39 @@ DepthMap sweepGpu(Size size,std::span<const float> reference,std::span<const Swe
         static_assert(sizeof(std::array<float,4>)==4*sizeof(float));
         std::memcpy(result.ambiguous.data(),data+header+(channels-4)*n,4*n*sizeof(float));
     }
+    return result;
+}
+
+std::vector<float> gapsGpu(Size size,float focal,const std::array<GapView,3>& views,
+                           std::span<const std::array<float,3>> queries) {
+    const auto [w,h]=size;
+    if (w<13 || h<13 || uint64_t(w)*h>32000000 || queries.size()>2560000 ||
+        !(focal>0 && std::isfinite(focal))) throw std::invalid_argument("Invalid gap dimensions");
+    for (auto [x,y,z]:queries)
+        if (!(x>=6 && y>=6 && x<w-6 && y<h-6 && z>0 && std::isfinite(z)))
+            throw std::invalid_argument("Invalid gap query");
+    for (const auto& view:views) if (view.pixels.size()!=w*h) throw std::invalid_argument("Invalid gap image");
+    if (queries.empty()) return {};
+    const uint32_t stride=(w*h+3)/4;
+    const size_t bytes=(28+3*stride+4*queries.size())*4;
+    std::lock_guard lock(dispatchGuard);
+    Context ctx;
+    ctx.init(bytes);
+    ctx.allocate(bytes,true);
+    ctx.buildPipeline(gaps_spv);
+    ctx.createCommands();
+    auto data=static_cast<uint32_t*>(ctx.mapped);
+    data[24]=w; data[25]=h; data[26]=stride; data[27]=std::bit_cast<uint32_t>(focal);
+    for (size_t i=0;i<3;++i) {
+        if (i) std::memcpy(data+12*(i-1),views[i].warp.data(),48);
+        std::memcpy(data+28+i*stride,views[i].pixels.data(),w*h);
+    }
+    auto items=data+28+3*stride;
+    const auto n=uint32_t(queries.size());
+    for (uint32_t i=0;i<n;++i) std::memcpy(items+4*i,queries[i].data(),12);
+    for (uint32_t i=0;i<n;i+=2048) ctx.run(i,n,std::min(2048u,n-i));
+    std::vector<float> result(n);
+    for (uint32_t i=0;i<n;++i) result[i]=std::bit_cast<float>(items[4*i+3]);
     return result;
 }
 

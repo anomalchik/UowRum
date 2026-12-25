@@ -379,6 +379,118 @@ std::optional<size_t> confirm(const Camera& a,const Camera& b,V p,Pixel pixel,
 }
 }
 
+size_t refineGaps(const Project& project,const fs::path& alignment,const fs::path& depth,
+                  const fs::path& out,bool masks) {
+    if (fs::exists(out)) throw std::runtime_error("Choose a new refinement directory");
+    std::ifstream file(depth/"depth.json"),poses(alignment/"cameras.json");
+    const auto meta=Json::parse(file);
+    auto cams=readCameras(project,Json::parse(poses),meta.at("detail").get<bool>());
+    const auto& sources=meta.at("sources");
+    if (meta.at("schema")!=1 || !sources.is_array() || sources.size()<2 ||
+        meta.at("use_masks")!=masks) throw std::runtime_error("Invalid depth report or mask option");
+    const auto index=[&](const Json& j) {
+        if (!j.is_number_unsigned() || j==0 || j>cams.size() || !cams[j.get<size_t>()-1].active)
+            throw std::runtime_error("Invalid depth frame");
+        return j.get<size_t>()-1;
+    };
+    const size_t ref=index(meta.at("reference"));
+    const std::array<size_t,3> frames{ref,index(sources[0]),index(sources[1])};
+    if (ref==frames[1] || ref==frames[2] || frames[1]==frames[2])
+        throw std::runtime_error("Duplicate depth frame");
+    const auto k=cams[ref].k;
+    if (meta.at("width")!=k.size.width || meta.at("height")!=k.size.height ||
+        meta.at("fx")!=k.fx || meta.at("fy")!=k.fy || meta.at("cx")!=k.cx || meta.at("cy")!=k.cy)
+        throw std::runtime_error("Depth intrinsics do not match alignment");
+    if (meta.contains("R") || meta.contains("t")) {
+        auto r=meta.at("R").get<std::array<double,9>>();
+        auto t=meta.at("t").get<std::array<double,3>>();
+        if (cv::norm(cams[ref].r-M(r.data()))>1e-10 || cv::norm(cams[ref].t-V(t.data()))>1e-10)
+            throw std::runtime_error("Depth pose does not match alignment");
+    }
+    auto z=readDepth(depth/"depth.pfm",k.size);
+    for (float d:z) if (!(d>=0 && std::isfinite(d))) throw std::runtime_error("Invalid depth value");
+    const Size raw=project.views[ref].size;
+    const auto [w,h]=raw;
+    if (uint64_t(w)*h>32000000 || w<13 || h<13) throw std::runtime_error("Unsupported gap image size");
+    std::array<cv::Mat,3> gray;
+    cv::Mat colors;
+    for (size_t j=0;j<3;++j) {
+        const auto& view=project.views[frames[j]];
+        if (view.size!=raw || (masks && !view.mask)) throw std::runtime_error("Incompatible refinement images");
+        cams[frames[j]].k=cams[frames[j]].k.resized(raw);
+        auto image=loadImage(view,masks);
+        cv::Mat rgb(h,w,CV_8UC3,image.rgb.data());
+        if (!j) colors=rgb.clone();
+        cv::cvtColor(rgb,gray[j],cv::COLOR_RGB2GRAY);
+        cv::GaussianBlur(gray[j],gray[j],{5,5},1.1);
+        cv::max(gray[j],1,gray[j]);
+        if (masks) gray[j].setTo(0,cv::Mat(h,w,CV_8U,image.mask.data())<128);
+    }
+    // Estimate only the search interval from neighboring depths. No point
+    // is emitted without an unambiguous match in both other photographs.
+    cv::Mat map(k.size.height,k.size.width,CV_32F,z.data()),sum,count,valid;
+    cv::threshold(map,valid,0,1,cv::THRESH_BINARY);
+    cv::boxFilter(map,sum,-1,{33,33},{-1,-1},false,cv::BORDER_CONSTANT);
+    cv::boxFilter(valid,count,-1,{33,33},{-1,-1},false,cv::BORDER_CONSTANT);
+    using Query=std::array<float,3>;
+    std::vector<Query> queries;
+    for (uint32_t y=0;y<k.size.height;++y) for (uint32_t x=0;x<k.size.width;++x) {
+        if (z[y*k.size.width+x]>0 || count.at<float>(y,x)<16) continue;
+        const auto u=uint32_t((x+.5)*w/k.size.width),v=uint32_t((y+.5)*h/k.size.height);
+        if (u<6 || v<6 || u>=w-6 || v>=h-6 || !gray[0].data[v*w+u]) continue;
+        queries.push_back({float(u),float(v),sum.at<float>(y,x)/count.at<float>(y,x)});
+    }
+    auto search=[&](size_t j,const std::vector<Query>& rays) {
+        std::array<GapView,3> views;
+        const auto& a=cams[frames[j]];
+        for (size_t l=0;l<3;++l) {
+            const auto b=(j+l)%3;
+            views[l]={warp(a,cams[frames[b]]),{gray[b].data,size_t(w)*h}};
+        }
+        return gapsGpu(raw,float(a.k.fx),views,rays);
+    };
+    auto measured=search(0,queries);
+    const auto& a=cams[ref];
+    const auto pixel=[&](size_t i){return size_t(queries[i][1])*w+size_t(queries[i][0]);};
+    std::vector<bool> confirmed(queries.size());
+    for (size_t j=1;j<3;++j) {
+        const auto& b=cams[frames[j]];
+        std::vector<Query> rays;
+        std::vector<size_t> ids;
+        for (size_t i=0;i<queries.size();++i) if (measured[i]>0 && !confirmed[i]) {
+            const V p=b.r*world(a,pixel(i),measured[i])+b.t;
+            if (!(p[2]>0)) continue;
+            const auto uv=b.k.project({p[0],p[1],p[2]});
+            float u=float(std::round(uv.x)),v=float(std::round(uv.y));
+            if (!(u>=6 && v>=6 && u<w-6 && v<h-6)) continue;
+            ids.push_back(i);
+            rays.push_back({u,v,float(p[2])});
+        }
+        const auto back=search(j,rays);
+        for (size_t l=0;l<ids.size();++l) {
+            const auto i=ids[l];
+            if (back[l]>0 && std::abs(back[l]-rays[l][2])<.005*rays[l][2] &&
+                a.error(world(b,size_t(rays[l][1])*w+size_t(rays[l][0]),back[l]),
+                        {queries[i][0],queries[i][1]})<=1.5) confirmed[i]=true;
+        }
+    }
+    const auto points=std::count(confirmed.begin(),confirmed.end(),true);
+    if (!fs::create_directories(out)) throw std::runtime_error("Refinement directory exists");
+    auto cloud=outputFile(out/"additional.ply");
+    cloud<<"ply\nformat ascii 1.0\nelement vertex "<<points;
+    properties(cloud);
+    for (size_t i=0;i<queries.size();++i) if (confirmed[i])
+        vertex(cloud,world(a,pixel(i),measured[i]),colors.data+3*pixel(i));
+    cloud.close();
+    auto report=outputFile(out/"gaps.json");
+    report<<Json{{"schema",1},{"reference",ref+1},{"sources",{frames[1]+1,frames[2]+1}},
+        {"width",w},{"height",h},{"use_masks",masks},{"queries",queries.size()},
+        {"matched",std::count_if(measured.begin(),measured.end(),[](float d){return d>0;})},
+        {"points",points}}.dump(2)<<'\n';
+    report.close();
+    return points;
+}
+
 DepthReport estimateDepth(const Project& project,const fs::path& alignment,size_t ref,
                           const fs::path& out,bool masks,bool detail,bool slanted,bool guideDepth,bool patchmatch) {
     if (ref>=project.views.size()) throw std::invalid_argument("Invalid reference frame");
