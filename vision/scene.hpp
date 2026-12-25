@@ -33,6 +33,7 @@ struct Scene {
     std::vector<Camera> cameras;
     std::vector<MapPoint> points;
     size_t anchor{},second{};
+    double logFocalScale=0;
 };
-size_t adjust(Scene& scene,int iterations);
+size_t adjust(Scene& scene,int iterations,bool refineFocal=false);
 }

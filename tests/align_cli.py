@@ -53,6 +53,16 @@ with tempfile.TemporaryDirectory() as temp:
         assert math.hypot(cam["fx"]*x/z+cam["cx"]-float(row["x"]),
                           cam["fy"]*y/z+cam["cy"]-float(row["y"])) < 0.01
     command[-1] = root / "broken"
+    assert report["focal_scale"] == 1 and report["seed_attempts"] == 1
+    subprocess.run([*command[:-1], root / "short", "--refine-focal"], check=True)
+    assert json.loads((root / "short/cameras.json").read_bytes())["focal_scale"] == 1
+    manifest = root / "project.json"
+    original = manifest.read_bytes()
+    views[1]["metadata"]["model"] = "other"
+    manifest.write_text(json.dumps(dict(schema=2, mode="object", views=views)))
+    result = subprocess.run([*command, "--refine-focal"], capture_output=True)
+    assert result.returncode != 0 and b"single camera profile" in result.stderr
+    manifest.write_bytes(original)
     path = root / "observations.csv"
     path.write_text("\n".join(path.read_text().splitlines()[:-1]))
     result = subprocess.run(command, capture_output=True)

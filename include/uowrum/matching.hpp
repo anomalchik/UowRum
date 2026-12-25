@@ -29,7 +29,10 @@ struct Verification {
     bool supported=false, planarOrRotation=false;
 };
 
-Features sift(Size size, std::span<const uint8_t> rgb, std::span<const uint8_t> mask={});
+enum class MatchProfile { standard, thorough };
+Descriptor rootSift(Descriptor);
+Features sift(Size size, std::span<const uint8_t> rgb, std::span<const uint8_t> mask={},
+              MatchProfile profile=MatchProfile::standard);
 std::vector<Match> mutualMatches(const Neighbors&, double ratio=0.78);
 Verification verify(const Features& a, const Features& b, std::vector<Match> matches);
 }

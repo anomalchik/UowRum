@@ -11,7 +11,6 @@
 namespace ur {
 namespace {
 constexpr uint32_t maxSide=1600;
-constexpr size_t maxFeatures=3000;
 void initVision() {
 #if defined(__MINGW32__)
     // LLVM-MinGW: OpenCV's pthread pool can fail during process teardown.
@@ -27,7 +26,16 @@ cv::Point2f workingPoint(const Features& view,uint32_t index) {
 }
 }
 
-Features sift(Size size,std::span<const uint8_t> rgb,std::span<const uint8_t> mask) {
+Descriptor rootSift(Descriptor d) {
+    unsigned sum=0;
+    for (auto v : d) sum+=v;
+    // Quantize the unit Hellinger embedding for the existing Vulkan L2 kernel.
+    if (sum) for (auto& v : d) v=uint8_t(std::lround(255.*std::sqrt(double(v)/sum)));
+    return d;
+}
+
+Features sift(Size size,std::span<const uint8_t> rgb,std::span<const uint8_t> mask,
+              MatchProfile profile) {
     initVision();
     const auto count=uint64_t(size.width)*size.height;
     if (!count || count>64000000 || size.width>32768 || size.height>32768 ||
@@ -51,7 +59,9 @@ Features sift(Size size,std::span<const uint8_t> rgb,std::span<const uint8_t> ma
         if (!cv::countNonZero(region)) return output;
     }
     // Limit after masking so textured backgrounds cannot consume the object's quota.
-    auto detector=cv::SIFT::create(0,3,0.04,10,1.6,CV_8U,true);
+    const bool thorough=profile==MatchProfile::thorough;
+    const size_t maxFeatures=thorough ? 6000 : 3000;
+    auto detector=cv::SIFT::create(0,3,thorough ? 0.025 : 0.04,10,1.6,CV_8U,true);
     std::vector<cv::KeyPoint> keys;
     detector->detect(small,keys,region);
     std::stable_sort(keys.begin(),keys.end(),[](const auto& a,const auto& b){
@@ -71,6 +81,7 @@ Features sift(Size size,std::span<const uint8_t> rgb,std::span<const uint8_t> ma
         output.points.push_back(raw);
         auto& d=output.descriptors.emplace_back();
         std::memcpy(d.data(),desc.ptr(int(i)),d.size());
+        if (thorough) d=rootSift(d);
     }
     return output;
 }

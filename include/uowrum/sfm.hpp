@@ -32,9 +32,10 @@ struct Landmark {
 struct SparseModel {
     std::vector<std::optional<Pose>> poses;
     std::vector<Landmark> points;
-    size_t seedA{},seedB{},trackCount{},adjustments{};
+    size_t seedA{},seedB{},seedAttempts{},trackCount{},adjustments{};
     double medianError{},p95Error{};
+    double focalScale=1.;
 };
-SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges);
-SparseModel alignProject(const Project&,const fs::path& matches,const fs::path& output);
+SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges,bool refineFocal=false);
+SparseModel alignProject(const Project&,const fs::path& matches,const fs::path& output,bool refineFocal=false);
 }

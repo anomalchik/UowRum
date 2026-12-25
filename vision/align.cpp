@@ -165,24 +165,33 @@ void writeModel(const Project& project,const std::vector<Pinhole>& cameras,
     cloud.close();
     Json report{{"schema",1},{"convention","X_camera = R * X_world + t; row-major"},
                 {"scale","unit seed baseline"},{"seed",{model.seedA+1,model.seedB+1}},
-                {"tracks",model.trackCount},{"points",model.points.size()},
-                {"ba_steps",model.adjustments},{"median_error_px",model.medianError},
+                {"tracks",model.trackCount},{"points",model.points.size()},{"focal_scale",model.focalScale},
+                {"seed_attempts",model.seedAttempts},{"ba_steps",model.adjustments},{"median_error_px",model.medianError},
                 {"p95_error_px",model.p95Error},{"cameras",std::move(poses)}};
     auto camerasFile=create(output/"cameras.json");
     camerasFile<<report.dump(2)<<'\n';
     camerasFile.close();
 }
 }
-SparseModel alignProject(const Project& project,const fs::path& matches,const fs::path& output) {
+SparseModel alignProject(const Project& project,const fs::path& matches,const fs::path& output,bool refineFocal) {
     if (fs::exists(output)) throw std::runtime_error("Choose a new result directory");
     std::vector<Pinhole> cameras;
     for (const auto& v : project.views) {
+        const auto& ref=project.views.front().metadata;
+        const auto& m=v.metadata;
+        if (refineFocal && (m.make!=ref.make || m.model!=ref.model || m.lens!=ref.lens ||
+            m.focalMm!=ref.focalMm || m.digitalZoom!=ref.digitalZoom || m.equivalent35Mm!=ref.equivalent35Mm))
+            throw std::invalid_argument("Focal refinement requires a single camera profile");
         const auto k=estimatePinhole(v.size,v.metadata);
         if (!k) throw std::runtime_error("Missing 35 mm focal equivalent for "+utf8(v.photo.filename())+
                                          "; reimport schema 1 projects");
         cameras.push_back(*k);
     }
-    auto result=reconstruct(cameras,readEdges(project,matches));
+    auto result=reconstruct(cameras,readEdges(project,matches),refineFocal);
+    for (auto& k : cameras) {
+        k.fx*=result.focalScale;
+        k.fy*=result.focalScale;
+    }
     if (!fs::create_directories(output)) throw std::runtime_error("Output directory exists");
     writeModel(project,cameras,result,output);
     return result;

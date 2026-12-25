@@ -11,6 +11,9 @@ void require(bool ok,const char* message) {
 }
 int main() try {
     using namespace ur;
+    require(rootSift({})==Descriptor{},"Zero descriptor");
+    require(rootSift({1,3})==Descriptor{128,221},"RootSIFT normalization");
+    require(rootSift({10,30})==rootSift({1,3}),"RootSIFT contrast invariance");
     Neighbors nn{{{0,1,20},{0,2,20},{1,0,0},{2,65,100},{3,4,12}},
                  {{0,2,40},{2,0,0},{3,1,100},{4,9,10}}};
     auto matches=mutualMatches(nn);

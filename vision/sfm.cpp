@@ -119,19 +119,20 @@ void prune(Scene& s) {
         if (p.inliers.size()<2) p.inliers.clear();
     }
 }
+using References=std::vector<std::vector<Ref>>;
+void addFrame(Scene& s,const References& refs,const std::vector<Track>& tracks,size_t frame) {
+    for (const auto& ref : refs[frame]) extend(s,s.points[ref.track],tracks[ref.track],frame);
+}
+SparseModel grow(Scene& s,const References& refs,const std::vector<Track>& tracks,bool refineFocal);
 }
 
-SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges) {
+SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges,bool refineFocal) {
     using namespace sfm;
     if (cameras.size()<2 || cameras.size()>500) throw std::invalid_argument("Expected 2 to 500 cameras");
 #ifdef __MINGW32__
     cv::setNumThreads(1);
 #endif
-    Scene s;
-    for (const auto& k : cameras) {
-        k.project({0,0,1});
-        s.cameras.push_back({k});
-    }
+    for (const auto& k : cameras) k.project({0,0,1});
     for (const auto& edge : edges) {
         if (edge.first>=edge.second || edge.second>=cameras.size())
             throw std::invalid_argument("Invalid pair index");
@@ -140,32 +141,48 @@ SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges
                 throw std::invalid_argument("Observation frame mismatch");
     }
     const auto tracks=buildTracks(edges);
-    s.points.resize(tracks.size());
-    std::vector<std::vector<Ref>> refs(cameras.size());
+    References refs(cameras.size());
     for (size_t i=0;i<tracks.size();++i) for (const auto& o : tracks[i])
         refs[o.frame].push_back({i,o.pixel});
-    auto add=[&](size_t frame) {
-        for (auto& ref : refs[frame]) extend(s,s.points[ref.track],tracks[ref.track],frame);
-    };
     auto priority=[](const Edge& e){
         return e.links.size()-std::min(e.homographySupport,e.links.size());
     };
     std::stable_sort(edges.begin(),edges.end(),[&](const auto& a,const auto& b){
         return priority(a)>priority(b);
     });
-    bool initialized=false;
+    SparseModel best;
+    size_t coverage=0,attempts=0;
+    std::vector<bool> visited(cameras.size());
     for (const auto& edge : edges) {
-        s.cameras[edge.first]=Camera{cameras[edge.first]};
+        if (visited[edge.first] && visited[edge.second]) continue;
+        Scene s;
+        for (const auto& k : cameras) s.cameras.push_back({k});
         if (!seed(s,edge)) continue;
-        add(s.second);
-        if (std::count_if(s.points.begin(),s.points.end(),[](auto& p){return !p.inliers.empty();})>=15) {
-            initialized=true;
-            break;
+        s.points.resize(tracks.size());
+        addFrame(s,refs,tracks,s.second);
+        if (std::count_if(s.points.begin(),s.points.end(),[](auto& p){return !p.inliers.empty();})<15)
+            continue;
+        auto candidate=grow(s,refs,tracks,refineFocal);
+        size_t count=0;
+        for (size_t i=0;i<cameras.size();++i) if (candidate.poses[i]) {
+            visited[i]=true;
+            ++count;
         }
-        s.cameras[s.anchor].active=s.cameras[s.second].active=false;
-        for (auto& p : s.points) p.inliers.clear();
+        if (count>coverage || (count==coverage && candidate.points.size()>best.points.size())) {
+            coverage=count;
+            best=std::move(candidate);
+        }
+        // Bound repeated BA on fragmented input; independent maps have unrelated scales.
+        if (++attempts>=4 || coverage*5>=cameras.size()*4) break;
     }
-    if (!initialized) throw std::runtime_error("No reliable seed: insufficient parallax or overlap");
+    if (!coverage) throw std::runtime_error("No reliable seed: insufficient parallax or overlap");
+    best.seedAttempts=attempts;
+    return best;
+}
+
+namespace {
+SparseModel grow(Scene& s,const References& refs,const std::vector<Track>& tracks,bool refineFocal) {
+    const auto& cameras=s.cameras;
     SparseModel result;
     result.seedA=s.anchor;
     result.seedB=s.second;
@@ -184,7 +201,7 @@ SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges
         bool progress=false;
         for (auto [count,frame] : candidates) {
             if (!registerFrame(s,frame,refs[frame])) continue;
-            add(frame);
+            addFrame(s,refs,tracks,frame);
             ++registered;
             pending=progress=true;
             break;
@@ -198,6 +215,11 @@ SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges
     }
     result.adjustments+=adjust(s,12);
     prune(s);
+    if (refineFocal && registered>=4) {
+        result.adjustments+=adjust(s,20,true);
+        result.focalScale=std::exp(s.logFocalScale);
+        prune(s);
+    }
     std::vector<double> errors;
     result.poses.resize(cameras.size());
     for (size_t i=0;i<s.cameras.size();++i) {
@@ -216,5 +238,6 @@ SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges
     result.medianError=errors[errors.size()/2];
     result.p95Error=errors[(errors.size()-1)*95/100];
     return result;
+}
 }
 }

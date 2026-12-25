@@ -20,14 +20,14 @@ void tracks() {
 }
 
 const Pinhole k{{1600,1200},1200,1200,799.5,599.5};
-std::vector<Edge> synthetic(bool pureRotation) {
+std::vector<Edge> synthetic(bool pureRotation,double turn=0.04) {
     std::mt19937 engine(777);
     std::uniform_real_distribution<double> uniform(-1.,1.);
     std::vector<std::vector<Observation>> obs(5);
     for (uint32_t i=0;i<160;++i) {
         Point3 p{1.1*uniform(engine),0.9*uniform(engine),5.+1.5*uniform(engine)};
         for (size_t j=0;j<obs.size();++j) {
-            const double angle=0.04*j,c=std::cos(angle),s=std::sin(angle);
+            const double angle=turn*j,c=std::cos(angle),s=std::sin(angle);
             const double x=p.x-(pureRotation ? 0. : 0.45*j);
             Pixel q=k.project({c*x+s*p.z,p.y,-s*x+c*p.z});
             q.x+=0.15*uniform(engine);
@@ -56,6 +56,24 @@ int main() try {
     require(model.poses.size()==6 && !model.poses.back(),"Disconnected view registered");
     require(model.adjustments>0 && model.medianError<0.25 && model.p95Error<0.5,"Refinement failed");
     require(model.points.size()>=150,"Lost valid points");
+    require(model.focalScale==1.,"Unexpected calibration change");
+    auto biased=cameras;
+    for (auto& cam : biased) cam.fx=cam.fy=1260;
+    const auto refined=ur::reconstruct(biased,synthetic(false,0.13),true);
+    require(std::abs(refined.focalScale*1260-1200)<12,"Failed to recover known focal length");
+    require(refined.poses[4] && refined.medianError<0.25,"Calibration lost observations");
+    auto split=synthetic(false);
+    Edge isolated=split.front();
+    isolated.first=5;
+    isolated.second=6;
+    for (auto& link : isolated.links) {
+        link.a.frame=5;
+        link.b.frame=6;
+    }
+    split.insert(split.begin(),isolated);
+    auto recovered=ur::reconstruct(std::vector<Pinhole>(7,k),std::move(split));
+    require(recovered.seedAttempts==2 && !recovered.poses[5] && recovered.poses[4],
+            "Failed to select the larger independent reconstruction");
     const double baseline=double(model.seedB-model.seedA);
     for (size_t i=0;i<5;++i) {
         const auto& pose=model.poses.at(i).value();

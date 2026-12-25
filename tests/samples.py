@@ -69,3 +69,15 @@ with tempfile.TemporaryDirectory() as temp:
     report = json.loads((sparse / "cameras.json").read_bytes())
     assert sum(c["registered"] for c in report["cameras"]) >= 3
     assert report["points"] >= 200 and report["median_error_px"] < 2
+
+    # The strongest pair alone used to leave this series at three cameras.
+    project, series, sparse = root / "nivaref", root / "full", root / "refined"
+    subprocess.run([exe, "match-series", project, series, "--all", "--thorough"], check=True)
+    subprocess.run([exe, "align", project, series, sparse, "--refine-focal"], check=True)
+    report = json.loads((sparse / "cameras.json").read_bytes())
+    assert sum(c["registered"] for c in report["cameras"]) >= 20
+    assert report["points"] >= 1500 and report["median_error_px"] < 1.5
+    assert 0.9 <= report["focal_scale"] <= 1.1
+    for camera in report["cameras"]:
+        expected = (4096**2 + 3072**2)**0.5 * 24 / (36**2 + 24**2)**0.5
+        assert abs(camera["fx"] - expected * report["focal_scale"]) < 1e-6

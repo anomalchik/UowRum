@@ -73,6 +73,11 @@ with tempfile.TemporaryDirectory() as tmp:
     with (series / "observations.csv").open() as f:
         accepted = list(csv.DictReader(f))
     assert accepted == [m for m in matches if m["h_inlier"] == "1" or m["f_inlier"] == "1"]
+    thorough = root / "thorough"
+    run("match-series", project, thorough, "--window", 1, "--use-masks", "--thorough")
+    with (thorough / "pairs.csv").open() as f:
+        detailed = list(csv.DictReader(f))
+    assert int(detailed[0]["h_inliers"]) > 40 and int(detailed[1]["mutual"]) == 0
     unmasked = root / "unmasked"
     run("import", images, unmasked)
     run("match", unmasked, 1, 2, root / "missing", "--use-masks", ok=False)

@@ -14,5 +14,6 @@ PairReport analyzePair(const Project&,size_t first,size_t second,bool useMasks,
 struct SeriesReport {
     size_t pairs=0,epipolar=0,planar=0,insufficient=0;
 };
-SeriesReport analyzeSeries(const Project&,PairOptions,bool useMasks,const fs::path& output);
+SeriesReport analyzeSeries(const Project&,PairOptions,bool useMasks,const fs::path& output,
+                           MatchProfile profile=MatchProfile::standard);
 }

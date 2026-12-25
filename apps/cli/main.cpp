@@ -21,8 +21,8 @@ void help() {
   uowrum cameras PROJECT
   uowrum pairs PROJECT [--window N [--loop] | --all]
   uowrum match PROJECT FRAME1 FRAME2 NEW_DIR [--use-masks]
-  uowrum match-series PROJECT NEW_DIR [--window N [--loop] | --all] [--use-masks]
-  uowrum align PROJECT MATCH_SERIES_DIR NEW_DIR
+  uowrum match-series PROJECT NEW_DIR [--window N [--loop] | --all] [--use-masks] [--thorough]
+  uowrum align PROJECT MATCH_SERIES_DIR NEW_DIR [--refine-focal]
   uowrum scan PHOTOS [--masks-dir DIR] [--template "{stem}_msk.png"]
   uowrum import PHOTOS NEW_PROJECT [--mode object|turntable]
                 [--masks-dir DIR] [--template "mask_{stem}.png"] [--use-masks]
@@ -71,11 +71,13 @@ size_t positiveNumber(const std::string& s) {
 void pairs(const std::vector<std::string>& args) {
     const bool series=args[0]=="match-series";
     bool masks=false;
+    auto profile=ur::MatchProfile::standard;
     ur::PairOptions opts;
     bool specified=false;
     for (size_t i=series ? 3 : 2;i<args.size();++i) {
         if (args[i]=="--loop") opts.closedLoop=true;
         else if (series && args[i]=="--use-masks") masks=true;
+        else if (series && args[i]=="--thorough") profile=ur::MatchProfile::thorough;
         else if (args[i]=="--all" && !specified) {
             opts.window.reset();
             specified=true;
@@ -87,7 +89,7 @@ void pairs(const std::vector<std::string>& args) {
     const auto p=ur::loadProject(ur::pathFromUtf8(args[1]));
     if (p.views.size()<2) throw std::invalid_argument("Need at least two views");
     if (series) {
-        const auto report=ur::analyzeSeries(p,opts,masks,ur::pathFromUtf8(args[2]));
+        const auto report=ur::analyzeSeries(p,opts,masks,ur::pathFromUtf8(args[2]),profile);
         std::cout<<"Pairs: "<<report.pairs<<"\nEpipolar support: "<<report.epipolar
                  <<"\nPlanar or rotation: "<<report.planar
                  <<"\nInsufficient support: "<<report.insufficient<<'\n';
@@ -109,15 +111,17 @@ void pairs(const std::vector<std::string>& args) {
 int run(const std::vector<std::string>& args) {
     if (args.empty() || args[0]=="--help") { help(); return 0; }
     const auto& cmd=args[0];
-    if (cmd=="align" && args.size()==4) {
+    if (cmd=="align" && (args.size()==4 || (args.size()==5 && args[4]=="--refine-focal"))) {
         const auto project=ur::loadProject(ur::pathFromUtf8(args[1]));
-        const auto model=ur::alignProject(project,ur::pathFromUtf8(args[2]),ur::pathFromUtf8(args[3]));
+        const auto model=ur::alignProject(project,ur::pathFromUtf8(args[2]),ur::pathFromUtf8(args[3]),args.size()==5);
         const auto registered=std::count_if(model.poses.begin(),model.poses.end(),
                                            [](const auto& p){return p.has_value();});
         std::cout<<"Seed: "<<model.seedA+1<<" / "<<model.seedB+1
+                 <<"\nSeed attempts: "<<model.seedAttempts
                  <<"\nRegistered cameras: "<<registered<<" / "<<model.poses.size()
                  <<"\nTracks: "<<model.trackCount<<"\nPoints: "<<model.points.size()
-                 <<"\nBA steps: "<<model.adjustments<<"\nReprojection error (px): median "
+                 <<"\nBA steps: "<<model.adjustments<<"\nFocal scale: "<<model.focalScale
+                 <<"\nReprojection error (px): median "
                  <<model.medianError<<", p95 "<<model.p95Error<<'\n';
         return 0;
     }
