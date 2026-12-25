@@ -228,14 +228,16 @@ struct Context {
 }
 
 DepthMap sweepGpu(Size size,std::span<const float> reference,std::span<const SweepSource> sources,
-                  float nearZ,float farZ,std::span<const float> prior) {
+                  float nearZ,float farZ,std::span<const float> prior,float slantFocal) {
     const auto [w,h]=size;
     if (w<8 || h<8 || w>1600 || h>1600 || !(nearZ>0 && nearZ<farZ && std::isfinite(farZ)))
         throw std::invalid_argument("Invalid sweep dimensions or depth range");
     const auto n=w*h;
-    if (reference.size()!=n || (!prior.empty() && prior.size()!=n) || sources.size()<2 || sources.size()>3)
+    if (reference.size()!=n || (!prior.empty() && prior.size()!=n) || sources.size()<2 || sources.size()>3 ||
+        !(slantFocal>=0 && std::isfinite(slantFocal)))
         throw std::invalid_argument("Invalid sweep inputs");
-    const size_t bytes=(40+(prior.empty()?6:7)*n)*sizeof(float);
+    constexpr size_t header=44;
+    const size_t bytes=(header+(prior.empty()?6:7)*n)*sizeof(float);
     std::lock_guard lock(dispatchGuard);
     Context ctx;
     ctx.init(bytes);
@@ -248,18 +250,19 @@ DepthMap sweepGpu(Size size,std::span<const float> reference,std::span<const Swe
     data[2]=float(sources.size());
     data[3]=prior.empty()?0.f:1.f;
     if (!(data[1]>0 && std::isfinite(data[1]))) throw std::invalid_argument("Invalid inverse depth");
-    std::copy(reference.begin(),reference.end(),data+40);
-    if (!prior.empty()) std::copy(prior.begin(),prior.end(),data+40+6*n);
+    data[40]=slantFocal;
+    std::copy(reference.begin(),reference.end(),data+header);
+    if (!prior.empty()) std::copy(prior.begin(),prior.end(),data+header+6*n);
     for (size_t i=0;i<sources.size();++i) {
         const auto& s=sources[i];
         if (s.gray.size()!=n) throw std::invalid_argument("Invalid source size");
         std::copy(s.warp.begin(),s.warp.end(),data+4+i*12);
-        std::copy(s.gray.begin(),s.gray.end(),data+40+(i+1)*n);
+        std::copy(s.gray.begin(),s.gray.end(),data+header+(i+1)*n);
     }
     // Bound individual submissions even for unmasked images on slow GPUs.
     const uint32_t rows=prior.empty()?32:8;
     for (uint32_t y=0;y<h;y+=rows) ctx.run(w,h|(y<<16),(w+7)/8,rows/8);
-    const auto z=data+40+4*n;
+    const auto z=data+header+4*n;
     return {{z,z+n},{z+n,z+2*n}};
 }
 

@@ -135,6 +135,15 @@ with tempfile.TemporaryDirectory() as temp:
     assert all(not any(row[:30*scale]) for row in high_depth)
     errors = [abs(value-z) for row in high_depth for value in row if value]
     assert len(errors)>150000 and statistics.median(errors)<0.005
+    angled = root / "high-slanted"
+    run("depth", root, root, "1", angled, "--slanted", "--slanted", ok=False)
+    run("depth", root, root, "1", angled, "--slanted", "--detail", "--use-masks")
+    info = json.loads((angled / "depth.json").read_bytes())
+    assert info["slanted"] and info["detail"] and len(info["sources"]) == 2
+    refined = pfm(angled / "depth.pfm", w*scale,h*scale)
+    assert all(not any(row[:30*scale]) for row in refined)
+    errors = [abs(value-z) for row in refined for value in row if value]
+    assert len(errors)>150000 and statistics.median(errors)<0.005
     track_file.write_bytes(original_tracks)
     Image.new("RGB", (w*scale,h*scale), "gray").save(root / "img0.png")
     assert b"No reliable depths" in run("depth", root, root, "1", root / "flat", ok=False).stderr

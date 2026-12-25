@@ -88,7 +88,9 @@ if(NOT ANDROID)
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/align_cli.py" "$<TARGET_FILE:uowrum>")
         add_test(NAME depth_cli COMMAND "${Python3_EXECUTABLE}"
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/depth_cli.py" "$<TARGET_FILE:uowrum>")
-        set_tests_properties(orientation match_cli depth_cli PROPERTIES LABELS gpu)
+        add_test(NAME cylinder_cli COMMAND "${Python3_EXECUTABLE}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/cylinder_cli.py" "$<TARGET_FILE:uowrum>")
+        set_tests_properties(orientation match_cli depth_cli cylinder_cli PROPERTIES LABELS gpu)
       endif()
     endif()
     if(UR_TEST_SAMPLES)

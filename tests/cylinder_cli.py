@@ -1,0 +1,97 @@
+"""Compare plane sweep and local slope refinement against analytic ray hits."""
+import json
+import math
+import statistics
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from PIL import Image
+
+w, h, f = 320, 140, 335
+cx, cy = (w-1)/2, (h-1)/2
+offsets = [0, -.9, .9, 1.35]
+
+
+def hit(x, offset):
+    # X = offset + u Z; X² + (Z-5)² = 1.
+    u = (x-cx)/f
+    a, b, c = 1+u*u, 5-u*offset, 24+offset*offset
+    return (b-math.sqrt(b*b-a*c))/a if b*b > a*c else 0
+
+
+def scene(root, masked):
+    views, cameras = [], []
+    for i, offset in enumerate(offsets):
+        photo, mask = f"{i}.png", f"mask{i}.png"
+        im, m = Image.new("L", (w,h)), Image.new("L", (w,h))
+        for x in range(w):
+            z = hit(x, offset)
+            if not z:
+                continue
+            s = math.atan2(offset+(x-cx)*z/f, 5-z)
+            for y in range(h):
+                t = (y-cy)*z/f
+                value = 128 + 39*math.sin(74*s+45*t) + 37*math.cos(43*s-86*t) + 38*math.sin(112*s-23*t)
+                im.putpixel((x,y), round(value))
+                # A masked band in the reference must remain empty after refinement.
+                if not masked or i or not 63 <= y < 70:
+                    m.putpixel((x,y), 255)
+        im.convert("RGB").save(root/photo)
+        m.save(root/mask)
+        views.append(dict(photo=photo, mask=mask, width=w, height=h, metadata=dict(orientation=1)))
+        cameras.append(dict(frame=i+1, registered=True, file=photo, width=w, height=h,
+                            fx=f, fy=f, cx=cx, cy=cy, R=[1,0,0,0,1,0,0,0,1], t=[-offset,0,0]))
+    points = [(math.sin(a/10), y/10, 5-math.cos(a/10))
+              for a in range(-9,10) for y in (-4,2,4)]
+    (root/"project.json").write_text(json.dumps(dict(schema=2, mode="object", views=views)))
+    (root/"cameras.json").write_text(json.dumps(dict(schema=1, cameras=cameras, points=len(points))))
+    with (root/"sparse.ply").open("w") as ply, (root/"tracks.csv").open("w") as tracks:
+        ply.write(f"ply\nformat ascii 1.0\nelement vertex {len(points)}\n"
+                  "property double x\nproperty double y\nproperty double z\n"
+                  "property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n")
+        tracks.write("point,frame,feature,x,y\n")
+        for n,(x,y,z) in enumerate(points):
+            ply.write(f"{x} {y} {z} 0 0 0\n")
+            for i,offset in enumerate(offsets):
+                if not 0 <= cx+f*(x-offset)/z < w:
+                    continue
+                tracks.write(f"{n},{i+1},{n},{cx+f*(x-offset)/z},{cy+f*y/z}\n")
+
+
+def evaluate(root, slanted, masked):
+    out = root/("slope" if slanted else "base")
+    cmd = [sys.argv[1], "depth", root, root, "1", out, "--use-masks"]
+    subprocess.run(cmd + (["--slanted"] if slanted else []), check=True)
+    assert json.loads((out/"depth.json").read_bytes())["slanted"] == slanted
+    with (out/"depth.pfm").open("rb") as data:
+        assert data.readline() == b"Pf\n" and data.readline() == f"{w} {h}\n".encode()
+        assert data.readline() == b"-1.0\n"
+        depth = struct.unpack(f"<{w*h}f", data.read())
+    errors, edge, correct = [], 0, 0
+    for i,z in enumerate(depth):
+        x = i % w
+        truth = hit(x, 0)
+        if not truth or (masked and 63 <= h-1-i//w < 70):
+            assert not z
+            continue
+        if z:
+            errors.append(abs(z-truth))
+        if 50 < abs(x-cx) < 65:
+            edge += 1
+            correct += abs(z-truth) < .025
+    print(out.name, "median Z error", statistics.median(errors), "edge coverage", correct/edge,
+          "outliers", sum(e>.05 for e in errors))
+    return statistics.median(errors), correct/edge, sum(e>.05 for e in errors)
+
+
+for masked in (False, True):
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        scene(root, masked)
+        baseline = evaluate(root, False, masked)
+        refined = evaluate(root, True, masked)
+        assert refined[0] < .003 and refined[1] > baseline[1]+.07
+        assert refined[2] <= baseline[2]+20 and refined[2] < 150
