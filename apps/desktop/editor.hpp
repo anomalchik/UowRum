@@ -24,22 +24,47 @@ struct Projection {
         ui.set_faces(std::make_shared<Rows<Face>>(std::move(faces)));
     }
 };
+// Bucket edges by screen row so each projected point tests only nearby edges.
+struct Lasso {
+    std::vector<std::vector<StrokeEdge>> rows;
+    explicit Lasso(const std::vector<StrokeEdge>& edges,float height):rows(size_t(std::ceil(height))) {
+        for (auto edge:edges) {
+            if (edge.y0>edge.y1) {std::swap(edge.x0,edge.x1);std::swap(edge.y0,edge.y1);}
+            if (edge.y0==edge.y1) continue;
+            for (int y=std::max(0,int(std::floor(edge.y0)));y<edge.y1 && y<int(rows.size());++y)
+                rows[y].push_back(edge);
+        }
+    }
+    bool contains(float x,float y) const {
+        if (y<0 || y>=rows.size()) return false;
+        bool inside=false;
+        for (auto e:rows[size_t(y)]) {
+            if (y>=e.y0 && y<e.y1 && x<e.x0+(e.x1-e.x0)*(y-e.y0)/(e.y1-e.y0)) inside=!inside;
+        }
+        return inside;
+    }
+};
 struct Edits {
     std::vector<bool> erased,selected;
     std::vector<std::vector<unsigned>> undo;
     int marked{},removed{};
-    void select(const PreviewMesh& cloud,Viewer& ui,float x0,float y0,float x1,float y1) {
+    void select(const PreviewMesh& cloud,Viewer& ui,float x0,float y0,float x1,float y1,const Lasso* lasso=nullptr) {
         Projection p(ui.get_yaw(),ui.get_pitch());
         float w=ui.get_view_width(),h=ui.get_view_height(),s=.47f*std::min(w,h)*ui.get_zoom();
         float rx=std::max(1.f,std::abs(x1-x0)/2),ry=std::max(1.f,std::abs(y1-y0)/2);
         bool ellipse=ui.get_tool()==2;
+        float dx=ui.get_dx(),dy=ui.get_dy();
         marked=0;
         for (size_t i=0;i<cloud.vertices.size();++i) {
             if (erased[i]) continue;
             auto v=cloud.vertices[i];
             auto dot=[&](const float* a){return a[0]*v.x+a[1]*v.y+a[2]*v.z;};
-            float x=(s*dot(p.x)+(w-x0-x1)/2)/rx,y=(s*dot(p.y)+(h-y0-y1)/2)/ry;
-            selected[i]=ellipse?x*x+y*y<=1:std::abs(x)<=1 && std::abs(y)<=1;
+            float x=s*dot(p.x)+w/2,y=s*dot(p.y)+h/2;
+            if (lasso) selected[i]=lasso->contains(x+dx,y+dy);
+            else {
+                x=(x-(x0+x1)/2)/rx;y=(y-(y0+y1)/2)/ry;
+                selected[i]=ellipse?x*x+y*y<=1:std::abs(x)<=1 && std::abs(y)<=1;
+            }
             marked+=selected[i];
         }
     }

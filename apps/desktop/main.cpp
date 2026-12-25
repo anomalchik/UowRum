@@ -242,6 +242,31 @@ int main(int argc,char** argv) try {
     ui->on_region([&](float x,float y,float a,float b){
         change([&](Edits& e){e.select(*cloud,*ui,x,y,a,b);});
     });
+    std::vector<StrokeEdge> contour;
+    auto edges=std::make_shared<Rows<StrokeEdge>>();
+    float penX{},penY{};
+    ui->on_trace([&](int phase,float x,float y){
+        if (phase==0) {
+            contour.clear();penX=x;penY=y;
+            edges=std::make_shared<Rows<StrokeEdge>>();
+            ui->set_stroke_edges(edges);
+            return;
+        }
+        if (std::hypot(x-penX,y-penY)>=2 || (phase==2 && (x!=penX || y!=penY))) {
+            contour.push_back({penX,penY,x,y});
+            edges->push_back(contour.back());
+            penX=x;penY=y;
+        }
+        if (phase!=2 || contour.size()<2) return;
+        auto first=contour.front();
+        contour.push_back({x,y,first.x0,first.y0});
+        // A click or a straight drag should preserve the previous selection.
+        if (std::ranges::none_of(contour,[&](auto e){
+            return std::abs((e.x1-first.x0)*(first.y1-first.y0)-(e.y1-first.y0)*(first.x1-first.x0))>0.5f;
+        })) return;
+        Lasso polygon(contour,ui->get_view_height());
+        change([&](Edits& e){e.select(*cloud,*ui,0,0,0,0,&polygon);});
+    });
     ui->on_edit([&](int action){
         change([&](Edits& e){
             e.change(action);
@@ -277,7 +302,7 @@ int main(int argc,char** argv) try {
     ui->set_message("Готово");
     fs::path initial,extra,dense,settings;
     bool stopAtCloud=false,exercise=false,meshAfterEdit=false;
-    std::vector<std::array<float,4>> drags;
+    std::vector<std::vector<float>> drags;
     bool overlay=false,requestedMasks=false;
     int selectedShot=-1,exclude=-1;
     for (int i=1;i<argc;++i) {
@@ -290,8 +315,15 @@ int main(int argc,char** argv) try {
         else if (arg=="--exercise-edit") exercise=true;
         else if (arg=="--mesh-after-edit") meshAfterEdit=true;
         else if (arg=="--drag" && i+4<argc) {
-            auto& drag=drags.emplace_back();
+            auto& drag=drags.emplace_back(4);
             for (auto& value:drag) value=std::stof(fs::path(argv[++i]).string());
+        }
+        else if (arg=="--stroke" && i+1<argc) {
+            std::istringstream input(utf8(argv[++i]));
+            auto& drag=drags.emplace_back();
+            float value;
+            while (input>>value) drag.push_back(value);
+            if (drag.size()<6 || drag.size()%2) throw std::invalid_argument("Expected stroke coordinates");
         }
         else if (arg=="--rotate") rotations=10;
         else if (arg=="--masks") requestedMasks=true;
@@ -383,14 +415,16 @@ int main(int argc,char** argv) try {
             }
             if (frame.valid()) return;
             if (shown && scanned && !loading.valid() && !build.valid() && !drags.empty()) {
-                auto [x,y,a,b]=drags.front();
+                auto path=std::move(drags.front());
                 drags.erase(drags.begin());
                 auto& window=ui->window();
-                slint::LogicalPosition first({x,y}),mid({(x+a)/2,(y+b)/2}),end({a,b});
+                auto point=[&](size_t n){return slint::LogicalPosition({path[n],path[n+1]});};
+                auto first=point(0),end=point(path.size()-2);
                 window.dispatch_pointer_move_event(first);
                 window.dispatch_pointer_press_event(first,slint::PointerEventButton::Left);
-                window.dispatch_pointer_move_event(mid);
-                window.dispatch_pointer_move_event(end);
+                if (path.size()==4) window.dispatch_pointer_move_event(slint::LogicalPosition({
+                    (path[0]+path[2])/2,(path[1]+path[3])/2}));
+                for (size_t j=2;j<path.size();j+=2) window.dispatch_pointer_move_event(point(j));
                 window.dispatch_pointer_release_event(end,slint::PointerEventButton::Left);
                 shown=1;return;
             }

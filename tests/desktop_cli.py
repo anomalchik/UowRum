@@ -83,8 +83,17 @@ with tempfile.TemporaryDirectory() as temp:
     cx,cy=(w+269)//2,(h+74)//2
     select=click(408,48)+drag(cx-20,cy-20,cx+20,cy+20)
     shot("выделить",cloud,*select,report=b"layers=1 marked=1 removed=0")
-    shot("удалить",cloud,*select,*click(474,48),report=b"layers=1 marked=0 removed=1")
-    shot("отменить",cloud,*select,*click(474,48),*click(507,48),report=b"layers=1 marked=0 removed=0")
+    shot("удалить",cloud,*select,*click(507,48),report=b"layers=1 marked=0 removed=1")
+    shot("отменить",cloud,*select,*click(507,48),*click(540,48),report=b"layers=1 marked=0 removed=0")
+    # A concave outline captures the two neighbours but leaves the centre out.
+    radius=int((h-124)*.47*.75)
+    def lasso(dx=0,dy=0):
+        outline=[(-radius,-40),(-30,-40),(-30,20),(30,20),(30,-40),(radius,-40),(radius,40),(-radius,40)]
+        return click(441,48)+["--stroke"," ".join(f"{cx+x+dx} {cy+y+dy}" for x,y in outline)]
+    shot("лассо",cloud,*lasso(),report=b"marked=2 removed=0")
+    shot("сдвиг",cloud,*click(105,48),*drag(cx,cy,cx+50,cy+60),*lasso(50,60),
+         *click(507,48),report=b"marked=0 removed=2")
+    shot("линия",cloud,*select,*click(441,48),*drag(cx,cy,cx+50,cy),report=b"marked=1 removed=0")
     assert cloud.read_bytes()==original
     (root/"sparse.ply").write_bytes(original)
     (root/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=views*9)))

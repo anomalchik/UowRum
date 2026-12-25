@@ -98,6 +98,7 @@ component Splitter inherits Rectangle {
     }
 }
 export struct Face { x: float, y: float, ux: float, uy: float, vx: float, vy: float, axis: int, sign: int }
+export struct StrokeEdge { x0: float, y0: float, x1: float, y1: float }
 export component Viewer inherits Window {
     title: name == "" ? "UowRum" : name + "  —  UowRum";
     preferred-width: 1280px; preferred-height: 820px;
@@ -153,6 +154,8 @@ export component Viewer inherits Window {
     callback cube-click(float,float);
     callback edit(int);
     callback region(float,float,float,float);
+    in property <[StrokeEdge]> stroke-edges;
+    callback trace(int,float,float);
     callback cloud-only();
     callback make-mesh();
     private property <bool> can-run: has-project && checked == shots.length && included >= 3 && !busy;
@@ -231,6 +234,7 @@ export component Viewer inherits Window {
             Rectangle { width: 16px; Divider { x: 7px; y: 5px; } }
             Tool { icon: @image-url("icons/rect.svg"); hint: "Выделить прямоугольником насквозь"; active: root.tool == 1; available: root.editing; hover(t) => {root.tip=t;} activate => {root.tool=1;} }
             Tool { icon: @image-url("icons/ellipse.svg"); hint: "Выделить эллипсом насквозь"; active: root.tool == 2; available: root.editing; hover(t) => {root.tip=t;} activate => {root.tool=2;} }
+            Tool { icon: @image-url("icons/lasso.svg"); hint: "Лассо — обвести точки произвольным контуром насквозь"; active: root.tool == 3; available: root.editing; hover(t) => {root.tip=t;} activate => {root.tool=3;} }
             Tool { icon: @image-url("icons/cross.svg"); hint: "Снять выделение"; available: root.editing && root.selected-count > 0; hover(t) => {root.tip=t;} activate => {root.edit(0);} }
             Tool { icon: @image-url("icons/trash.svg"); hint: "Удалить выделенные точки"; available: root.editing && root.selected-count > 0; hover(t) => {root.tip=t;} activate => {root.edit(1);} }
             Tool { icon: @image-url("icons/undo.svg"); hint: "Отменить удаление"; available: root.editing && root.removed > 0; hover(t) => {root.tip=t;} activate => {root.edit(2);} }
@@ -241,7 +245,7 @@ export component Viewer inherits Window {
                 hint: root.cancellable ? "Остановить после этапа" : root.editing ? "Построить по оставшимся точкам плотного облака" : "Полный расчёт. Для правок: Обработка → До плотного облака"; hover(t) => {root.tip=t;}
                 activate => { if root.cancellable { root.cancel(); } else if root.editing { root.make-mesh(); } else { root.build(); } } }
         }
-        Label { x: 730px; width: parent.width - 746px; horizontal-alignment: right; text: root.name; color: #acaeb2; }
+        Label { x: 763px; width: parent.width - 779px; horizontal-alignment: right; text: root.name; color: #acaeb2; }
     }
     left := Rectangle {
         x: root.right-side ? root.width - self.width : 0px; y: 68px; width: root.left-width; height: root.height - self.y - 25px;
@@ -330,13 +334,17 @@ export component Viewer inherits Window {
                     if ev.kind == PointerEventKind.down {
                         self.start-yaw = root.yaw; self.start-pitch = root.pitch;
                         self.start-x = root.dx; self.start-y = root.dy;
+                        if root.editing && root.tool == 3 {root.trace(0,self.mouse-x/1px,self.mouse-y/1px);}
                     }
-                    if ev.kind == PointerEventKind.up && root.editing && root.tool > 0 {
+                    if ev.kind == PointerEventKind.up && root.editing && root.tool == 3 {
+                        root.trace(2,self.mouse-x/1px,self.mouse-y/1px);
+                    } else if ev.kind == PointerEventKind.up && root.editing && root.tool > 0 {
                         root.region((self.pressed-x - root.dx)/1px,(self.pressed-y - root.dy)/1px,
                                     (self.mouse-x - root.dx)/1px,(self.mouse-y - root.dy)/1px);
                     }
                 }
                 moved => {
+                    if self.pressed && root.editing && root.tool == 3 {root.trace(1,self.mouse-x/1px,self.mouse-y/1px);}
                     if self.pressed && !(root.editing && root.tool > 0) {
                         if root.pan || root.photo {
                             root.dx = self.start-x + self.mouse-x - self.pressed-x;
@@ -347,9 +355,26 @@ export component Viewer inherits Window {
                         }
                     }
                 }
-                scroll-event(ev) => { root.zoom = clamp(root.zoom*(ev.delta-y > 0px ? 1.12 : 0.89),0.25,5); return accept; }
+                scroll-event(ev) => {
+                    if !self.pressed { root.zoom = clamp(root.zoom*(ev.delta-y > 0px ? 1.12 : 0.89),0.25,5); }
+                    return accept;
+                }
             }
-            if root.editing && root.tool > 0 && drag.pressed: Rectangle {
+            if root.editing && root.tool == 3 && drag.pressed: Rectangle {
+                for edge in root.stroke-edges: Path {
+                    viewbox-width: canvas.width/1px; viewbox-height: canvas.height/1px;
+                    stroke: #ffc06a; stroke-width: 2px;
+                    MoveTo { x: edge.x0; y: edge.y0; }
+                    LineTo { x: edge.x1; y: edge.y1; }
+                }
+                Path {
+                    viewbox-width: canvas.width/1px; viewbox-height: canvas.height/1px;
+                    stroke: #ffc06a99; stroke-width: 1px;
+                    MoveTo { x: drag.mouse-x/1px; y: drag.mouse-y/1px; }
+                    LineTo { x: drag.pressed-x/1px; y: drag.pressed-y/1px; }
+                }
+            }
+            if root.editing && root.tool > 0 && root.tool < 3 && drag.pressed: Rectangle {
                 x: min(drag.pressed-x,drag.mouse-x); y: min(drag.pressed-y,drag.mouse-y);
                 width: abs(drag.mouse-x - drag.pressed-x); height: abs(drag.mouse-y - drag.pressed-y);
                 border-width: 1px; border-color: #ffc06a; background: root.tool == 1 ? #ffc06a22 : transparent;
