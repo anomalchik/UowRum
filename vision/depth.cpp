@@ -239,7 +239,8 @@ HullVote classify(const Hull& hull,V p) {
 }
 
 DepthReport compute(const Project& project,const std::vector<Camera>& cams,Support& support,size_t ref,
-                    const fs::path& out,bool masks,bool single,bool detail,bool slanted,const Hull& hull,bool patchmatch) {
+                    const fs::path& out,bool masks,bool single,bool detail,bool slanted,const Hull& hull,bool patchmatch,
+                    bool shadows) {
     static_assert(std::endian::native==std::endian::little && sizeof(float)==4);
     if (fs::exists(out)) throw std::runtime_error("Choose a new depth directory");
 #ifdef __MINGW32__
@@ -277,7 +278,7 @@ DepthReport compute(const Project& project,const std::vector<Camera>& cams,Suppo
             reduced[i]=reduce(images[i],size,low);
             neighbors.push_back({warp(smallCamera,b),reduced[i]});
         }
-        auto coarse=sweepGpu(low,smallRef,neighbors,nearZ,farZ);
+        auto coarse=sweepGpu(low,smallRef,neighbors,nearZ,farZ,{},0,false,0,shadows);
         prior.resize(w*h);
         cv::Mat dst(int(h),int(w),CV_32F,prior.data());
         cv::resize(cv::Mat(int(low.height),int(low.width),CV_32F,coarse.z.data()),dst,
@@ -292,7 +293,7 @@ DepthReport compute(const Project& project,const std::vector<Camera>& cams,Suppo
         for (size_t i=0;i<selected.size();++i) smooth(images[i]);
     }
     auto map=sweepGpu(size,reference,sources,nearZ,farZ,prior,slanted?float(a.k.fx):0.f,!hull.empty(),
-                      patchmatch?float(a.k.fx):0.f);
+                      patchmatch?float(a.k.fx):0.f,shadows);
     size_t ambiguous=0,guided=0;
     for (size_t i=0;i<map.ambiguous.size();++i) {
         const auto [z1,s1,z2,s2]=map.ambiguous[i];
@@ -343,6 +344,7 @@ DepthReport compute(const Project& project,const std::vector<Camera>& cams,Suppo
     for (auto& frame : frames) ++frame;
     report<<Json{{"schema",1},{"reference",ref+1},{"sources",frames},{"detail",detail},{"slanted",slanted},
         {"guide_depth",!hull.empty()},{"ambiguous_pairs",ambiguous},{"guided_valid",guided},{"patchmatch",patchmatch},
+        {"shadows",shadows},
         {"refinement_planes",prior.empty()?0:25},{"fallback_planes",prior.empty()?0:191},
         {"width",w},{"height",h},{"fx",a.k.fx},{"fy",a.k.fy},{"cx",a.k.cx},{"cy",a.k.cy},
         {"R",std::vector<double>(a.r.val,a.r.val+9)},{"t",std::vector<double>(a.t.val,a.t.val+3)},
@@ -514,18 +516,18 @@ size_t refineGaps(const Project& project,const fs::path& alignment,const fs::pat
 }
 
 DepthReport estimateDepth(const Project& project,const fs::path& alignment,size_t ref,
-                          const fs::path& out,bool masks,bool detail,bool slanted,bool guideDepth,bool patchmatch) {
+                          const fs::path& out,bool masks,bool detail,bool slanted,bool guideDepth,bool patchmatch,bool shadows) {
     if (ref>=project.views.size()) throw std::invalid_argument("Invalid reference frame");
     std::ifstream file(alignment/"cameras.json");
     const auto doc=Json::parse(file);
     const auto cams=readCameras(project,doc,detail);
     auto support=readSupport(alignment,cams,doc.at("points"));
     const auto hull=guideDepth?buildHull(project,cams,masks):Hull{};
-    return compute(project,cams,support[ref],ref,out,masks,true,detail,slanted,hull,patchmatch);
+    return compute(project,cams,support[ref],ref,out,masks,true,detail,slanted,hull,patchmatch,shadows);
 }
 
 DenseReport reconstructDense(const Project& project,const fs::path& alignment,const fs::path& out,bool masks,
-                             bool detail,bool slanted,bool guideDepth,bool patchmatch) {
+                             bool detail,bool slanted,bool guideDepth,bool patchmatch,bool shadows) {
     if (fs::exists(out)) throw std::runtime_error("Choose a new dense directory");
     std::ifstream f(alignment/"cameras.json");
     const auto doc=Json::parse(f);
@@ -542,7 +544,7 @@ DenseReport reconstructDense(const Project& project,const fs::path& alignment,co
     Json skipped=Json::array();
     for (size_t i=0;i<cams.size();++i) {
         try {
-            reports[i]=compute(project,cams,support[i],i,folder(i),masks,false,detail,slanted,hull,patchmatch);
+            reports[i]=compute(project,cams,support[i],i,folder(i),masks,false,detail,slanted,hull,patchmatch,shadows);
             const auto [w,h]=reports[i].size;
             used[i].resize(w*h);
             ++result.maps;
@@ -595,7 +597,7 @@ DenseReport reconstructDense(const Project& project,const fs::path& alignment,co
     if (!result.points) throw std::runtime_error("No mutually consistent depth pixels");
     auto summary=outputFile(out/"dense.json");
     summary<<Json{{"schema",1},{"maps",result.maps},{"points",result.points},
-                  {"skipped",skipped},{"use_masks",masks},{"detail",detail},{"slanted",slanted},
+                   {"skipped",skipped},{"use_masks",masks},{"detail",detail},{"slanted",slanted},{"shadows",shadows},
                   {"guide_depth",guideDepth},{"patchmatch",patchmatch}}.dump(2)<<'\n';
     summary.close();
     return result;
@@ -812,11 +814,52 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
     std::erase_if(samples,[](const auto& s){return cv::norm(s.direction)<1e-8;});
     for (auto& s:samples) { s.direction=cv::normalize(s.direction); s.point/=step; }
     if (!fs::create_directories(out)) throw std::runtime_error("Mesh directory exists");
-    const auto result=surface::extract(samples,step,options,out/"mesh.ply");
+    auto paint=[&](std::vector<surface::Vertex>& vertices,const std::vector<V>& normals) {
+        // Keep only the three best depth-supported projections per vertex.
+        struct Pick { float score{}; cv::Vec3b rgb{}; };
+        std::vector<std::array<Pick,3>> best(vertices.size());
+        for (auto i:maps) {
+            const auto& c=cams[i];
+            const auto& k=c.k;
+            const auto [w,h]=k.size;
+            const auto z=depths(i);
+            cv::Mat rgb;
+            const auto gray=prepare(project.views[i],k.size,meta.value("use_masks",false),&rgb);
+            for (size_t j=0;j<vertices.size();++j) {
+                const V p=c.r*(vertices[j].p*step)+c.t;
+                if (!(p[2]>0)) continue;
+                const double x=k.fx*p[0]/p[2]+k.cx+.5,y=k.fy*p[1]/p[2]+k.cy+.5;
+                if (!(x>=2 && y>=2 && x+2<w && y+2<h)) continue;
+                const auto idx=size_t(y)*w+size_t(x);
+                const double error=std::abs(z[idx]/p[2]-1.);
+                if (gray[idx]<0 || error>=.005) continue;
+                const double facing=-(c.r*normals[j]).dot(p)/cv::norm(p);
+                if (facing<=.45) continue;
+                const double q=error/.003;
+                const float score=float(facing*facing*k.fx/(p[2]*(1+q*q)));
+                auto& picks=best[j];
+                auto worst=std::min_element(picks.begin(),picks.end(),[](auto a,auto b){return a.score<b.score;});
+                if (score>worst->score) *worst={score,rgb.at<cv::Vec3b>(int(y),int(x))};
+            }
+        }
+        size_t changed=0;
+        for (size_t j=0;j<vertices.size();++j) {
+            const auto& picks=best[j];
+            if (!picks[1].score) continue;
+            for (int l=0;l<3;++l) {
+                const auto a=picks[0].rgb[l],b=picks[1].rgb[l],c=picks[2].rgb[l];
+                vertices[j].color[l]=picks[2].score?std::clamp(c,std::min(a,b),std::max(a,b)):(a+b)*.5;
+            }
+            ++changed;
+        }
+        return changed;
+    };
+    const auto result=surface::extract(samples,step,options,out/"mesh.ply",paint);
     auto report=outputFile(out/"mesh.json");
     report<<Json{{"schema",1},{"points",count},{"samples",samples.size()},{"maps",maps.size()},
         {"verified_poses",verified},{"voxel",step},{"min_faces",options.minFaces},
         {"vertices",result.vertices},{"faces",result.faces},{"components",result.components},
+        {"photo_colors",options.photoColors},{"recolored",result.recolored},
         {"refined",bool(options.refined)},{"adaptive",options.adaptive},{"denoise",options.denoise}}.dump(2)<<'\n';
     report.close();
     return result;

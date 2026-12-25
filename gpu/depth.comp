@@ -4,10 +4,17 @@ layout(push_constant) uniform Params { uint width; uint heightAndRow; } args;
 layout(std430,binding=0) buffer Data {
     vec4 range; // first inverse depth, step, source count, refinement flag
     vec4 rows[9];
-    vec4 options; // slanted focal length, collect ambiguous peaks, PatchMatch focal length
+    vec4 options; // slanted focal length, collect ambiguous peaks, PatchMatch focal length, shadows
     float data[]; // reference, three source slots, depth, confidence, optional prior
 };
 
+// Equivalent to increasing local contrast before the texture test. Keep
+// actual intensities for ZNCC, including across light/dark transitions.
+float contrastFloor(float sum,float threshold) {
+    if (options.w==0.) return threshold;
+    float scale=mix(.4,1.,smoothstep(32.,96.,sum/25.));
+    return threshold*scale*scale;
+}
 float correlation(int view,vec2 uv,float invZ,float mean,float norm2,ivec2 size,vec2 slope) {
     int base=view*3;
     vec4 a=rows[base], b=rows[base+1], c=rows[base+2];
@@ -34,7 +41,7 @@ float correlation(int view,vec2 uv,float invZ,float mean,float norm2,ivec2 size,
         crossSum+=value*(data[(int(uv.y)+y)*size.x+int(uv.x)+x]-mean);
     }
     float variance=sq-sum*sum/25.;
-    if (variance<225.) return -1;
+    if (variance<contrastFloor(sum,225.)) return -1;
     return clamp(crossSum*inversesqrt(norm2*variance),-1.,1.);
 }
 float similarity(vec2 p,float invZ,float mean,float norm2,ivec2 size,vec2 slope) {
@@ -132,7 +139,7 @@ void main() {
         sq+=v*v;
     }
     float norm2=sq-sum*sum/25.;
-    if (norm2<400.) return;
+    if (norm2<contrastFloor(sum,400.)) return;
     if (pass>0) {
         propagate(p,size,id,n,slopes,pass-1,sum/25.,norm2);
         return;

@@ -231,7 +231,8 @@ struct Context {
 }
 
 DepthMap sweepGpu(Size size,std::span<const float> reference,std::span<const SweepSource> sources,
-                  float nearZ,float farZ,std::span<const float> prior,float slantFocal,bool collectPeaks,float patchFocal) {
+                  float nearZ,float farZ,std::span<const float> prior,float slantFocal,bool collectPeaks,float patchFocal,
+                  bool shadows) {
     const auto [w,h]=size;
     if (w<8 || h<8 || w>1600 || h>1600 || !(nearZ>0 && nearZ<farZ && std::isfinite(farZ)))
         throw std::invalid_argument("Invalid sweep dimensions or depth range");
@@ -257,6 +258,7 @@ DepthMap sweepGpu(Size size,std::span<const float> reference,std::span<const Swe
     data[40]=slantFocal;
     data[41]=collectPeaks?1.f:0.f;
     data[42]=patchFocal;
+    data[43]=shadows?1.f:0.f;
     std::copy(reference.begin(),reference.end(),data+header);
     if (!prior.empty()) std::copy(prior.begin(),prior.end(),data+header+6*n);
     for (size_t i=0;i<sources.size();++i) {

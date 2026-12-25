@@ -108,6 +108,37 @@ with tempfile.TemporaryDirectory() as temp:
     run("filter-visibility",root,root,root/"pm",root/"verified")
     verified = json.loads((root/"verified/visibility.json").read_bytes())
     assert verified["verified_poses"]==4 and verified["kept"]>.99*pm["points"]
+    # Identical weak texture at two brightness levels. Only the shadow
+    # region should pass the adaptive contrast test. A flat strip stays empty.
+    with tempfile.TemporaryDirectory() as other:
+        dark = Path(other)
+        for file in ("project.json","cameras.json","sparse.ply","tracks.csv"):
+            (dark/file).write_bytes((root/file).read_bytes())
+        noise = random.Random(37)
+        weak = Image.frombytes("L",texture.size,bytes(20+noise.randrange(7) for _ in range((w+64)*h)))
+        weak.paste(23,(0,0,32+60,h))
+        weak.paste(weak.crop((32+110,0,w+64,h)).point(lambda x:x+100),(32+110,0))
+        for view,shift in zip(views,shifts):
+            weak.crop((32+shift,0,32+shift+w,h)).convert("RGB").save(dark/view["photo"])
+            (dark/view["mask"]).write_bytes((root/view["mask"]).read_bytes())
+        run("depth",dark,dark,"1",dark/"bad","--shadows","--shadows",ok=False)
+        for name,args in [("base",[]),("lift",["--shadows"])]:
+            run("depth",dark,dark,"1",dark/name,"--use-masks",*args)
+            assert json.loads((dark/name/"depth.json").read_bytes())["shadows"]==bool(args)
+            a = pfm(dark/name/"depth.pfm")
+            samples = [row[x] for row in a for x in range(65,105) if row[x]>0]
+            assert not any(row[x] for row in a for x in [*range(55),*range(115,w)])
+            if args:
+                assert len(samples)>2000 and statistics.median(abs(v-z) for v in samples)<.01
+                for X,Y,Z,*rgb in read_cloud(dark/name/"view.ply"):
+                    x,y = round(cx-Y*focal/(Z+1)),round(cy+X*focal/(Z+1))
+                    assert rgb==[weak.getpixel((x+32,y))]*3
+            else:
+                assert not samples
+        run("dense",dark,dark,dark/"dense","--shadows","--use-masks","--patchmatch")
+        assert json.loads((dark/"dense/dense.json").read_bytes())["shadows"]
+        dark_points=read_cloud(dark/"dense/dense.ply")
+        assert len(dark_points)>1000 and sum(abs(p[2]-4)<.02 for p in dark_points)>.99*len(dark_points)
     # A nearer half-plane hides a different strip of background in each view.
     # Its disparity is 11/10 of the background disparity. Keep the silhouette
     # continuous across the step so that the mask cannot reveal the boundary.

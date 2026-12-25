@@ -64,7 +64,6 @@ struct Node {
     }
 };
 
-struct Vertex { V p,color; };
 struct EdgeHash {
     size_t operator()(const Key& p) const {
         return size_t(p[0])*73856093u ^ size_t(p[1])*19349663u ^ size_t(p[2])*83492791u;
@@ -185,7 +184,7 @@ struct Mesh {
             for (size_t i=0;i<vertices.size();++i) vertices[i].p+=delta[i];
         }
     }
-    MeshReport write(double step,const MeshOptions& options,const fs::path& path) {
+    MeshReport write(double step,const MeshOptions& options,const fs::path& path,const Painter& paint) {
         const auto minimum=options.minFaces;
         edges.clear();
         std::vector<uint32_t> parent(vertices.size());
@@ -201,6 +200,17 @@ struct Mesh {
         if (!components) throw std::runtime_error("No supported mesh components");
         std::erase_if(faces,[&](auto f){return counts[root(f[0])]<minimum;});
         if (options.denoise) denoise();
+        size_t recolored=0;
+        if (options.photoColors) {
+            std::vector<V> normals(vertices.size());
+            for (auto f:faces) {
+                const V p=vertices[f[0]].p;
+                const V n=(vertices[f[1]].p-p).cross(vertices[f[2]].p-p);
+                for (auto i:f) normals[i]+=n;
+            }
+            for (auto& n:normals) n=cv::normalize(n);
+            recolored=paint(vertices,normals);
+        }
         uint32_t used=0;
         std::vector<uint32_t> index(vertices.size(),UINT32_MAX);
         for (uint32_t i=0;i<vertices.size();++i) if (counts[root(i)]>=minimum) index[i]=used++;
@@ -224,13 +234,14 @@ struct Mesh {
             for (auto i:f) stream.write(reinterpret_cast<const char*>(&index[i]),4);
         }
         stream.close();
-        return {used,faces.size(),size_t(components),step};
+        return {used,faces.size(),size_t(components),step,recolored};
     }
 };
 int offset(int x,int y,int z) { return (x*width+y)*width+z; }
 }
 
-MeshReport extract(const std::vector<Sample>& samples,double voxel,const MeshOptions& options,const fs::path& path) {
+MeshReport extract(const std::vector<Sample>& samples,double voxel,const MeshOptions& options,const fs::path& path,
+                   const Painter& paint) {
     const bool adaptive=options.adaptive;
     const double radius=adaptive?7.5:5.;
     // Accumulate the same samples in the same order on shared boundaries.
@@ -286,6 +297,6 @@ MeshReport extract(const std::vector<Sample>& samples,double voxel,const MeshOpt
             if (mask && mask!=255) mesh.cube({ox+x,oy+y,oz+z},nodes);
         }
     }
-    return mesh.write(voxel,options,path);
+    return mesh.write(voxel,options,path,paint);
 }
 }

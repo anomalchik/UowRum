@@ -6,6 +6,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 
 
@@ -28,7 +29,10 @@ def run(name, *extra, ok=True, sparse=False):
         vertices = list(struct.iter_unpack("<fffBBB", f.read(n*15)))
         faces = list(struct.iter_unpack("<Biii", f.read()))
     assert len(faces) == m and n > 500
-    assert all(v[3:] == (13, 147, 209) and all(map(math.isfinite, v)) for v in vertices)
+    allowed = {(13,147,209)}
+    if "--photo-colors" in extra:
+        allowed.add((50,60,70))
+    assert all(v[3:] in allowed and all(map(math.isfinite, v)) for v in vertices)
     assert len(set(vertices)) == n
     edges = {}
     used = set()
@@ -66,7 +70,7 @@ with tempfile.TemporaryDirectory() as tmp:
         for iy in range(-45,46):
             points.append((ix/100,iy/100,z))
     for i in range(2):
-        file = f"{i}.jpg"
+        file = f"{i}.png"
         views.append(dict(photo=file,width=w,height=h,metadata=dict(orientation=1)))
         pose = dict(R=[1,0,0,0,1,0,0,0,1],t=[i*.04,0,0])
         cameras.append(dict(frame=i+1,file=file,registered=True,**pose,**k))
@@ -104,6 +108,20 @@ with tempfile.TemporaryDirectory() as tmp:
         return 4-statistics.median(v[2] for v in points if abs(v[0]-.4)<.015)
     print("Step height: expected .03, fixed",height(coarse),"adaptive",height(detail))
     assert .026<height(detail)<.033 and height(detail)>height(coarse)+.005
+    def chunk(name,data):
+        return struct.pack(">I",len(data))+name+data+struct.pack(">I",zlib.crc32(name+data))
+    for i,view in enumerate(views):
+        row = b"\0"+bytes((40+20*i,50+20*i,60+20*i))*w
+        (root/view["photo"]).write_bytes(b"\x89PNG\r\n\x1a\n"+
+            chunk(b"IHDR",struct.pack(">IIBBBBB",w,h,8,2,0,0,0))+
+            chunk(b"IDAT",zlib.compress(row*h))+chunk(b"IEND",b""))
+    run("invalid","--photo-colors","--photo-colors",ok=False)
+    paint, painted = run("paint","--photo-colors","--adaptive","--voxel",".025")
+    assert paint["photo_colors"] and not adapted["photo_colors"]
+    assert [v[:3] for v in painted]==[v[:3] for v in detail]
+    assert len(painted)>paint["recolored"]==sum(v[3:]==(50,60,70) for v in painted)>len(painted)//2
+    size=paint["faces"]*13
+    assert (root/"paint/mesh.ply").read_bytes()[-size:]==(root/"adapted/mesh.ply").read_bytes()[-size:]
     refined = root/"refined"
     refined.mkdir()
     (refined/"dense.ply").write_bytes(ply.encode())

@@ -27,14 +27,14 @@ void help() {
   uowrum match-series PROJECT NEW_DIR [--window N [--loop] | --all] [--use-masks] [--thorough]
   uowrum align PROJECT MATCH_SERIES_DIR NEW_DIR [--refine-focal] [--check-masks] [--guide-masks] [--exclude-pairs CSV]
   uowrum calibrate PROJECT ALIGN_DIR NEW_DIR
-  uowrum depth PROJECT ALIGN_DIR FRAME NEW_DIR [--use-masks [--guide-depth]] [--detail] [--slanted] [--patchmatch]
-  uowrum dense PROJECT ALIGN_DIR NEW_DIR [--use-masks [--guide-depth]] [--detail] [--slanted] [--patchmatch]
+  uowrum depth PROJECT ALIGN_DIR FRAME NEW_DIR [--use-masks [--guide-depth]] [--detail] [--slanted] [--patchmatch] [--shadows]
+  uowrum dense PROJECT ALIGN_DIR NEW_DIR [--use-masks [--guide-depth]] [--detail] [--slanted] [--patchmatch] [--shadows]
   uowrum filter-hull PROJECT ALIGN_DIR DENSE_DIR NEW_DIR --use-masks
   uowrum filter-visibility PROJECT ALIGN_DIR DENSE_DIR NEW_DIR
   uowrum refine-gaps PROJECT ALIGN_DIR DEPTH_DIR NEW_DIR [--use-masks]
   uowrum refine-region PROJECT ALIGN_DIR DEPTH_DIR NEW_DIR X Y WIDTH HEIGHT [--use-masks]
   uowrum refine-series PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--use-masks] [--limit N]
-  uowrum mesh PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--refined DIR] [--voxel SIZE] [--min-faces N] [--adaptive] [--denoise]
+  uowrum mesh PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--refined DIR] [--voxel SIZE] [--min-faces N] [--adaptive] [--denoise] [--photo-colors]
   uowrum scan PHOTOS [--masks-dir DIR] [--template "{stem}_msk.png"]
   uowrum import PHOTOS NEW_PROJECT [--mode object|turntable]
                 [--masks-dir DIR] [--template "mask_{stem}.png"] [--use-masks]
@@ -133,6 +133,7 @@ int run(const std::vector<std::string>& args) {
         for (size_t i=5;i<args.size();++i) {
             if (args[i]=="--adaptive" && !options.adaptive) { options.adaptive=true; continue; }
             if (args[i]=="--denoise" && !options.denoise) { options.denoise=true; continue; }
+            if (args[i]=="--photo-colors" && !options.photoColors) { options.photoColors=true; continue; }
             if (i+1>=args.size()) throw std::invalid_argument("Missing mesh option value");
             const auto& flag=args[i];
             const auto& value=args[++i];
@@ -199,24 +200,25 @@ int run(const std::vector<std::string>& args) {
         return 0;
     }
     if ((cmd=="dense" && args.size()>=4) || (cmd=="depth" && args.size()>=5)) {
-        bool masks=false,detail=false,slanted=false,guide=false,patchmatch=false;
+        bool masks=false,detail=false,slanted=false,guide=false,patchmatch=false,shadows=false;
         for (size_t i=cmd=="dense"?4:5;i<args.size();++i) {
             if (args[i]=="--use-masks" && !masks) masks=true;
             else if (args[i]=="--detail" && !detail) detail=true;
             else if (args[i]=="--slanted" && !slanted) slanted=true;
             else if (args[i]=="--guide-depth" && !guide) guide=true;
             else if (args[i]=="--patchmatch" && !patchmatch) patchmatch=true;
+            else if (args[i]=="--shadows" && !shadows) shadows=true;
             else throw std::invalid_argument("Invalid depth option");
         }
         const auto project=ur::loadProject(ur::pathFromUtf8(args[1]));
         if (cmd=="dense") {
             const auto r=ur::reconstructDense(project,ur::pathFromUtf8(args[2]),ur::pathFromUtf8(args[3]),
-                                              masks,detail,slanted,guide,patchmatch);
+                                              masks,detail,slanted,guide,patchmatch,shadows);
             std::cout<<"Depth maps: "<<r.maps<<" / "<<project.views.size()<<"\nFused points: "<<r.points<<'\n';
             return 0;
         }
         const auto d=ur::estimateDepth(project,ur::pathFromUtf8(args[2]),positiveNumber(args[3])-1,
-                                       ur::pathFromUtf8(args[4]),masks,detail,slanted,guide,patchmatch);
+                                       ur::pathFromUtf8(args[4]),masks,detail,slanted,guide,patchmatch,shadows);
         std::cout<<"Sources:";
         for (auto i : d.sources) std::cout<<' '<<i+1;
         std::cout<<"\nDepth: "<<d.size.width<<'x'<<d.size.height<<"\nValid pixels: "<<d.valid<<'\n';

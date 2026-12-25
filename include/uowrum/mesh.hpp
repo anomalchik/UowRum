@@ -8,10 +8,12 @@ struct MeshOptions {
     size_t minFaces=500;
     bool adaptive=false;
     bool denoise=false;
+    bool photoColors=false;
 };
 struct MeshReport {
     size_t vertices{},faces{},components{};
     double voxel{};
+    size_t recolored{};
 };
 MeshReport reconstructMesh(const Project&,const fs::path& alignment,const fs::path& dense,
                            const fs::path& output,const MeshOptions& options={});
