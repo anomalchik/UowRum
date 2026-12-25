@@ -157,6 +157,67 @@ def check_gaps(root):
     print("Recovered cylinder samples",len(errors))
     assert len(errors)>200 and statistics.median(errors)<.01
     assert sum(e>.025 for e in errors)<.02*len(errors)
+    # Two identical input rows exercise preservation of the original cloud.
+    # One is also a candidate; both must remain, without a third copy.
+    dense = root/"series"
+    dense.mkdir()
+    header_rows = rows[:10]
+    header_rows[2] = "element vertex 2"
+    source = ("\n".join(header_rows+[rows[10]]*2)+"\n").encode()
+    (dense/"dense.ply").write_bytes(source)
+    (dense/"dense.json").write_text(json.dumps(dict(schema=1,maps=3,points=2,
+                                                    detail=False,use_masks=True)))
+    for i in range(3):
+        frame = dense/f"frame-{i+1}"
+        frame.mkdir()
+        info = dict(meta,reference=i+1,t=[-offsets[i],0,0],
+                    sources=[j+1 for j in range(3) if j!=i])
+        (frame/"depth.json").write_text(json.dumps(info))
+        # Other views have no gaps. A nearer surface does not vote against
+        # an occluded candidate.
+        (frame/"depth.pfm").write_bytes(original if not i else header+struct.pack("<f",3.)*(w*h))
+    output = root/"merged"
+    series = [sys.argv[1],"refine-series",root,root,dense,output,"--use-masks"]
+    for options in (["--limit","0"],["--limit","1","--limit","2"],["--bad"]):
+        assert subprocess.run(series+options,capture_output=True).returncode != 0
+    subprocess.run(series+["--limit","1"],check=True)
+    assert subprocess.run(series,capture_output=True).returncode != 0
+    assert (dense/"dense.ply").read_bytes()==source
+    report = json.loads((output/"refinement.json").read_bytes())
+    assert [item["frame"] for item in report["selected"]]==[1]
+    assert report["candidates"]==stats["points"] and report["near_input"]>=1
+    assert report["added"]>100 and report["verified_poses"]==3
+    merged = (output/"dense.ply").read_text().splitlines()
+    assert merged[10:12]==[rows[10]]*2
+    assert int(merged[2].split()[-1])==report["points"]==len(merged)-10
+    assert report["added"]+report["near_added"]+report["near_input"]+report["conflicts"]==report["candidates"]
+    xyz = [tuple(map(float,line.split()[:3])) for line in merged[10:]]
+    for i in range(2,len(xyz)):
+        assert all(math.dist(xyz[i],p)>report["radius"] for p in xyz[:i])
+    # Replay the first observation under a second frame id. Both generate
+    # the same candidates; only one copy should survive the merge.
+    poses = json.loads((root/"cameras.json").read_bytes())
+    poses["cameras"][3].update(t=[0,0,0])
+    (root/"cameras.json").write_text(json.dumps(poses))
+    for prefix in ("","mask"):
+        (root/f"{prefix}3.png").write_bytes((root/f"{prefix}0.png").read_bytes())
+    duplicate = dense/"frame-4"
+    duplicate.mkdir()
+    (duplicate/"depth.json").write_text(json.dumps(dict(meta,reference=4,sources=[2,3])))
+    (duplicate/"depth.pfm").write_bytes(original)
+    summary = json.loads((dense/"dense.json").read_bytes())
+    summary["maps"]=4
+    (dense/"dense.json").write_text(json.dumps(summary))
+    subprocess.run(series[:5]+[root/"twice","--use-masks"],check=True)
+    twice = json.loads((root/"twice/refinement.json").read_bytes())
+    assert twice["candidates"]==2*stats["points"] and twice["near_added"]>=report["added"]
+    assert (root/"twice/dense.ply").read_bytes()==(output/"dense.ply").read_bytes()
+    for i in (2,3):
+        (dense/f"frame-{i}/depth.pfm").write_bytes(header+struct.pack("<f",6.)*(w*h))
+    subprocess.run(series[:5]+[root/"conflicts","--use-masks"],check=True)
+    rejected = json.loads((root/"conflicts/refinement.json").read_bytes())
+    assert rejected["conflicts"]==2*stats["points"] and rejected["added"]==0
+    scene(root,True)
     meta["t"] = [0,1,0]
     (folder/"depth.json").write_text(json.dumps(meta))
     assert subprocess.run(cmd[:-1]+[root/"wrong","--use-masks"],capture_output=True).returncode != 0

@@ -9,6 +9,7 @@
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace ur {
 namespace {
@@ -639,20 +640,13 @@ void vote(const Camera& cam,const std::vector<float>& depth,V point,Votes& votes
         neighbors+=std::abs(depth[index+j*int(w)+i]-z)<.01*z;
     if (neighbors>=7) ++votes.conflict;
 }
-}
-
-VisibilityReport filterVisibility(const Project& project,const fs::path& alignment,const fs::path& dense,
-                                  const fs::path& out) {
-    if (fs::exists(out)) throw std::runtime_error("Choose a new visibility directory");
-    std::ifstream cameras(alignment/"cameras.json"),summary(dense/"dense.json");
-    const auto meta=Json::parse(summary);
-    const auto cams=readCameras(project,Json::parse(cameras),meta.value("detail",false));
-    std::ifstream input(dense/"dense.ply",std::ios::binary);
-    VisibilityReport report{cloudHeader(input,dense)};
-    if (meta.at("schema")!=1 || meta.at("points")!=report.input)
-        throw std::runtime_error("Dense report does not match cloud");
+struct MapList {
     std::vector<size_t> maps;
     size_t verifiedPoses=0;
+};
+MapList checkMaps(const fs::path& dense,const Json& meta,const std::vector<Camera>& cams) {
+    MapList result;
+    auto& [maps,verifiedPoses]=result;
     auto folder=[&](size_t i){return dense/("frame-"+std::to_string(i+1));};
     for (size_t i=0;i<cams.size();++i) {
         const auto path=folder(i)/"depth.json";
@@ -675,6 +669,165 @@ VisibilityReport filterVisibility(const Project& project,const fs::path& alignme
     }
     if (maps.size()<2 || maps.size()!=meta.at("maps"))
         throw std::runtime_error("Incomplete depth maps");
+    return result;
+}
+
+struct GapPoint {
+    V position;
+    std::string row;
+    Votes votes;
+    bool duplicate=false;
+};
+using Cell=std::array<int64_t,3>;
+struct CellHash {
+    size_t operator()(const Cell& c) const {
+        return size_t(c[0])*73856093u ^ size_t(c[1])*19349663u ^ size_t(c[2])*83492791u;
+    }
+};
+// Index only additions. The original cloud can be streamed once, unchanged.
+struct GapIndex {
+    double radius;
+    std::unordered_map<Cell,std::vector<size_t>,CellHash> cells;
+    Cell cell(V p) const {
+        Cell c;
+        for (int j=0;j<3;++j) {
+            double x=std::floor(p[j]/(4*radius));
+            if (!(std::abs(x)<9e18)) throw std::runtime_error("Invalid cloud extent");
+            c[j]=int64_t(x);
+        }
+        return c;
+    }
+    template<class F> void nearby(V p,const std::vector<GapPoint>& points,F visit) const {
+        const V delta=V::all(radius);
+        const auto lo=cell(p-delta),hi=cell(p+delta);
+        for (auto x=lo[0];x<=hi[0];++x) for (auto y=lo[1];y<=hi[1];++y)
+            for (auto z=lo[2];z<=hi[2];++z) {
+                auto it=cells.find({x,y,z});
+                if (it==cells.end()) continue;
+                for (auto i:it->second) {
+                    const V d=points[i].position-p;
+                    if (d.dot(d)<=radius*radius) visit(i);
+                }
+            }
+    }
+};
+}
+
+RefinementReport refineSeries(const Project& project,const fs::path& alignment,const fs::path& dense,
+                              const fs::path& out,bool masks,size_t limit) {
+    if (!limit || limit>500 || fs::exists(out)) throw std::runtime_error("Invalid refinement limit or directory");
+    std::ifstream cameras(alignment/"cameras.json"),summary(dense/"dense.json");
+    const auto meta=Json::parse(summary);
+    const auto cams=readCameras(project,Json::parse(cameras),meta.at("detail").get<bool>());
+    std::ifstream input(dense/"dense.ply",std::ios::binary);
+    RefinementReport result{0,cloudHeader(input,dense)};
+    if (meta.at("schema")!=1 || meta.at("points")!=result.input || meta.at("use_masks")!=masks)
+        throw std::runtime_error("Dense report or mask option does not match");
+    const auto [maps,verified]=checkMaps(dense,meta,cams);
+    auto folder=[&](size_t i){return dense/("frame-"+std::to_string(i+1));};
+    struct Rank { size_t frame; double score; V direction; };
+    std::vector<Rank> ranks;
+    std::vector<double> scales;
+    for (auto i:maps) {
+        const auto& k=cams[i].k;
+        auto z=readDepth(folder(i)/"depth.pfm",k.size);
+        cv::Mat depth(k.size.height,k.size.width,CV_32F,z.data()),valid,count;
+        cv::threshold(depth,valid,0,1,cv::THRESH_BINARY);
+        cv::boxFilter(valid,count,-1,{33,33},{-1,-1},false,cv::BORDER_CONSTANT);
+        const auto missing=cv::countNonZero((count>=16)&(valid==0));
+        auto end=std::remove(z.begin(),z.end(),0.f);
+        if (end==z.begin() || std::any_of(z.begin(),end,[](float d){return !(d>0 && std::isfinite(d));}))
+            throw std::runtime_error("Invalid depth samples");
+        auto mid=z.begin()+(end-z.begin())/2;
+        std::nth_element(z.begin(),mid,end);
+        scales.push_back(*mid/k.fx);
+        if (!missing) continue;
+        const auto& r=cams[i].r;
+        ranks.push_back({i,double(missing)/(missing+(end-z.begin())),V(r(2,0),r(2,1),r(2,2))});
+    }
+    std::sort(scales.begin(),scales.end());
+    const auto radius=.5*scales[scales.size()/2];
+    if (!(radius>0 && std::isfinite(radius))) throw std::runtime_error("Invalid refinement scale");
+    if (!fs::create_directories(out)) throw std::runtime_error("Refinement directory exists");
+    std::vector<GapPoint> points;
+    Json selected=Json::array();
+    while (!ranks.empty() && result.frames<limit) {
+        auto best=std::max_element(ranks.begin(),ranks.end(),[](const Rank& a,const Rank& b){return a.score<b.score;});
+        const auto [i,score,direction]=*best;
+        ranks.erase(best);
+        // Penalize nearly identical viewing directions within 30 degrees.
+        for (auto& r:ranks) {
+            const double overlap=std::clamp((direction.dot(r.direction)-.8660254)/.1339746,0.,1.);
+            r.score*=1.-.65*overlap;
+        }
+        auto dest=out/("frame-"+std::to_string(i+1));
+        const auto n=refineGaps(project,alignment,folder(i),dest,masks);
+        ++result.frames;
+        selected.push_back({{"frame",i+1},{"score",score},{"candidates",n}});
+        std::ifstream file(dest/"additional.ply",std::ios::binary);
+        std::string row;
+        for (int j=0;j<10;++j) std::getline(file,row);
+        for (size_t j=0;j<n;++j) {
+            auto p=readVertex(file,row);
+            points.push_back({p,std::move(row),{}});
+        }
+    }
+    for (auto i:maps) {
+        if (points.empty()) break;
+        const auto z=readDepth(folder(i)/"depth.pfm",cams[i].k.size);
+        for (auto& p:points) vote(cams[i],z,p.position,p.votes);
+    }
+    const auto candidates=points.size();
+    std::erase_if(points,[](const GapPoint& p){
+        return p.votes.conflict>=2 && p.votes.conflict>=p.votes.agree;
+    });
+    std::stable_sort(points.begin(),points.end(),[](const GapPoint& a,const GapPoint& b){
+        return a.votes.agree-b.votes.agree>a.votes.conflict-b.votes.conflict;
+    });
+    GapIndex index{radius,{}};
+    for (size_t i=0;i<points.size();++i) index.cells[index.cell(points[i].position)].push_back(i);
+    auto cloud=outputFile(out/"dense.ply");
+    cloud<<"ply\nformat ascii 1.0\nelement vertex ";
+    const auto pos=cloud.tellp();
+    cloud<<std::string(20,' ');
+    properties(cloud);
+    std::string row;
+    for (size_t j=0;j<result.input;++j) {
+        auto p=readVertex(input,row);
+        if (!points.empty()) index.nearby(p,points,[&](size_t i){points[i].duplicate=true;});
+        cloud<<row<<'\n';
+    }
+    if (std::getline(input,row) || !input.eof()) throw std::runtime_error("Unexpected dense cloud data");
+    const auto existing=std::count_if(points.begin(),points.end(),[](const auto& p){return p.duplicate;});
+    for (size_t i=0;i<points.size();++i) if (!points[i].duplicate) {
+        cloud<<points[i].row<<'\n';
+        ++result.added;
+        index.nearby(points[i].position,points,[&](size_t j){if (j>i) points[j].duplicate=true;});
+    }
+    cloud.seekp(pos);
+    cloud<<result.input+result.added;
+    cloud.close();
+    auto report=outputFile(out/"refinement.json");
+    report<<Json{{"schema",1},{"input",result.input},{"selected",selected},{"radius",radius},
+        {"verified_poses",verified},{"candidates",candidates},{"conflicts",candidates-points.size()},
+        {"near_input",existing},{"near_added",points.size()-existing-result.added},
+        {"added",result.added},{"points",result.input+result.added}}.dump(2)<<'\n';
+    report.close();
+    return result;
+}
+
+VisibilityReport filterVisibility(const Project& project,const fs::path& alignment,const fs::path& dense,
+                                  const fs::path& out) {
+    if (fs::exists(out)) throw std::runtime_error("Choose a new visibility directory");
+    std::ifstream cameras(alignment/"cameras.json"),summary(dense/"dense.json");
+    const auto meta=Json::parse(summary);
+    const auto cams=readCameras(project,Json::parse(cameras),meta.value("detail",false));
+    std::ifstream input(dense/"dense.ply",std::ios::binary);
+    VisibilityReport report{cloudHeader(input,dense)};
+    if (meta.at("schema")!=1 || meta.at("points")!=report.input)
+        throw std::runtime_error("Dense report does not match cloud");
+    const auto [maps,verifiedPoses]=checkMaps(dense,meta,cams);
+    auto folder=[&](size_t i){return dense/("frame-"+std::to_string(i+1));};
     if (!fs::create_directories(out)) throw std::runtime_error("Visibility directory exists");
     auto cloud=outputFile(out/"dense.ply");
     cloud<<"ply\nformat ascii 1.0\nelement vertex ";

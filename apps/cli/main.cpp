@@ -29,6 +29,7 @@ void help() {
   uowrum filter-hull PROJECT ALIGN_DIR DENSE_DIR NEW_DIR --use-masks
   uowrum filter-visibility PROJECT ALIGN_DIR DENSE_DIR NEW_DIR
   uowrum refine-gaps PROJECT ALIGN_DIR DEPTH_DIR NEW_DIR [--use-masks]
+  uowrum refine-series PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--use-masks] [--limit N]
   uowrum scan PHOTOS [--masks-dir DIR] [--template "{stem}_msk.png"]
   uowrum import PHOTOS NEW_PROJECT [--mode object|turntable]
                 [--masks-dir DIR] [--template "mask_{stem}.png"] [--use-masks]
@@ -117,6 +118,19 @@ void pairs(const std::vector<std::string>& args) {
 int run(const std::vector<std::string>& args) {
     if (args.empty() || args[0]=="--help") { help(); return 0; }
     const auto& cmd=args[0];
+    if (cmd=="refine-series" && args.size()>=5) {
+        bool masks=false;
+        size_t limit=0;
+        for (size_t i=5;i<args.size();++i) {
+            if (args[i]=="--use-masks" && !masks) masks=true;
+            else if (args[i]=="--limit" && !limit && i+1<args.size()) limit=positiveNumber(args[++i]);
+            else throw std::invalid_argument("Invalid refinement option");
+        }
+        const auto r=ur::refineSeries(ur::loadProject(ur::pathFromUtf8(args[1])),ur::pathFromUtf8(args[2]),
+                                      ur::pathFromUtf8(args[3]),ur::pathFromUtf8(args[4]),masks,limit?limit:12);
+        std::cout<<"Selected frames: "<<r.frames<<"\nAdded: "<<r.added<<"\nTotal: "<<r.input+r.added<<'\n';
+        return 0;
+    }
     if (cmd=="refine-gaps" && (args.size()==5 || (args.size()==6 && args[5]=="--use-masks"))) {
         const auto count=ur::refineGaps(ur::loadProject(ur::pathFromUtf8(args[1])),ur::pathFromUtf8(args[2]),
                                         ur::pathFromUtf8(args[3]),ur::pathFromUtf8(args[4]),args.size()==6);
