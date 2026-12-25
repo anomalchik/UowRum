@@ -1,0 +1,222 @@
+#include <uowrum/gpu.hpp>
+#include <uowrum/io.hpp>
+#include <uowrum/pairs.hpp>
+#include <uowrum/pair_report.hpp>
+#include <charconv>
+#include <iostream>
+#include <map>
+#include <tuple>
+#include <stdexcept>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
+namespace {
+void help() {
+    std::cout << R"(UowRum 0.1 | Vulkan photogrammetry toolkit
+  uowrum probe
+  uowrum cameras PROJECT
+  uowrum pairs PROJECT [--window N [--loop] | --all]
+  uowrum match PROJECT FRAME1 FRAME2 NEW_DIR [--use-masks]
+  uowrum match-series PROJECT NEW_DIR [--window N [--loop] | --all] [--use-masks]
+  uowrum scan PHOTOS [--masks-dir DIR] [--template "{stem}_msk.png"]
+  uowrum import PHOTOS NEW_PROJECT [--mode object|turntable]
+                [--masks-dir DIR] [--template "mask_{stem}.png"] [--use-masks]
+  uowrum preview PROJECT FRAME_NUMBER NEW_FILE.png [--invert]
+Frame numbers start at 1. Import references the originals. Masks are opt-in.
+)";
+}
+void device(const ur::DeviceInfo& d) {
+    std::cout << "GPU: " << d.name << "\nVulkan: " << d.api
+              << "\nLocal heaps: " << d.localBytes/(1024*1024)
+              << " MiB\nMax storage buffer: " << d.maxStorageBytes << " bytes\n";
+}
+void cameras(const std::vector<ur::View>& views) {
+    using Key=std::tuple<std::string,std::string,std::string,std::optional<double>,
+                         std::optional<double>,std::optional<double>,uint32_t,uint32_t>;
+    std::map<Key,std::vector<size_t>> groups;
+    for (size_t i=0;i<views.size();++i) {
+        const auto& v=views[i];
+        const auto& m=v.metadata;
+        groups[{m.make,m.model,m.lens,m.focalMm,m.equivalent35Mm,m.digitalZoom,
+                v.size.width,v.size.height}].push_back(i);
+    }
+    std::cout<<"Capture profiles: "<<groups.size()<<'\n';
+    for (const auto& group : groups) {
+        const auto& v=views[group.second.front()];
+        const auto& m=v.metadata;
+        std::cout<<group.second.size()<<" frames | "<<v.size.width<<'x'<<v.size.height
+                 <<" | "<<(m.model.empty() ? "unknown camera" : m.model);
+        if (!m.lens.empty()) std::cout<<" | "<<m.lens;
+        if (m.focalMm) std::cout<<" | "<<*m.focalMm<<" mm";
+        if (m.digitalZoom) std::cout<<" | zoom "<<*m.digitalZoom;
+        if (auto k=ur::estimatePinhole(v.size,m))
+            std::cout<<" | "<<*m.equivalent35Mm<<" mm equiv. | estimated f="<<k->fx
+                     <<" px, center=("<<k->cx<<", "<<k->cy<<")";
+        else std::cout<<" | focal length in pixels unknown";
+        std::cout<<'\n';
+    }
+}
+size_t positiveNumber(const std::string& s) {
+    size_t n{};
+    auto end=s.data()+s.size();
+    auto [ptr,ec]=std::from_chars(s.data(),end,n);
+    if (ec!=std::errc{} || ptr!=end || n==0) throw std::invalid_argument("Expected positive integer");
+    return n;
+}
+void pairs(const std::vector<std::string>& args) {
+    const bool series=args[0]=="match-series";
+    bool masks=false;
+    ur::PairOptions opts;
+    bool specified=false;
+    for (size_t i=series ? 3 : 2;i<args.size();++i) {
+        if (args[i]=="--loop") opts.closedLoop=true;
+        else if (series && args[i]=="--use-masks") masks=true;
+        else if (args[i]=="--all" && !specified) {
+            opts.window.reset();
+            specified=true;
+        } else if (args[i]=="--window" && !specified && i+1<args.size()) {
+            opts.window=positiveNumber(args[++i]);
+            specified=true;
+        } else throw std::invalid_argument("Invalid or conflicting pair options");
+    }
+    const auto p=ur::loadProject(ur::pathFromUtf8(args[1]));
+    if (p.views.size()<2) throw std::invalid_argument("Need at least two views");
+    if (series) {
+        const auto report=ur::analyzeSeries(p,opts,masks,ur::pathFromUtf8(args[2]));
+        std::cout<<"Pairs: "<<report.pairs<<"\nEpipolar support: "<<report.epipolar
+                 <<"\nPlanar or rotation: "<<report.planar
+                 <<"\nInsufficient support: "<<report.insufficient<<'\n';
+        return;
+    }
+    bool header=true;
+    const auto n=ur::visitPairs(p.views.size(),opts,[&](ur::CandidatePair pair) {
+        if (header) {
+            std::cout<<"first,second,source\n";
+            header=false;
+        }
+        std::cout<<pair.first+1<<','<<pair.second+1<<','
+                 <<(!opts.window ? "all" : pair.crossesSeam ? "loop" : "sequence")<<'\n';
+        return bool(std::cout);
+    });
+    if (!std::cout.flush()) throw std::runtime_error("Cannot write pairs");
+    std::cerr<<"Candidate pairs: "<<n<<'\n';
+}
+int run(const std::vector<std::string>& args) {
+    if (args.empty() || args[0]=="--help") { help(); return 0; }
+    const auto& cmd=args[0];
+    if (cmd=="match" && (args.size()==5 || (args.size()==6 && args[5]=="--use-masks"))) {
+        auto project=ur::loadProject(ur::pathFromUtf8(args[1]));
+        const bool useMasks=args.size()==6;
+        const auto report=ur::analyzePair(project,positiveNumber(args[2])-1,
+            positiveNumber(args[3])-1,useMasks,ur::pathFromUtf8(args[4]));
+        const auto& g=report.verification;
+        std::cout<<"Mask filter: "<<(useMasks?"on":"off")
+                 <<"\nSIFT features: "<<report.firstCount<<" / "<<report.secondCount
+                 <<"\nUnique mutual ratio matches: "<<g.matches.size()
+                 <<"\nFundamental inliers: "<<g.fundamentalCount
+                 <<"\nHomography inliers: "<<g.homographyCount
+                 <<"\nGeometry: "<<(g.planarOrRotation ? "PLANAR_OR_ROTATION" :
+                    g.supported ? "EPIPOLAR_SUPPORT" : "INSUFFICIENT_SUPPORT")<<'\n';
+        return 0;
+    }
+    if ((cmd=="pairs" && args.size()>=2) || (cmd=="match-series" && args.size()>=3)) {
+        pairs(args);
+        return 0;
+    }
+    if (cmd=="cameras" && args.size()==2) {
+        cameras(ur::loadProject(ur::pathFromUtf8(args[1])).views);
+        return 0;
+    }
+    if (cmd=="probe" && args.size()==1) {
+        std::vector<uint32_t> pixels(513*257);
+        for (size_t i=0;i<pixels.size();++i)
+            pixels[i]=uint32_t(i*2654435761u);
+        const auto original=pixels;
+        device(ur::applyMask(pixels,true));
+        for (size_t i=0;i<pixels.size();++i) {
+            auto expected=original[i]^0xff000000u;
+            if ((expected>>24)==0) expected=0;
+            if (pixels[i]!=expected) throw std::runtime_error("GPU mismatch at "+std::to_string(i));
+        }
+        std::cout << "Mask compute: PASS (" << pixels.size() << " exact CPU/GPU matches)\n";
+        return 0;
+    }
+    if (cmd=="preview" && (args.size()==4 || (args.size()==5 && args[4]=="--invert"))) {
+        auto p=ur::loadProject(ur::pathFromUtf8(args[1]));
+        const auto frame=positiveNumber(args[2]);
+        if (frame>p.views.size()) throw std::invalid_argument("Invalid frame number");
+        const auto& v=p.views[frame-1];
+        auto pixels=ur::loadMaskedPixels(v);
+        device(ur::applyMask(pixels,args.size()==5));
+        ur::writePreview(ur::pathFromUtf8(args[3]),v.orientation().displaySize(),pixels);
+        std::cout << ur::utf8(v.photo.filename()) << " -> " << args[3] << '\n';
+        return 0;
+    }
+    const bool importing=cmd=="import";
+    const size_t first=importing ? 3 : 2;
+    if ((!importing && cmd!="scan") || args.size()<first) { help(); return 2; }
+    ur::ScanOptions opts;
+    opts.photos=ur::pathFromUtf8(args[1]);
+    bool masks=false;
+    auto mode=ur::Mode::object;
+    for (size_t i=first;i<args.size();++i) {
+        const auto& flag=args[i];
+        auto value=[&]() -> const std::string& {
+            if (++i==args.size()) throw std::invalid_argument("Missing value for "+flag);
+            return args[i];
+        };
+        if (flag=="--masks-dir") opts.masks=ur::pathFromUtf8(value());
+        else if (flag=="--template") opts.pattern=value();
+        else if (importing && flag=="--use-masks") masks=true;
+        else if (importing && flag=="--mode") {
+            auto m=value();
+            if (m=="turntable") mode=ur::Mode::turntable;
+            else if (m!="object") throw std::invalid_argument("Unsupported mode: "+m);
+        } else throw std::invalid_argument("Unknown option: "+flag);
+    }
+    auto scan=ur::scanDirectory(opts);
+    cameras(scan.views);
+    for (const auto& warning : scan.warnings) std::cerr << "Warning: " << warning << '\n';
+    std::cout << "Photos: " << scan.views.size() << "\nMasks: " << scan.matched
+              << "\nMissing: " << scan.views.size()-scan.matched
+              << "\nUnused masks: " << scan.unused << "\nTemplate: " << opts.pattern << '\n';
+    for (const auto& v : scan.views) if (v.mask) {
+        std::cout << "Pair: " << ur::utf8(v.photo.filename()) << " -> "
+                  << ur::utf8(v.mask->filename()) << " (" << v.size.width << "x" << v.size.height << ")\n";
+        break;
+    }
+    if (!importing) {
+        if (scan.matched) std::cout << "Use --use-masks on import to activate matching masks.\n";
+        return 0;
+    }
+    auto project=ur::selectPhotos(std::move(scan),mode,masks);
+    ur::saveProject(project,ur::pathFromUtf8(args[2]));
+    std::cout << "Project: " << args[2] << " | masks " << (masks?"enabled":"disabled") << '\n';
+    return 0;
+}
+}
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t** argv) {
+    SetConsoleOutputCP(CP_UTF8);
+#else
+int main(int argc, char** argv) {
+#endif
+    try {
+        std::vector<std::string> args;
+        for (int i=1;i<argc;++i) {
+#ifdef _WIN32
+            auto text=ur::fs::path(argv[i]).u8string();
+            args.emplace_back(reinterpret_cast<const char*>(text.data()),text.size());
+#else
+            args.emplace_back(argv[i]);
+#endif
+        }
+        return run(args);
+    } catch (const std::exception& e) {
+        std::cerr << "Error: " << e.what() << '\n';
+        return 1;
+    }
+}

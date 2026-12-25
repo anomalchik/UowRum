@@ -1,0 +1,50 @@
+#version 450
+// One workgroup per query. Both directions read the same descriptor arrays.
+layout(local_size_x=128) in;
+layout(set=0,binding=0,std430) buffer Data { uint data[]; };
+layout(push_constant) uniform Params { uint leftCount; uint rightCount; };
+shared uvec3 closest[128]; // squared distance, index, second squared distance
+const uint none=0xffffffffu;
+
+void consider(inout uvec3 hit, uint distance2, uint index) {
+    if (distance2<hit.x || (distance2==hit.x && index<hit.y))
+        hit=uvec3(distance2,index,hit.x);
+    else
+        hit.z=min(hit.z,distance2);
+}
+
+void main() {
+    uint id=gl_WorkGroupID.x;
+    uint lane=gl_LocalInvocationID.x;
+    uint base=id<leftCount ? leftCount : 0u;
+    uint count=id<leftCount ? rightCount : leftCount;
+    uvec3 hit=uvec3(none);
+    for (uint j=lane;j<count;j+=128u) {
+        uint d=0;
+        for (uint k=0;k<32;++k) {
+            uint a=data[id*32+k];
+            uint b=data[(base+j)*32+k];
+            for (uint shift=0;shift<32;shift+=8) {
+                int diff=int((a>>shift)&255u)-int((b>>shift)&255u);
+                d+=uint(diff*diff);
+            }
+        }
+        consider(hit,d,j);
+    }
+    closest[lane]=hit;
+    for (uint step=64;step>0;step>>=1) {
+        barrier();
+        if (lane<step) {
+            uvec3 other=closest[lane+step];
+            consider(hit,other.x,other.y);
+            hit.z=min(hit.z,other.z);
+            closest[lane]=hit;
+        }
+    }
+    if (lane==0) {
+        uint dest=(leftCount+rightCount)*32+id*3;
+        data[dest]=hit.y;
+        data[dest+1]=hit.x;
+        data[dest+2]=hit.z;
+    }
+}

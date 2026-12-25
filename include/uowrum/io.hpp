@@ -1,0 +1,15 @@
+#pragma once
+#include <uowrum/project.hpp>
+#include <span>
+
+namespace ur {
+Scan scanDirectory(ScanOptions options);
+void saveProject(const Project&, const fs::path& newDirectory);
+Project loadProject(const fs::path& directory);
+struct ImageData {
+    std::vector<uint8_t> rgb,mask;
+};
+ImageData loadImage(const View&,bool useMask);
+std::vector<uint32_t> loadMaskedPixels(const View&);
+void writePreview(const fs::path&, Size, std::span<const uint32_t>);
+}
