@@ -75,6 +75,8 @@ if(NOT ANDROID)
     if(Python3_Interpreter_FOUND)
       add_test(NAME import_cli COMMAND "${Python3_EXECUTABLE}"
                "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration.py" "$<TARGET_FILE:uowrum>")
+      add_test(NAME visibility_cli COMMAND "${Python3_EXECUTABLE}"
+               "${CMAKE_CURRENT_SOURCE_DIR}/tests/visibility_cli.py" "$<TARGET_FILE:uowrum>")
       execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import PIL"
                       RESULT_VARIABLE pillow_missing ERROR_QUIET)
       if(NOT pillow_missing)

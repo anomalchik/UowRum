@@ -31,4 +31,7 @@ DenseReport reconstructDense(const Project&,const fs::path& alignment,const fs::
 struct HullReport { size_t input{}, kept{}, untested{}; };
 HullReport filterHull(const Project&,const fs::path& alignment,const fs::path& dense,
                       const fs::path& output);
+struct VisibilityReport { size_t input{},kept{},unobserved{}; };
+VisibilityReport filterVisibility(const Project&,const fs::path& alignment,const fs::path& dense,
+                                  const fs::path& output);
 }

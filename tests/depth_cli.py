@@ -105,6 +105,9 @@ with tempfile.TemporaryDirectory() as temp:
     pm_points = read_cloud(root/"pm/dense.ply")
     assert len(pm_points)==pm["points"] and len(pm_points)>6000
     assert sum(abs(p[2]-4)<.02 for p in pm_points)>.99*len(pm_points)
+    run("filter-visibility",root,root,root/"pm",root/"verified")
+    verified = json.loads((root/"verified/visibility.json").read_bytes())
+    assert verified["verified_poses"]==4 and verified["kept"]>.99*pm["points"]
     # A nearer half-plane hides a different strip of background in each view.
     # Its disparity is 11/10 of the background disparity. Keep the silhouette
     # continuous across the step so that the mask cannot reveal the boundary.

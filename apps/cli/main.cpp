@@ -27,6 +27,7 @@ void help() {
   uowrum depth PROJECT ALIGN_DIR FRAME NEW_DIR [--use-masks [--guide-depth]] [--detail] [--slanted] [--patchmatch]
   uowrum dense PROJECT ALIGN_DIR NEW_DIR [--use-masks [--guide-depth]] [--detail] [--slanted] [--patchmatch]
   uowrum filter-hull PROJECT ALIGN_DIR DENSE_DIR NEW_DIR --use-masks
+  uowrum filter-visibility PROJECT ALIGN_DIR DENSE_DIR NEW_DIR
   uowrum scan PHOTOS [--masks-dir DIR] [--template "{stem}_msk.png"]
   uowrum import PHOTOS NEW_PROJECT [--mode object|turntable]
                 [--masks-dir DIR] [--template "mask_{stem}.png"] [--use-masks]
@@ -115,6 +116,12 @@ void pairs(const std::vector<std::string>& args) {
 int run(const std::vector<std::string>& args) {
     if (args.empty() || args[0]=="--help") { help(); return 0; }
     const auto& cmd=args[0];
+    if (cmd=="filter-visibility" && args.size()==5) {
+        const auto r=ur::filterVisibility(ur::loadProject(ur::pathFromUtf8(args[1])),ur::pathFromUtf8(args[2]),
+                                          ur::pathFromUtf8(args[3]),ur::pathFromUtf8(args[4]));
+        std::cout<<"Kept: "<<r.kept<<" / "<<r.input<<"\nNo votes: "<<r.unobserved<<'\n';
+        return 0;
+    }
     if (cmd=="filter-hull" && args.size()==6 && args[5]=="--use-masks") {
         const auto r=ur::filterHull(ur::loadProject(ur::pathFromUtf8(args[1])),ur::pathFromUtf8(args[2]),
                                     ur::pathFromUtf8(args[3]),ur::pathFromUtf8(args[4]));

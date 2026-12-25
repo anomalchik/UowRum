@@ -343,6 +343,7 @@ DepthReport compute(const Project& project,const std::vector<Camera>& cams,Suppo
         {"guide_depth",!hull.empty()},{"ambiguous_pairs",ambiguous},{"guided_valid",guided},{"patchmatch",patchmatch},
         {"refinement_planes",prior.empty()?0:25},{"fallback_planes",prior.empty()?0:191},
         {"width",w},{"height",h},{"fx",a.k.fx},{"fy",a.k.fy},{"cx",a.k.cx},{"cy",a.k.cy},
+        {"R",std::vector<double>(a.r.val,a.r.val+9)},{"t",std::vector<double>(a.t.val,a.t.val+3)},
         {"near",nearZ},{"far",farZ},{"planes",96},{"valid",valid},{"use_masks",masks}}.dump(2)<<'\n';
     report.close();
     return {size,selected,valid};
@@ -466,32 +467,150 @@ DenseReport reconstructDense(const Project& project,const fs::path& alignment,co
     return result;
 }
 
-HullReport filterHull(const Project& project,const fs::path& alignment,const fs::path& dense,
-                      const fs::path& out) {
-    if (fs::exists(out)) throw std::runtime_error("Choose a new hull directory");
-#ifdef __MINGW32__
-    cv::setNumThreads(1);
-#endif
-    std::ifstream cameras(alignment/"cameras.json");
-    const auto cams=readCameras(project,Json::parse(cameras),true);
-    std::ifstream input(dense/"dense.ply",std::ios::binary);
+namespace {
+size_t cloudHeader(std::istream& input,const fs::path& dense) {
     std::string line;
     auto expect=[&](const std::string& text) {
         if (!std::getline(input,line) || line!=text) throw std::runtime_error("Expected UowRum dense PLY");
     };
     expect("ply");
     expect("format ascii 1.0");
-    HullReport report;
+    size_t count=0;
     std::string element,vertexType,extra;
     std::getline(input,line);
     std::istringstream countLine(line);
-    if (!(countLine>>element>>vertexType>>report.input) || countLine>>extra ||
-        element!="element" || vertexType!="vertex" || report.input==0 ||
-        report.input>fs::file_size(dense/"dense.ply")/12)
+    if (!(countLine>>element>>vertexType>>count) || countLine>>extra ||
+        element!="element" || vertexType!="vertex" || count==0 ||
+        count>fs::file_size(dense/"dense.ply")/12)
         throw std::runtime_error("Invalid dense vertex count");
     for (auto name : {"x","y","z"}) expect(std::string("property double ")+name);
     for (auto name : {"red","green","blue"}) expect(std::string("property uchar ")+name);
     expect("end_header");
+    return count;
+}
+
+V readVertex(std::istream& input,std::string& line) {
+    V p;
+    int red,green,blue;
+    std::string extra;
+    if (!std::getline(input,line)) throw std::runtime_error("Incomplete dense cloud");
+    std::istringstream row(line);
+    if (!(row>>p[0]>>p[1]>>p[2]>>red>>green>>blue) || row>>extra ||
+        !std::isfinite(cv::norm(p)) || std::min({red,green,blue})<0 || std::max({red,green,blue})>255)
+        throw std::runtime_error("Invalid dense vertex");
+    return p;
+}
+
+struct Votes {
+    uint16_t agree=0,conflict=0;
+};
+
+void vote(const Camera& cam,const std::vector<float>& depth,V point,Votes& votes) {
+    const V p=cam.r*point+cam.t;
+    if (!(p[2]>0)) return;
+    const auto& k=cam.k;
+    const auto [w,h]=k.size;
+    const double x=k.fx*p[0]/p[2]+k.cx+.5,y=k.fy*p[1]/p[2]+k.cy+.5;
+    if (!(x>=1 && y>=1 && x<w-1 && y<h-1)) return;
+    const auto index=size_t(y)*w+size_t(x);
+    const double z=depth[index];
+    if (!(z>0)) return;
+    if (std::abs(z-p[2])<=.01*p[2]) {
+        ++votes.agree;
+        return;
+    }
+    // A nearer measured surface can occlude this point. Only a reliably
+    // farther surface provides evidence that the ray should have been empty.
+    if (z<=1.02*p[2]) return;
+    int neighbors=0;
+    for (int j=-1;j<=1;++j) for (int i=-1;i<=1;++i)
+        neighbors+=std::abs(depth[index+j*int(w)+i]-z)<.01*z;
+    if (neighbors>=7) ++votes.conflict;
+}
+}
+
+VisibilityReport filterVisibility(const Project& project,const fs::path& alignment,const fs::path& dense,
+                                  const fs::path& out) {
+    if (fs::exists(out)) throw std::runtime_error("Choose a new visibility directory");
+    std::ifstream cameras(alignment/"cameras.json"),summary(dense/"dense.json");
+    const auto meta=Json::parse(summary);
+    const auto cams=readCameras(project,Json::parse(cameras),meta.value("detail",false));
+    std::ifstream input(dense/"dense.ply",std::ios::binary);
+    VisibilityReport report{cloudHeader(input,dense)};
+    if (meta.at("schema")!=1 || meta.at("points")!=report.input)
+        throw std::runtime_error("Dense report does not match cloud");
+    std::vector<size_t> maps;
+    size_t verifiedPoses=0;
+    auto folder=[&](size_t i){return dense/("frame-"+std::to_string(i+1));};
+    for (size_t i=0;i<cams.size();++i) {
+        const auto path=folder(i)/"depth.json";
+        if (!fs::exists(path)) continue;
+        std::ifstream file(path);
+        const auto d=Json::parse(file);
+        const auto& k=cams[i].k;
+        if (!cams[i].active || d.at("schema")!=1 || d.at("reference")!=i+1 ||
+            d.at("width")!=k.size.width || d.at("height")!=k.size.height ||
+            d.at("fx")!=k.fx || d.at("fy")!=k.fy || d.at("cx")!=k.cx || d.at("cy")!=k.cy)
+            throw std::runtime_error("Depth map does not match cameras");
+        if (d.contains("R") || d.contains("t")) {
+            const auto r=d.at("R").get<std::array<double,9>>();
+            const auto t=d.at("t").get<std::array<double,3>>();
+            if (cv::norm(cams[i].r-M(r.data()))>1e-10 || cv::norm(cams[i].t-V(t.data()))>1e-10)
+                throw std::runtime_error("Depth map pose does not match alignment");
+            ++verifiedPoses;
+        }
+        maps.push_back(i);
+    }
+    if (maps.size()<2 || maps.size()!=meta.at("maps"))
+        throw std::runtime_error("Incomplete depth maps");
+    if (!fs::create_directories(out)) throw std::runtime_error("Visibility directory exists");
+    auto cloud=outputFile(out/"dense.ply");
+    cloud<<"ply\nformat ascii 1.0\nelement vertex ";
+    const auto pos=cloud.tellp();
+    cloud<<std::string(20,' ');
+    properties(cloud);
+    // Keep one map and at most one million XYZ coordinates in memory.
+    // Replay the ASCII rows to preserve color and coordinate precision.
+    constexpr size_t batchSize=1u<<20;
+    std::string line;
+    for (size_t start=0;start<report.input;start+=batchSize) {
+        const auto begin=input.tellg();
+        std::vector<V> points(std::min(batchSize,report.input-start));
+        std::vector<Votes> votes(points.size());
+        for (auto& p:points) p=readVertex(input,line);
+        for (auto i:maps) {
+            const auto z=readDepth(folder(i)/"depth.pfm",cams[i].k.size);
+            for (size_t n=0;n<points.size();++n) vote(cams[i],z,points[n],votes[n]);
+        }
+        input.seekg(begin);
+        for (const auto& v:votes) {
+            if (!std::getline(input,line)) throw std::runtime_error("Cannot reread dense cloud");
+            if (!v.agree && !v.conflict) ++report.unobserved;
+            if (v.conflict>=2 && v.conflict>=v.agree) continue;
+            cloud<<line<<'\n';
+            ++report.kept;
+        }
+    }
+    if (std::getline(input,line) || !input.eof()) throw std::runtime_error("Unexpected dense cloud data");
+    cloud.seekp(pos);
+    cloud<<report.kept;
+    cloud.close();
+    auto result=outputFile(out/"visibility.json");
+    result<<Json{{"schema",1},{"input",report.input},{"kept",report.kept},{"unobserved",report.unobserved},
+                 {"maps",maps.size()},{"verified_poses",verifiedPoses},{"agreement",.01},{"free_space_margin",.02},
+                 {"min_conflicts",2},{"min_neighbors",7}}.dump(2)<<'\n';
+    result.close();
+    return report;
+}
+
+HullReport filterHull(const Project& project,const fs::path& alignment,const fs::path& dense,
+                      const fs::path& out) {
+    if (fs::exists(out)) throw std::runtime_error("Choose a new hull directory");
+    std::ifstream cameras(alignment/"cameras.json");
+    const auto cams=readCameras(project,Json::parse(cameras),true);
+    std::ifstream input(dense/"dense.ply",std::ios::binary);
+    HullReport report{cloudHeader(input,dense)};
+    std::string line;
 
     const auto hull=buildHull(project,cams,true);
     if (!fs::create_directories(out)) throw std::runtime_error("Hull directory exists");
@@ -501,13 +620,7 @@ HullReport filterHull(const Project& project,const fs::path& alignment,const fs:
     cloud<<std::string(20,' ');
     properties(cloud);
     for (size_t n=0;n<report.input;++n) {
-        V p;
-        int red,green,blue;
-        if (!std::getline(input,line)) throw std::runtime_error("Incomplete dense cloud");
-        std::istringstream row(line);
-        if (!(row>>p[0]>>p[1]>>p[2]>>red>>green>>blue) || row>>extra ||
-            !std::isfinite(cv::norm(p)) || std::min({red,green,blue})<0 || std::max({red,green,blue})>255)
-            throw std::runtime_error("Invalid dense vertex");
+        const V p=readVertex(input,line);
         const auto vote=classify(hull,p);
         if (vote==HullVote::Unknown) ++report.untested;
         else if (vote==HullVote::Outside) continue;
