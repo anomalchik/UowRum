@@ -232,8 +232,10 @@ struct Context {
 
 DepthMap sweepGpu(Size size,std::span<const float> reference,std::span<const SweepSource> sources,
                   float nearZ,float farZ,std::span<const float> prior,float slantFocal,bool collectPeaks,float patchFocal,
-                  bool shadows) {
+                  bool shadows,uint32_t maxDispatchRows) {
     const auto [w,h]=size;
+    if (maxDispatchRows<8 || maxDispatchRows%8)
+        throw std::invalid_argument("Depth dispatch limit must be a positive multiple of eight rows");
     if (w<8 || h<8 || w>1600 || h>1600 || !(nearZ>0 && nearZ<farZ && std::isfinite(farZ)))
         throw std::invalid_argument("Invalid sweep dimensions or depth range");
     const auto n=w*h;
@@ -268,12 +270,13 @@ DepthMap sweepGpu(Size size,std::span<const float> reference,std::span<const Swe
         std::copy(s.gray.begin(),s.gray.end(),data+header+(i+1)*n);
     }
     // Bound individual submissions even for unmasked images on slow GPUs.
-    const uint32_t rows=prior.empty()?32:8;
+    const uint32_t rows=std::min(prior.empty()?32u:8u,maxDispatchRows);
     for (uint32_t y=0;y<h;y+=rows) ctx.run(w,h|(y<<16),(w+7)/8,rows/8);
     // Upper 16 bits of width select the red/black half pass. Each half
     // reads only the opposite parity, including across dispatch boundaries.
+    const auto patchRows=std::min(64u,maxDispatchRows);
     if (patchFocal>0) for (uint32_t pass=1;pass<=6;++pass)
-        for (uint32_t y=0;y<h;y+=64) ctx.run(w|(pass<<16),h|(y<<16),(w+7)/8,8);
+        for (uint32_t y=0;y<h;y+=patchRows) ctx.run(w|(pass<<16),h|(y<<16),(w+7)/8,patchRows/8);
     const auto z=data+header+4*n;
     DepthMap result{{z,z+n},{z+n,z+2*n},{}};
     if (collectPeaks) {

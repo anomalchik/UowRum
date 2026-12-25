@@ -29,7 +29,8 @@ struct DepthMap {
 };
 DepthMap sweepGpu(Size,std::span<const float> reference,std::span<const SweepSource>,
                   float nearZ,float farZ,std::span<const float> prior={},float slantFocal=0,
-                  bool collectPeaks=false,float patchFocal=0,bool shadows=false);
+                  bool collectPeaks=false,float patchFocal=0,bool shadows=false,
+                  uint32_t maxDispatchRows=64);
 struct DepthReport {
     Size size;
     std::vector<size_t> sources; // zero-based frame indices
