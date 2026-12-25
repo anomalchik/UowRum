@@ -45,7 +45,7 @@ struct Node {
         if (std::abs(value)<1e-5) value=1e-5;
         valid=true;
     }
-    void adapt(Node& detail,Node& broad) {
+    void adapt(Node& detail,Node& broad,Node* local) {
         fit();
         if (!valid) {
             broad.fit(3.75,1.8,.45);
@@ -61,6 +61,17 @@ struct Node {
                      std::clamp((3.24-detail.nearest)/2.,0.,1.)*
                      std::clamp(2.-std::abs(detail.value-value),0.,1.);
         value+=alpha*(detail.value-value);
+        // A tighter fit may move an already supported crossing, but must
+        // never supply a missing node or replace the sparse fallback.
+        if (!local || local->weight<=6 || alpha<=0.) return;
+        local->fit(1.35,.16,.35);
+        if (!local->valid) return;
+        const double shift=local->value-value;
+        // Avoid amplifying small residuals on otherwise flat patches.
+        const double trust=alpha*std::clamp((std::abs(shift)-.035)/.055,0.,1.)*
+                           std::clamp((local->weight-6.)/12.,0.,1.)*
+                           std::clamp(2.-std::abs(shift)*4.,0.,1.);
+        value+=trust*shift;
     }
 };
 
@@ -257,11 +268,13 @@ MeshReport extract(const std::vector<Sample>& samples,double voxel,const MeshOpt
     Mesh mesh;
     std::vector<Node> grid(width*width*width);
     std::vector<Node> detail(adaptive?grid.size():0),broad(detail.size());
+    std::vector<Node> local(options.relief?grid.size():0);
     for (const auto& [block,ids]:blocks) {
         if (ids.size()<4) continue;
         std::fill(grid.begin(),grid.end(),Node{});
         std::fill(detail.begin(),detail.end(),Node{});
         std::fill(broad.begin(),broad.end(),Node{});
+        std::fill(local.begin(),local.end(),Node{});
         const int ox=block[0]*side,oy=block[1]*side,oz=block[2]*side;
         for (auto i:ids) {
             const auto& s=samples[i];
@@ -277,11 +290,12 @@ MeshReport extract(const std::vector<Sample>& samples,double voxel,const MeshOpt
                     if (adaptive && dist<radius*radius) {
                         broad[cell].add(s,d,dist,40.5);
                         if (dist<12.25) detail[cell].add(s,d,dist,3.125);
+                        if (options.relief && dist<6.25) local[cell].add(s,d,dist,1.28);
                     }
                 }
         }
         for (size_t i=0;i<grid.size();++i) {
-            if (adaptive) grid[i].adapt(detail[i],broad[i]);
+            if (adaptive) grid[i].adapt(detail[i],broad[i],options.relief?&local[i]:nullptr);
             else grid[i].fit();
         }
         for (int x=0;x<side;++x) for (int y=0;y<side;++y) for (int z=0;z<side;++z) {

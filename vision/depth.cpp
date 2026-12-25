@@ -742,6 +742,7 @@ struct GapIndex {
 MeshReport reconstructMesh(const Project& project,const fs::path& alignment,const fs::path& dense,
                            const fs::path& out,const MeshOptions& options) {
     if (fs::exists(out) || !options.minFaces) throw std::runtime_error("Invalid mesh directory or minimum");
+    if (options.relief && !options.adaptive) throw std::invalid_argument("--relief requires --adaptive");
     std::ifstream cameras(alignment/"cameras.json"),summary(dense/"dense.json");
     const auto meta=Json::parse(summary);
     if (meta.at("schema")!=1) throw std::runtime_error("Invalid dense report");
@@ -862,6 +863,7 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
         {"verified_poses",verified},{"voxel",step},{"min_faces",options.minFaces},
         {"vertices",result.vertices},{"faces",result.faces},{"components",result.components},
         {"photo_colors",options.photoColors},{"recolored",result.recolored},
+        {"relief",options.relief},
         {"refined",bool(options.refined)},{"adaptive",options.adaptive},{"denoise",options.denoise}}.dump(2)<<'\n';
     report.close();
     return result;

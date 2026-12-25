@@ -9,6 +9,7 @@ struct MeshOptions {
     bool adaptive=false;
     bool denoise=false;
     bool photoColors=false;
+    bool relief=false;
 };
 struct MeshReport {
     size_t vertices{},faces{},components{};

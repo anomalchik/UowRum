@@ -108,6 +108,11 @@ with tempfile.TemporaryDirectory() as tmp:
         return 4-statistics.median(v[2] for v in points if abs(v[0]-.4)<.015)
     print("Step height: expected .03, fixed",height(coarse),"adaptive",height(detail))
     assert .026<height(detail)<.033 and height(detail)>height(coarse)+.005
+    run("invalid","--relief",ok=False)
+    run("invalid","--adaptive","--relief","--relief",ok=False)
+    raised, ridge=run("raised","--adaptive","--relief","--voxel",".025")
+    print("Relief step height",height(ridge))
+    assert raised["relief"] and not adapted["relief"] and .027<height(ridge)<.033
     def chunk(name,data):
         return struct.pack(">I",len(data))+name+data+struct.pack(">I",zlib.crc32(name+data))
     for i,view in enumerate(views):
@@ -142,7 +147,23 @@ with tempfile.TemporaryDirectory() as tmp:
         return statistics.mean(abs(z-4) for x,y,z,*_ in vs if -.6<x<-.2 and abs(y)<.35)
     print("Plane error",error(before),error(after),"filtered height",height(after))
     assert error(after)<.8*error(before) and height(after)>.027
+    _, textured = run("noisy-relief","--adaptive","--denoise","--relief","--voxel",".025")
+    print("Relief plane error",error(textured))
+    assert error(textured)<.00045 and height(textured)>.027
     assert max(math.dist(a[:3],b[:3]) for a,b in zip(before,after))<.00401
+    # Shallow regularly spaced ribs, six grid steps per period. Compare
+    # the fitted sinusoid rather than the noisiest peak and trough.
+    def wave(y):
+        return math.sin(2*math.pi*y/.15)
+    (dense/"dense.ply").write_bytes((ply.split("end_header\n")[0]+"end_header\n"+"".join(
+        f"{x} {y} {z+.009*wave(y)} 13 147 209\n" for x,y,z in points)).encode())
+    def amplitude(vs):
+        samples=[(wave(y),z-4) for x,y,z,*_ in vs if -.61<x<-.2 and abs(y)<.31]
+        return sum(a*b for a,b in samples)/sum(a*a for a,b in samples)
+    _, smooth=run("smooth","--adaptive","--denoise","--voxel",".025")
+    _, ribs=run("ribs","--adaptive","--denoise","--relief","--voxel",".025")
+    print("Rib amplitude: expected .009",amplitude(smooth),amplitude(ribs))
+    assert amplitude(smooth)+.001<amplitude(ribs)<.0095
     # A local sampling gap has observations on every side. The open slot
     # separating the two parts must still survive the wider fit.
     subset = [p for p in points if math.hypot(p[0]+.4,p[1])>.079]
@@ -157,5 +178,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return min(math.hypot(x+.4,y) for x,y,*_ in points)
     print("Distance to missing strip center",nearest(fixed),nearest(local))
     assert filled["components"]==2 and nearest(fixed)>.015 and nearest(local)<.005
+    kept, narrow=run("narrow","--adaptive","--relief",sparse=True)
+    assert kept["components"]==2 and nearest(narrow)<.005
     (folder/"depth.json").write_text(json.dumps(dict(info,t=[2,0,0])))
     run("changed",ok=False)
