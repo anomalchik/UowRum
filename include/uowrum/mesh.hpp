@@ -10,11 +10,14 @@ struct MeshOptions {
     bool denoise=false;
     bool photoColors=false;
     bool relief=false;
+    bool tsdf=false;
+    std::optional<fs::path> tsdfCache;
 };
 struct MeshReport {
     size_t vertices{},faces{},components{};
     double voxel{};
     size_t recolored{};
+    size_t batches{},reused{};
 };
 MeshReport reconstructMesh(const Project&,const fs::path& alignment,const fs::path& dense,
                            const fs::path& output,const MeshOptions& options={});

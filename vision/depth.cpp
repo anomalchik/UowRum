@@ -761,6 +761,8 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
                            const fs::path& out,const MeshOptions& options) {
     if (fs::exists(out) || !options.minFaces) throw std::runtime_error("Invalid mesh directory or minimum");
     if (options.relief && !options.adaptive) throw std::invalid_argument("--relief requires --adaptive");
+    if ((options.tsdf && options.adaptive) || (!options.tsdf && options.tsdfCache))
+        throw std::invalid_argument("Use --tsdf without --adaptive; --tsdf-cache requires --tsdf");
     std::ifstream cameras(alignment/"cameras.json"),summary(dense/"dense.json");
     const auto meta=Json::parse(summary);
     if (meta.at("schema")!=1) throw std::runtime_error("Invalid dense report");
@@ -819,10 +821,18 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
         if (std::getline(input,row) || !input.eof()) throw std::runtime_error("Unexpected dense cloud data");
     }
     for (auto& s:samples) { s.point/=double(s.count); s.color/=double(s.count); }
+    surface::DepthInput inputMaps{cams,maps,depths};
     for (auto i:maps) {
         auto z=depths(i);
         const auto& a=cams[i];
         const auto& k=a.k;
+        if (options.tsdfCache) {
+            inputMaps.update(a.r.val,sizeof(a.r.val));
+            inputMaps.update(a.t.val,sizeof(a.t.val));
+            for (double d:{k.fx,k.fy,k.cx,k.cy,double(k.size.width),double(k.size.height)})
+                inputMaps.update(&d,sizeof(d));
+            inputMaps.update(z.data(),z.size()*sizeof(float));
+        }
         const V direction(-a.r(2,0),-a.r(2,1),-a.r(2,2));
         for (auto& s:samples) {
             V p=a.r*s.point+a.t;
@@ -875,13 +885,21 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
         }
         return changed;
     };
-    const auto result=surface::extract(samples,step,options,out/"mesh.ply",paint);
+    if (options.tsdfCache) {
+        inputMaps.update(&step,sizeof(step));
+        for (auto& s:samples) {
+            inputMaps.update(s.point.val,sizeof(s.point.val));
+            inputMaps.update(s.direction.val,sizeof(s.direction.val));
+        }
+    }
+    const auto result=surface::extract(samples,step,options,out/"mesh.ply",paint,inputMaps);
     auto report=outputFile(out/"mesh.json");
     report<<Json{{"schema",1},{"points",count},{"samples",samples.size()},{"maps",maps.size()},
         {"verified_poses",verified},{"voxel",step},{"min_faces",options.minFaces},
         {"vertices",result.vertices},{"faces",result.faces},{"components",result.components},
         {"photo_colors",options.photoColors},{"recolored",result.recolored},
         {"relief",options.relief},
+        {"tsdf",options.tsdf},{"batches",result.batches},{"reused_batches",result.reused},
         {"refined",bool(options.refined)},{"adaptive",options.adaptive},{"denoise",options.denoise}}.dump(2)<<'\n';
     report.close();
     return result;

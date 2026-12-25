@@ -4,6 +4,7 @@
 #include <fstream>
 #include <map>
 #include <unordered_map>
+#include <chrono>
 
 namespace ur::surface {
 namespace {
@@ -249,14 +250,166 @@ struct Mesh {
     }
 };
 int offset(int x,int y,int z) { return (x*width+y)*width+z; }
+using Blocks=std::map<Key,std::vector<uint32_t>>;
+void contour(Mesh& mesh,const Node* grid,Key origin) {
+    for (int x=0;x<side;++x) for (int y=0;y<side;++y) for (int z=0;z<side;++z) {
+        const Node* first=grid+offset(x,y,z);
+        if (!first->valid) continue;
+        std::array<const Node*,8> nodes;
+        int mask=0;
+        for (int j=0;j<8;++j) {
+            nodes[j]=first+offset(j&1,(j>>1)&1,j>>2);
+            if (!nodes[j]->valid) { mask=0; break; }
+            if (nodes[j]->value>0) mask|=1<<j;
+        }
+        if (mask && mask!=255) mesh.cube({origin[0]+x,origin[1]+y,origin[2]+z},nodes);
+    }
+}
+
+struct Cell {
+    uint32_t sample=UINT32_MAX;
+    float distance=4;
+    double sum{},weight{};
+    unsigned views{};
+};
+constexpr size_t volume=width*width*width;
+constexpr size_t batchSize=512;
+using Batch=std::vector<Blocks::const_iterator>;
+
+// Distances use camera Z (positive towards the camera), in grid steps.
+// Missing observations do not carve the volume. The nearest oriented
+// sample limits support and rejects projections from the opposite side.
+std::vector<float> integrate(const Batch& batch,const std::vector<Sample>& samples,double step,
+                             const DepthInput& input,std::vector<Cell>& cells) {
+    for (auto i:input.maps) {
+        auto depths=input.load(i);
+        const auto& cam=input.cams[i];
+        const auto& k=cam.k;
+        const V toward(-cam.r(2,0),-cam.r(2,1),-cam.r(2,2));
+        for (size_t j=0;j<batch.size();++j) {
+            const auto& key=batch[j]->first;
+            const V origin(key[0]*side,key[1]*side,key[2]*side);
+            for (int x=0;x<width;++x) for (int y=0;y<width;++y) for (int z=0;z<width;++z) {
+                auto& cell=cells[j*volume+offset(x,y,z)];
+                if (cell.sample==UINT32_MAX) continue;
+                const double dot=toward.dot(samples[cell.sample].direction);
+                if (dot<=.15) continue;
+                const V p=cam.r*((origin+V(x,y,z))*step)+cam.t;
+                if (!(p[2]>0)) continue;
+                const double u=k.fx*p[0]/p[2]+k.cx+.5,v=k.fy*p[1]/p[2]+k.cy+.5;
+                if (!(u>=0 && u<k.size.width && v>=0 && v<k.size.height)) continue;
+                const float measured=depths[size_t(v)*k.size.width+size_t(u)];
+                if (!(measured>0)) continue;
+                const double delta=(measured-p[2])/step;
+                if (std::abs(delta)>=3.) continue;
+                const double w=dot*dot*(1.-std::abs(delta)/3.);
+                cell.sum+=w*delta; cell.weight+=w; ++cell.views;
+            }
+        }
+    }
+    std::vector<float> values(cells.size(),4.f);
+    for (size_t j=0;j<cells.size();++j) {
+        auto& c=cells[j];
+        if (c.views>=2 && c.weight>.1) values[j]=float(c.sum/c.weight);
+    }
+    return values;
+}
+
+// One atomic file per batch. A failed run never publishes a partial field.
+uint64_t checksum(const std::vector<float>& values,uint64_t key) {
+    uint64_t hash=(14695981039346656037ull^key)*1099511628211ull;
+    for (float v:values) hash=(hash^std::bit_cast<uint32_t>(v))*1099511628211ull;
+    return hash;
+}
+bool restore(const fs::path& file,std::vector<float>& values,uint64_t key) {
+    if (file.empty() || !fs::exists(file)) return false;
+    std::ifstream f(file,std::ios::binary);
+    uint64_t expected{};
+    f.read(reinterpret_cast<char*>(&expected),8);
+    f.read(reinterpret_cast<char*>(values.data()),values.size()*sizeof(float));
+    if (!f || f.peek()!=EOF || expected!=checksum(values,key))
+        throw std::runtime_error("Damaged TSDF cache; choose a fresh cache directory");
+    return true;
+}
+void save(const fs::path& file,const std::vector<float>& values,uint64_t key) {
+    auto temp=file;
+    temp+=".tmp-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    std::ofstream f(temp,std::ios::binary);
+    f.exceptions(std::ios::badbit|std::ios::failbit);
+    const auto hash=checksum(values,key);
+    f.write(reinterpret_cast<const char*>(&hash),8);
+    f.write(reinterpret_cast<const char*>(values.data()),values.size()*sizeof(float));
+    f.close();
+    fs::rename(temp,file);
+}
+MeshReport tsdf(const Blocks& blocks,const std::vector<Sample>& samples,double step,const MeshOptions& options,
+                const fs::path& path,const Painter& paint,const DepthInput& input) {
+    Mesh mesh;
+    std::vector<Node> grid(volume);
+    fs::path cache;
+    if (options.tsdfCache) {
+        cache=*options.tsdfCache/("tsdf-v2-"+std::to_string(input.stamp));
+        fs::create_directories(cache);
+    }
+    size_t batches=0,reused=0;
+    auto it=blocks.begin();
+    while (it!=blocks.end()) {
+        Batch batch;
+        while (it!=blocks.end() && batch.size()<batchSize) batch.push_back(it++);
+        std::vector<Cell> cells(batch.size()*volume);
+        for (size_t j=0;j<batch.size();++j) {
+            const auto& [key,ids]=*batch[j];
+            for (auto id:ids) {
+                const V p=samples[id].point-V(key[0]*side,key[1]*side,key[2]*side);
+                auto lo=[&](int k){return std::max(0,int(std::ceil(p[k]-2)));};
+                auto hi=[&](int k){return std::min(side,int(std::floor(p[k]+2)));};
+                for (int x=lo(0);x<=hi(0);++x) for (int y=lo(1);y<=hi(1);++y)
+                    for (int z=lo(2);z<=hi(2);++z) {
+                        auto& cell=cells[j*volume+offset(x,y,z)];
+                        const V d=p-V(x,y,z);
+                        const float dist=float(d.dot(d));
+                        if (dist<cell.distance) { cell.sample=id; cell.distance=dist; }
+                    }
+            }
+        }
+        fs::path file;
+        if (!cache.empty()) file=cache/(std::to_string(batches)+".bin");
+        std::vector<float> values(cells.size());
+        const auto key=input.stamp^uint64_t(batches);
+        if (restore(file,values,key)) ++reused;
+        else {
+            values=integrate(batch,samples,step,input,cells);
+            if (!file.empty()) save(file,values,key);
+        }
+        ++batches;
+        for (size_t j=0;j<batch.size();++j) {
+            for (size_t k=0;k<volume;++k) {
+                auto& node=grid[k];
+                node.value=values[j*volume+k];
+                const auto id=cells[j*volume+k].sample;
+                node.valid=id!=UINT32_MAX && std::abs(node.value)<=3;
+                if (node.valid) {
+                    if (std::abs(node.value)<1e-5) node.value=1e-5;
+                    node.color=samples[id].color;
+                }
+            }
+            auto key=batch[j]->first;
+            for (auto& k:key) k*=side;
+            contour(mesh,grid.data(),key);
+        }
+    }
+    auto report=mesh.write(step,options,path,paint);
+    report.batches=batches; report.reused=reused;
+    return report;
+}
 }
 
 MeshReport extract(const std::vector<Sample>& samples,double voxel,const MeshOptions& options,const fs::path& path,
-                   const Painter& paint) {
+                   const Painter& paint,const DepthInput& input) {
     const bool adaptive=options.adaptive;
-    const double radius=adaptive?7.5:5.;
+    const double radius=options.tsdf?2.:(adaptive?7.5:5.);
     // Accumulate the same samples in the same order on shared boundaries.
-    std::map<Key,std::vector<uint32_t>> blocks;
+    Blocks blocks;
     for (uint32_t i=0;i<samples.size();++i) {
         const V p=samples[i].point;
         auto low=[&](int j){return int(std::ceil((p[j]-radius)/side))-1;};
@@ -265,6 +418,7 @@ MeshReport extract(const std::vector<Sample>& samples,double voxel,const MeshOpt
             for (int z=low(2);z<=high(2);++z) blocks[{x,y,z}].push_back(i);
         if (blocks.size()>500000) throw std::runtime_error("Too many mesh blocks; increase --voxel");
     }
+    if (options.tsdf) return tsdf(blocks,samples,voxel,options,path,paint,input);
     Mesh mesh;
     std::vector<Node> grid(width*width*width);
     std::vector<Node> detail(adaptive?grid.size():0),broad(detail.size());
@@ -298,18 +452,7 @@ MeshReport extract(const std::vector<Sample>& samples,double voxel,const MeshOpt
             if (adaptive) grid[i].adapt(detail[i],broad[i],options.relief?&local[i]:nullptr);
             else grid[i].fit();
         }
-        for (int x=0;x<side;++x) for (int y=0;y<side;++y) for (int z=0;z<side;++z) {
-            const Node* first=&grid[offset(x,y,z)];
-            if (!first->valid) continue;
-            std::array<const Node*,8> nodes;
-            int mask=0;
-            for (int j=0;j<8;++j) {
-                nodes[j]=first+offset(j&1,(j>>1)&1,j>>2);
-                if (!nodes[j]->valid) { mask=0; break; }
-                if (nodes[j]->value>0) mask|=1<<j;
-            }
-            if (mask && mask!=255) mesh.cube({ox+x,oy+y,oz+z},nodes);
-        }
+        contour(mesh,grid.data(),{ox,oy,oz});
     }
     return mesh.write(voxel,options,path,paint);
 }

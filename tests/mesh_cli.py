@@ -108,6 +108,26 @@ with tempfile.TemporaryDirectory() as tmp:
         return 4-statistics.median(v[2] for v in points if abs(v[0]-.4)<.015)
     print("Step height: expected .03, fixed",height(coarse),"adaptive",height(detail))
     assert .026<height(detail)<.033 and height(detail)>height(coarse)+.005
+    run("invalid","--adaptive","--tsdf",ok=False)
+    run("invalid","--tsdf-cache",root/"cache",ok=False)
+    report, field=run("field","--tsdf","--voxel",".025","--tsdf-cache",root/"cache")
+    assert report["tsdf"] and report["components"]==2 and not report["reused_batches"]
+    assert .028<height(field)<.032 and all(abs(v[2]-4)<.0001 for v in field if v[0]<0)
+    restored,_=run("restored","--tsdf","--voxel",".025","--tsdf-cache",root/"cache")
+    assert restored["reused_batches"]==report["batches"]>0
+    assert (root/"restored/mesh.ply").read_bytes()==(root/"field/mesh.ply").read_bytes()
+    cached=next((root/"cache").glob("*/*.bin"))
+    data=cached.read_bytes()
+    cached.write_bytes(data[:-1])
+    run("corrupt","--tsdf","--voxel",".025","--tsdf-cache",root/"cache",ok=False)
+    assert not (root/"corrupt/mesh.ply").exists()
+    # A change even to an unsupported depth pixel invalidates the batch.
+    depth=folder/"depth.pfm"
+    old=depth.read_bytes()
+    depth.write_bytes(old[:-4]+struct.pack("<f",3.))
+    changed,_=run("different","--tsdf","--voxel",".025","--tsdf-cache",root/"cache")
+    assert not changed["reused_batches"]
+    depth.write_bytes(old)
     run("invalid","--relief",ok=False)
     run("invalid","--adaptive","--relief","--relief",ok=False)
     raised, ridge=run("raised","--adaptive","--relief","--voxel",".025")
