@@ -127,6 +127,8 @@ $ur = ".\build\windows\uowrum.exe"
 
 `refine-gaps PROJECT ALIGN_DIR DEPTH_DIR NEW_DIR [--use-masks]` ищет пропуски на одной карте глубины и повторно сопоставляет соответствующие участки трёх оригиналов на GPU. Например, `& $ur refine-gaps out/example out/guided out/patch-detail/frame-1 out/gaps-1 --use-masks`. Укажите тот же режим масок, что при построении карты. Результат — отдельный `additional.ply` для просмотра вместе с основным облаком. [Метод и ограничения](docs/depth.md#уточнение-пропусков).
 
+`refine-region PROJECT ALIGN_DIR DEPTH_DIR NEW_DIR X Y WIDTH HEIGHT [--use-masks]` уточняет уже измеренные глубины в прямоугольнике исходного снимка. Сохраняет отдельное цветное облако `region.ply`. [Координаты и пример](docs/depth.md#уточнение-области).
+
 `refine-series PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--use-masks] [--limit N]` автоматически выбирает до 12 опорных кадров из готового `dense`, уточняет пропуски, проверяет видимость и удаляет повторы среди добавлений. Записывает объединённый `dense.ply`, `refinement.json` и результаты по кадрам. Исходное облако сохраняется целиком. [Как выбираются кадры и расстояние между точками](docs/depth.md#уточнение-серии).
 
 `mesh PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--refined DIR] [--voxel SIZE] [--min-faces N] [--adaptive] [--denoise]` строит сетку по всему облаку и картам глубины. В `DENSE_DIR` укажите исходный результат `dense`, даже при использовании `--refined`. Режим `--adaptive` подбирает радиус оценки поверхности по локальной плотности и согласованности измерений. Опция `--denoise` уменьшает шероховатость сетки. На выходе — `mesh.ply` с цветами вершин и `mesh.json`. [Параметры и ограничения](docs/mesh.md).

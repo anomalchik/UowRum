@@ -382,7 +382,7 @@ std::optional<size_t> confirm(const Camera& a,const Camera& b,V p,Pixel pixel,
 }
 
 size_t refineGaps(const Project& project,const fs::path& alignment,const fs::path& depth,
-                  const fs::path& out,bool masks) {
+                  const fs::path& out,bool masks,std::optional<DepthRegion> region) {
     if (fs::exists(out)) throw std::runtime_error("Choose a new refinement directory");
     std::ifstream file(depth/"depth.json"),poses(alignment/"cameras.json");
     const auto meta=Json::parse(file);
@@ -414,6 +414,10 @@ size_t refineGaps(const Project& project,const fs::path& alignment,const fs::pat
     const Size raw=project.views[ref].size;
     const auto [w,h]=raw;
     if (uint64_t(w)*h>32000000 || w<13 || h<13) throw std::runtime_error("Unsupported gap image size");
+    if (region && (!region->width || !region->height || region->x>=w || region->y>=h ||
+                   region->width>w-region->x || region->height>h-region->y ||
+                   uint64_t(region->width)*region->height>262144))
+        throw std::invalid_argument("Region outside image or larger than 262144 pixels");
     std::array<cv::Mat,3> gray;
     cv::Mat colors;
     for (size_t j=0;j<3;++j) {
@@ -428,19 +432,33 @@ size_t refineGaps(const Project& project,const fs::path& alignment,const fs::pat
         cv::max(gray[j],1,gray[j]);
         if (masks) gray[j].setTo(0,cv::Mat(h,w,CV_8U,image.mask.data())<128);
     }
-    // Estimate only the search interval from neighboring depths. No point
+    // Estimate only the search interval from existing depths. No point
     // is emitted without an unambiguous match in both other photographs.
-    cv::Mat map(k.size.height,k.size.width,CV_32F,z.data()),sum,count,valid;
-    cv::threshold(map,valid,0,1,cv::THRESH_BINARY);
-    cv::boxFilter(map,sum,-1,{33,33},{-1,-1},false,cv::BORDER_CONSTANT);
-    cv::boxFilter(valid,count,-1,{33,33},{-1,-1},false,cv::BORDER_CONSTANT);
     using Query=std::array<float,3>;
     std::vector<Query> queries;
-    for (uint32_t y=0;y<k.size.height;++y) for (uint32_t x=0;x<k.size.width;++x) {
-        if (z[y*k.size.width+x]>0 || count.at<float>(y,x)<16) continue;
-        const auto u=uint32_t((x+.5)*w/k.size.width),v=uint32_t((y+.5)*h/k.size.height);
-        if (u<6 || v<6 || u>=w-6 || v>=h-6 || !gray[0].data[v*w+u]) continue;
-        queries.push_back({float(u),float(v),sum.at<float>(y,x)/count.at<float>(y,x)});
+    auto add=[&](uint32_t u,uint32_t v,float prior) {
+        if (u<6 || v<6 || u>=w-6 || v>=h-6 || !gray[0].data[v*w+u]) return;
+        queries.push_back({float(u),float(v),prior});
+    };
+    if (region) {
+        // Preserve discontinuities: use the nearest map pixel as a prior,
+        // never average foreground and background at the native scale.
+        for (uint32_t v=region->y;v<region->y+region->height;++v)
+            for (uint32_t u=region->x;u<region->x+region->width;++u) {
+                const auto x=uint32_t((u+.5)*k.size.width/w),y=uint32_t((v+.5)*k.size.height/h);
+                const float prior=z[y*k.size.width+x];
+                if (prior>0) add(u,v,prior);
+            }
+    } else {
+        cv::Mat map(k.size.height,k.size.width,CV_32F,z.data()),sum,count,valid;
+        cv::threshold(map,valid,0,1,cv::THRESH_BINARY);
+        cv::boxFilter(map,sum,-1,{33,33},{-1,-1},false,cv::BORDER_CONSTANT);
+        cv::boxFilter(valid,count,-1,{33,33},{-1,-1},false,cv::BORDER_CONSTANT);
+        for (uint32_t y=0;y<k.size.height;++y) for (uint32_t x=0;x<k.size.width;++x) {
+            if (z[y*k.size.width+x]>0 || count.at<float>(y,x)<16) continue;
+            add(uint32_t((x+.5)*w/k.size.width),uint32_t((y+.5)*h/k.size.height),
+                sum.at<float>(y,x)/count.at<float>(y,x));
+        }
     }
     auto search=[&](size_t j,const std::vector<Query>& rays) {
         std::array<GapView,3> views;
@@ -478,17 +496,19 @@ size_t refineGaps(const Project& project,const fs::path& alignment,const fs::pat
     }
     const auto points=std::count(confirmed.begin(),confirmed.end(),true);
     if (!fs::create_directories(out)) throw std::runtime_error("Refinement directory exists");
-    auto cloud=outputFile(out/"additional.ply");
+    auto cloud=outputFile(out/(region?"region.ply":"additional.ply"));
     cloud<<"ply\nformat ascii 1.0\nelement vertex "<<points;
     properties(cloud);
     for (size_t i=0;i<queries.size();++i) if (confirmed[i])
         vertex(cloud,world(a,pixel(i),measured[i]),colors.data+3*pixel(i));
     cloud.close();
-    auto report=outputFile(out/"gaps.json");
-    report<<Json{{"schema",1},{"reference",ref+1},{"sources",{frames[1]+1,frames[2]+1}},
+    auto report=outputFile(out/(region?"region.json":"gaps.json"));
+    Json info{{"schema",1},{"reference",ref+1},{"sources",{frames[1]+1,frames[2]+1}},
         {"width",w},{"height",h},{"use_masks",masks},{"queries",queries.size()},
         {"matched",std::count_if(measured.begin(),measured.end(),[](float d){return d>0;})},
-        {"points",points}}.dump(2)<<'\n';
+        {"points",points}};
+    if (region) info["region"]={region->x,region->y,region->width,region->height};
+    report<<info.dump(2)<<'\n';
     report.close();
     return points;
 }

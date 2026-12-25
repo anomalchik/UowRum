@@ -236,6 +236,25 @@ with tempfile.TemporaryDirectory() as temp:
         px = cx+(Y*-focal/(Z+1))
         assert 300 <= (px+.5)*lw/w < 312
     assert statistics.median(abs(p[2]-4) for p in recovered)<.01
+    # Search each native pixel with an existing (2% biased) prior.
+    region = root/"region"
+    prior = depth_file.read_bytes()
+    run("refine-region",root,root,low,region,"330","180","110","80","--use-masks")
+    info = json.loads((region/"region.json").read_bytes())
+    patch = read_cloud(region/"region.ply")
+    assert info["region"]==[330,180,110,80] and len(patch)==info["points"]>1000
+    assert len(patch)<=info["matched"]<=info["queries"]<110*80
+    assert statistics.median(abs(p[2]-4) for p in patch)<.01
+    pixels = set()
+    for X,Y,Z,*rgb in patch:
+        u = round((cx+.5-Y*focal/(Z+1))*scale-.5)
+        v = round((cy+.5+X*focal/(Z+1))*scale-.5)
+        assert 330<=u<440 and 180<=v<260 and not 300<=(u+.5)*lw/(w*scale)<312
+        pixels.add((u,v))
+    assert len(pixels)==len(patch) and depth_file.read_bytes()==prior
+    for rect in [("-1","0","1","1"),("0","0","0","1"),("774","0","2","1"),
+                 ("0","0","775","400"),("1","0","4294967295","1")]:
+        run("refine-region",root,root,low,root/"invalid-region",*rect,"--use-masks",ok=False)
     depth_file.write_bytes(header+bytes(lw*lh*4))
     run("refine-gaps",root,root,low,root/"empty","--use-masks")
     assert json.loads((root/"empty/gaps.json").read_bytes())["points"]==0

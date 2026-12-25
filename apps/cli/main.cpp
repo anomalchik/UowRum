@@ -31,6 +31,7 @@ void help() {
   uowrum filter-hull PROJECT ALIGN_DIR DENSE_DIR NEW_DIR --use-masks
   uowrum filter-visibility PROJECT ALIGN_DIR DENSE_DIR NEW_DIR
   uowrum refine-gaps PROJECT ALIGN_DIR DEPTH_DIR NEW_DIR [--use-masks]
+  uowrum refine-region PROJECT ALIGN_DIR DEPTH_DIR NEW_DIR X Y WIDTH HEIGHT [--use-masks]
   uowrum refine-series PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--use-masks] [--limit N]
   uowrum mesh PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--refined DIR] [--voxel SIZE] [--min-faces N] [--adaptive] [--denoise]
   uowrum scan PHOTOS [--masks-dir DIR] [--template "{stem}_msk.png"]
@@ -158,6 +159,20 @@ int run(const std::vector<std::string>& args) {
         const auto r=ur::refineSeries(ur::loadProject(ur::pathFromUtf8(args[1])),ur::pathFromUtf8(args[2]),
                                       ur::pathFromUtf8(args[3]),ur::pathFromUtf8(args[4]),masks,limit?limit:12);
         std::cout<<"Selected frames: "<<r.frames<<"\nAdded: "<<r.added<<"\nTotal: "<<r.input+r.added<<'\n';
+        return 0;
+    }
+    if (cmd=="refine-region" && (args.size()==9 || (args.size()==10 && args[9]=="--use-masks"))) {
+        auto number=[&](size_t i) {
+            uint32_t n{};
+            const auto end=args[i].data()+args[i].size();
+            const auto [ptr,ec]=std::from_chars(args[i].data(),end,n);
+            if (ec!=std::errc{} || ptr!=end) throw std::invalid_argument("Invalid region coordinate");
+            return n;
+        };
+        const ur::DepthRegion roi{number(5),number(6),number(7),number(8)};
+        const auto count=ur::refineGaps(ur::loadProject(ur::pathFromUtf8(args[1])),ur::pathFromUtf8(args[2]),
+                    ur::pathFromUtf8(args[3]),ur::pathFromUtf8(args[4]),args.size()==10,roi);
+        std::cout<<"Refined points: "<<count<<'\n';
         return 0;
     }
     if (cmd=="refine-gaps" && (args.size()==5 || (args.size()==6 && args[5]=="--use-masks"))) {
