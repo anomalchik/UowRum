@@ -57,3 +57,15 @@ with tempfile.TemporaryDirectory() as temp:
                 x = int(float(r[f"x{number}"]) + 0.5)
                 y = int(float(r[f"y{number}"]) + 0.5)
                 assert mask.getpixel((x, y)) >= 128
+
+    # Keep the original paths relative to the same project directory.
+    manifest = folder / "project.json"
+    subset = json.loads(manifest.read_bytes())
+    subset["views"] = views[48:52]
+    manifest.write_text(json.dumps(subset), encoding="utf8")
+    series, sparse = root / "series", root / "sparse"
+    subprocess.run([exe, "match-series", folder, series, "--all", "--use-masks"], check=True)
+    subprocess.run([exe, "align", folder, series, sparse], check=True)
+    report = json.loads((sparse / "cameras.json").read_bytes())
+    assert sum(c["registered"] for c in report["cameras"]) >= 3
+    assert report["points"] >= 200 and report["median_error_px"] < 2

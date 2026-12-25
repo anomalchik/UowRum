@@ -1,0 +1,190 @@
+#include <uowrum/io.hpp>
+#include <uowrum/sfm.hpp>
+#include <nlohmann/json.hpp>
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <fstream>
+#include <iomanip>
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <string_view>
+
+namespace ur {
+namespace {
+using Json=nlohmann::json;
+using Key=std::pair<size_t,size_t>;
+struct Csv {
+    std::ifstream file;
+    std::string line;
+    size_t number=0;
+    Csv(const fs::path& path,std::string_view header):file(path) {
+        if (!next() || line!=header) throw std::runtime_error("Missing or invalid "+utf8(path));
+    }
+    bool next() {
+        if (!std::getline(file,line)) {
+            if (!file.eof()) throw std::runtime_error("CSV read error");
+            return false;
+        }
+        ++number;
+        if (!line.empty() && line.back()=='\r') line.pop_back();
+        return true;
+    }
+    template<class... Values> void read(Values&... values) {
+        std::string_view rest=line;
+        auto field=[&](auto& value) {
+            auto pos=rest.find(',');
+            auto text=rest.substr(0,pos);
+            if (text.empty()) throw std::runtime_error("Missing CSV field at line "+std::to_string(number));
+            if constexpr (std::is_same_v<std::decay_t<decltype(value)>,std::string_view>) value=text;
+            else {
+                auto end=text.data()+text.size();
+                auto result=std::from_chars(text.data(),end,value);
+                if (result.ec!=std::errc{} || result.ptr!=end)
+                    throw std::runtime_error("Invalid CSV number at line "+std::to_string(number));
+            }
+            rest=pos==rest.npos ? std::string_view{} : rest.substr(pos+1);
+        };
+        (field(values),...);
+        if (!rest.empty()) throw std::runtime_error("Unexpected CSV columns");
+    }
+};
+struct Entry {
+    Edge edge;
+    size_t expected=0;
+    bool supported=false;
+    size_t homographies=0;
+    std::set<uint32_t> left,right;
+};
+std::vector<Edge> readEdges(const Project& project,const fs::path& input) {
+    Csv summary(input/"pairs.csv","frame1,frame2,features1,features2,mutual,f_inliers,h_inliers,status");
+    std::map<Key,Entry> pairs;
+    std::vector<size_t> counts(project.views.size(),SIZE_MAX);
+    auto setCount=[&](size_t frame,size_t count) {
+        if (count>8192 || (counts[frame]!=SIZE_MAX && counts[frame]!=count))
+            throw std::runtime_error("Inconsistent feature count");
+        counts[frame]=count;
+    };
+    while (summary.next()) {
+        size_t i,j,n,m,mutual,f,h;
+        std::string_view status;
+        summary.read(i,j,n,m,mutual,f,h,status);
+        if (!i || i>=j || j>project.views.size() || mutual>std::min(n,m) || f>mutual || h>mutual ||
+            (status!="EPIPOLAR_SUPPORT" && status!="PLANAR_OR_ROTATION" && status!="INSUFFICIENT_SUPPORT"))
+            throw std::runtime_error("Invalid pair summary");
+        setCount(i-1,n);
+        setCount(j-1,m);
+        if (!pairs.emplace(Key{i,j},Entry{{i-1,j-1,{},h},f,status=="EPIPOLAR_SUPPORT",0,{},{}}).second)
+            throw std::runtime_error("Duplicate pair");
+    }
+    Csv obs(input/"observations.csv","frame1,frame2,id1,id2,x1,y1,x2,y2,f_inlier,h_inlier");
+    std::map<Key,Pixel> pixels;
+    auto validate=[&](const Observation& o) {
+        auto [x,y]=o.pixel;
+        const auto size=project.views[o.frame].size;
+        if (o.feature>=counts[o.frame] || !(x>=0 && y>=0 && x<size.width && y<size.height))
+            throw std::runtime_error("Invalid observation");
+        auto [it,newPoint]=pixels.emplace(Key{o.frame,o.feature},o.pixel);
+        if (!newPoint && (it->second.x!=x || it->second.y!=y))
+            throw std::runtime_error("Feature coordinates disagree between pairs");
+    };
+    while (obs.next()) {
+        Observation a{},b{};
+        unsigned f,h;
+        obs.read(a.frame,b.frame,a.feature,b.feature,a.pixel.x,a.pixel.y,b.pixel.x,b.pixel.y,f,h);
+        auto it=pairs.find({a.frame,b.frame});
+        if (it==pairs.end() || f>1 || h>1) throw std::runtime_error("Unknown pair or flag");
+        --a.frame;
+        --b.frame;
+        validate(a);
+        validate(b);
+        auto& entry=it->second;
+        if ((!f && !h) || !entry.left.insert(a.feature).second || !entry.right.insert(b.feature).second)
+            throw std::runtime_error("Invalid or duplicate correspondence");
+        entry.homographies+=h;
+        if (f) entry.edge.links.push_back({a,b});
+    }
+    std::vector<Edge> result;
+    for (auto& [key,entry] : pairs) {
+        if (entry.expected!=entry.edge.links.size() || entry.homographies!=entry.edge.homographySupport)
+            throw std::runtime_error("Incomplete observations.csv");
+        if (entry.supported) result.push_back(std::move(entry.edge));
+    }
+    return result;
+}
+
+std::ofstream create(const fs::path& p) {
+    std::ofstream file(p,std::ios::binary);
+    file.exceptions(std::ios::failbit|std::ios::badbit);
+    file<<std::setprecision(14);
+    return file;
+}
+void writeModel(const Project& project,const std::vector<Pinhole>& cameras,
+                const SparseModel& model,const fs::path& output) {
+    using Color=std::array<unsigned,3>;
+    std::vector<Color> colors(model.points.size());
+    std::vector<std::vector<std::pair<size_t,Pixel>>> samples(cameras.size());
+    auto tracks=create(output/"tracks.csv");
+    tracks<<"point,frame,feature,x,y\n";
+    for (size_t i=0;i<model.points.size();++i) for (auto& o : model.points[i].observations) {
+        samples[o.frame].emplace_back(i,o.pixel);
+        tracks<<i<<','<<o.frame+1<<','<<o.feature<<','<<o.pixel.x<<','<<o.pixel.y<<'\n';
+    }
+    tracks.close();
+    Json poses=Json::array();
+    for (size_t i=0;i<cameras.size();++i) {
+        const auto& k=cameras[i];
+        const auto& v=project.views[i];
+        Json item{{"frame",i+1},{"file",utf8(v.photo.filename())},{"registered",bool(model.poses[i])},
+                  {"observations",samples[i].size()},{"width",k.size.width},{"height",k.size.height},
+                  {"fx",k.fx},{"fy",k.fy},{"cx",k.cx},{"cy",k.cy}};
+        if (model.poses[i]) {
+            const auto& pose=*model.poses[i];
+            item["R"]=pose.rotation;
+            item["t"]={pose.translation.x,pose.translation.y,pose.translation.z};
+            const auto image=loadImage(v,false);
+            for (auto& [id,p] : samples[i]) {
+                const auto x=std::min(uint32_t(std::lround(p.x)),v.size.width-1);
+                const auto y=std::min(uint32_t(std::lround(p.y)),v.size.height-1);
+                for (int c=0;c<3;++c) colors[id][c]+=image.rgb[3*(y*v.size.width+x)+c];
+            }
+        }
+        poses.push_back(std::move(item));
+    }
+    auto cloud=create(output/"sparse.ply");
+    cloud<<"ply\nformat ascii 1.0\nelement vertex "<<model.points.size()
+         <<"\nproperty double x\nproperty double y\nproperty double z\n"
+         <<"property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n";
+    for (size_t i=0;i<model.points.size();++i) {
+        const auto& p=model.points[i];
+        cloud<<p.point.x<<' '<<p.point.y<<' '<<p.point.z;
+        for (auto value : colors[i]) cloud<<' '<<value/p.observations.size();
+        cloud<<'\n';
+    }
+    cloud.close();
+    Json report{{"schema",1},{"convention","X_camera = R * X_world + t; row-major"},
+                {"scale","unit seed baseline"},{"seed",{model.seedA+1,model.seedB+1}},
+                {"tracks",model.trackCount},{"points",model.points.size()},
+                {"ba_steps",model.adjustments},{"median_error_px",model.medianError},
+                {"p95_error_px",model.p95Error},{"cameras",std::move(poses)}};
+    auto camerasFile=create(output/"cameras.json");
+    camerasFile<<report.dump(2)<<'\n';
+    camerasFile.close();
+}
+}
+SparseModel alignProject(const Project& project,const fs::path& matches,const fs::path& output) {
+    if (fs::exists(output)) throw std::runtime_error("Choose a new result directory");
+    std::vector<Pinhole> cameras;
+    for (const auto& v : project.views) {
+        const auto k=estimatePinhole(v.size,v.metadata);
+        if (!k) throw std::runtime_error("Missing 35 mm focal equivalent for "+utf8(v.photo.filename())+
+                                         "; reimport schema 1 projects");
+        cameras.push_back(*k);
+    }
+    auto result=reconstruct(cameras,readEdges(project,matches));
+    if (!fs::create_directories(output)) throw std::runtime_error("Output directory exists");
+    writeModel(project,cameras,result,output);
+    return result;
+}
+}

@@ -2,6 +2,8 @@
 #include <uowrum/io.hpp>
 #include <uowrum/pairs.hpp>
 #include <uowrum/pair_report.hpp>
+#include <uowrum/sfm.hpp>
+#include <algorithm>
 #include <charconv>
 #include <iostream>
 #include <map>
@@ -20,6 +22,7 @@ void help() {
   uowrum pairs PROJECT [--window N [--loop] | --all]
   uowrum match PROJECT FRAME1 FRAME2 NEW_DIR [--use-masks]
   uowrum match-series PROJECT NEW_DIR [--window N [--loop] | --all] [--use-masks]
+  uowrum align PROJECT MATCH_SERIES_DIR NEW_DIR
   uowrum scan PHOTOS [--masks-dir DIR] [--template "{stem}_msk.png"]
   uowrum import PHOTOS NEW_PROJECT [--mode object|turntable]
                 [--masks-dir DIR] [--template "mask_{stem}.png"] [--use-masks]
@@ -106,6 +109,18 @@ void pairs(const std::vector<std::string>& args) {
 int run(const std::vector<std::string>& args) {
     if (args.empty() || args[0]=="--help") { help(); return 0; }
     const auto& cmd=args[0];
+    if (cmd=="align" && args.size()==4) {
+        const auto project=ur::loadProject(ur::pathFromUtf8(args[1]));
+        const auto model=ur::alignProject(project,ur::pathFromUtf8(args[2]),ur::pathFromUtf8(args[3]));
+        const auto registered=std::count_if(model.poses.begin(),model.poses.end(),
+                                           [](const auto& p){return p.has_value();});
+        std::cout<<"Seed: "<<model.seedA+1<<" / "<<model.seedB+1
+                 <<"\nRegistered cameras: "<<registered<<" / "<<model.poses.size()
+                 <<"\nTracks: "<<model.trackCount<<"\nPoints: "<<model.points.size()
+                 <<"\nBA steps: "<<model.adjustments<<"\nReprojection error (px): median "
+                 <<model.medianError<<", p95 "<<model.p95Error<<'\n';
+        return 0;
+    }
     if (cmd=="match" && (args.size()==5 || (args.size()==6 && args[5]=="--use-masks"))) {
         auto project=ur::loadProject(ur::pathFromUtf8(args[1]));
         const bool useMasks=args.size()==6;
