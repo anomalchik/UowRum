@@ -30,7 +30,17 @@ struct Landmark {
     Point3 point;
     Track observations;
 };
+enum class TableSolver { free, constrained, hybrid };
+struct TableReport {
+    bool constrained{};
+    std::string reason;
+    Point3 axis{},pivot{};
+    std::vector<double> radians;
+    double rotationError{},centreError{},freeError{},fixedError{};
+    size_t validationCount{},stationary{};
+};
 struct SparseModel {
+    std::optional<TableReport> table;
     std::vector<std::optional<Pose>> poses;
     std::vector<Landmark> points;
     size_t seedA{},seedB{},seedAttempts{},trackCount{},adjustments{};
@@ -40,6 +50,7 @@ struct SparseModel {
     std::vector<std::array<size_t,2>> rejectedPairs; // Zero-based, automatically rejected.
 };
 struct AlignOptions {
+    std::optional<TableSolver> solver;
     bool refineFocal=false,checkMasks=false,guideMasks=false;
     std::optional<fs::path> excludePairs;
 };

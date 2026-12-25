@@ -1,5 +1,6 @@
 #include <uowrum/io.hpp>
 #include <uowrum/sfm.hpp>
+#include "turntable.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <charconv>
@@ -198,6 +199,25 @@ void writeModel(const Project& project,const std::vector<Pinhole>& cameras,
                 {"seed_attempts",model.seedAttempts},{"ba_steps",model.adjustments},{"median_error_px",model.medianError},
                 {"p95_error_px",model.p95Error},{"cameras",std::move(poses)}};
     if (checkMasks) report["mask_warnings"]=model.maskWarnings;
+    if (model.table) {
+        const auto& t=*model.table;
+        auto& table=report["turntable"];
+        const auto solver=options.solver.value_or(TableSolver::hybrid);
+        table={{"requested",solver==TableSolver::free?"free":solver==TableSolver::hybrid?"hybrid":"constrained"},
+               {"selected",t.constrained?"constrained":"free"},{"reason",t.reason},
+               {"stationary_tracks",t.stationary},{"validation_count",t.validationCount},
+               {"rotation_rms_rad",t.rotationError},{"centre_rms_relative",t.centreError}};
+        if (t.validationCount) {
+            table["free_median_px"]=t.freeError;
+            table["constrained_median_px"]=t.fixedError;
+        }
+        if (t.constrained) {
+            table["axis"]={t.axis.x,t.axis.y,t.axis.z};
+            table["pivot"]={t.pivot.x,t.pivot.y,t.pivot.z};
+            for (size_t i=0;i<t.radians.size();++i) if (model.poses[i])
+                report["cameras"][i]["angle_rad"]=t.radians[i];
+        }
+    }
     if (options.guideMasks) {
         auto pairs=create(output/"rejected-pairs.csv");
         pairs<<"frame1,frame2\n";
@@ -262,7 +282,12 @@ SparseModel alignProject(const Project& project,const fs::path& matches,const fs
             }
         }
     }
-    auto result=reconstruct(cameras,readEdges(project,matches,excluded,options.guideMasks),refineFocal,masks);
+    if (project.mode!=Mode::turntable && options.solver)
+        throw std::invalid_argument("--solver requires a turntable project");
+    auto edges=readEdges(project,matches,excluded,options.guideMasks);
+    auto result=project.mode==Mode::turntable?
+        alignTable(cameras,std::move(edges),refineFocal,masks,options.solver.value_or(TableSolver::hybrid)):
+        reconstruct(cameras,std::move(edges),refineFocal,masks);
     for (auto& k : cameras) {
         k.fx*=result.focalScale;
         k.fy*=result.focalScale;

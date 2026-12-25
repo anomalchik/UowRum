@@ -25,7 +25,7 @@ void help() {
   uowrum pairs PROJECT [--window N [--loop] | --all]
   uowrum match PROJECT FRAME1 FRAME2 NEW_DIR [--use-masks]
   uowrum match-series PROJECT NEW_DIR [--window N [--loop] | --all] [--use-masks] [--thorough]
-  uowrum align PROJECT MATCH_SERIES_DIR NEW_DIR [--refine-focal] [--check-masks] [--guide-masks] [--exclude-pairs CSV]
+  uowrum align PROJECT MATCH_SERIES_DIR NEW_DIR [--refine-focal] [--check-masks] [--guide-masks] [--exclude-pairs CSV] [--solver free|constrained|hybrid]
   uowrum calibrate PROJECT ALIGN_DIR NEW_DIR
   uowrum depth PROJECT ALIGN_DIR FRAME NEW_DIR [--use-masks [--guide-depth]] [--detail] [--slanted] [--patchmatch] [--shadows]
   uowrum dense PROJECT ALIGN_DIR NEW_DIR [--use-masks [--guide-depth]] [--detail] [--slanted] [--patchmatch] [--shadows]
@@ -243,12 +243,20 @@ int run(const std::vector<std::string>& args) {
             if (args[i]=="--refine-focal") options.refineFocal=true;
             else if (args[i]=="--check-masks") options.checkMasks=true;
             else if (args[i]=="--guide-masks") options.guideMasks=true;
+            else if (args[i]=="--solver" && !options.solver && i+1<args.size()) {
+                const auto& name=args[++i];
+                if (name=="free") options.solver=ur::TableSolver::free;
+                else if (name=="constrained") options.solver=ur::TableSolver::constrained;
+                else if (name=="hybrid") options.solver=ur::TableSolver::hybrid;
+                else throw std::invalid_argument("Unknown turntable solver");
+            }
             else if (args[i]=="--exclude-pairs" && !options.excludePairs && i+1<args.size())
                 options.excludePairs=ur::pathFromUtf8(args[++i]);
             else throw std::invalid_argument("Invalid align option");
         }
         const auto project=ur::loadProject(ur::pathFromUtf8(args[1]));
         const auto model=ur::alignProject(project,ur::pathFromUtf8(args[2]),ur::pathFromUtf8(args[3]),options);
+        if (model.table) std::cout<<"Turntable: "<<model.table->reason<<'\n';
         const auto registered=std::count_if(model.poses.begin(),model.poses.end(),
                                            [](const auto& p){return p.has_value();});
         std::cout<<"Seed: "<<model.seedA+1<<" / "<<model.seedB+1

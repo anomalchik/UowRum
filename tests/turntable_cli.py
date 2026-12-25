@@ -95,7 +95,12 @@ def check(root):
     assert json.loads((project/"project.json").read_bytes())["mode"]=="turntable"
     run("match-series",project,pairs,"--window","2","--loop","--use-masks")
     run("align",project,pairs,align,"--guide-masks")
-    poses=json.loads((align/"cameras.json").read_bytes())["cameras"]
+    alignment=json.loads((align/"cameras.json").read_bytes())
+    poses=alignment["cameras"]
+    table=alignment["turntable"]
+    assert table["requested"]=="hybrid" and table["validation_count"]>100
+    if table["selected"]=="constrained":
+        assert table["constrained_median_px"]<=table["free_median_px"]+1e-6
     assert sum(cam["registered"] for cam in poses)>=23
     for i,cam in enumerate(poses):
         if not cam["registered"]:
