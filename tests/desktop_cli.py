@@ -1,6 +1,7 @@
 """Exercise actual Slint/winit rendering, Vulkan and UTF-8 paths."""
 import json
 import os
+import struct
 from pathlib import Path
 import subprocess
 import sys
@@ -57,6 +58,68 @@ with tempfile.TemporaryDirectory() as temp:
     assert overlay.getpixel((w//2,h//2))==(116,75,46)
     assert raw.getpixel((w*2//3,h//2))==overlay.getpixel((w*2//3,h//2))
     assert ImageChops.difference(raw,overlay).crop((w//4,h-136,w,h-46)).getbbox()
+    layout=root/"панели.txt"
+    def drag(x,y,a,b):
+        return ["--drag",str(x),str(y),str(a),str(b)]
+    def click(x,y):
+        return drag(x,y,x,y)
+    shot("размеры",root,"--settings",layout,*drag(266,400,326,400),
+         *drag(640,h-269,640,h-319),*drag(120,h-264,120,h-304))
+    assert layout.read_text().split()==["1","1","0","324","276","296"],layout.read_text()
+    restored=shot("восстановлено",root,"--settings",layout)
+    assert restored.getpixel((326,300))==(31,32,34)
+    layout.write_text("1 0 1 324 276 296")
+    right=shot("справа",root,"--settings",layout)
+    assert right.getpixel((w-326,300))==(31,32,34)
+    assert right.getpixel((w//3,h-100))!=raw.getpixel((w//3,h-100))
+    shot("ось","--demo",*click(w-92,207),report=b"yaw=1.5708")
+    cloud=root/"dense.ply"
+    cloud.write_text("ply\nformat ascii 1.0\nelement vertex 5\n"+
+                     "".join(f"property double {k}\n" for k in "xyz")+
+                     "".join(f"property uchar {k}\n" for k in ("red","green","blue"))+
+                     "end_header\n"+"".join(f"{x} 0 0 30 90 170\n" for x in (-2,-1,0,1,2)))
+    original=cloud.read_bytes()
+    shot("точки",cloud,"--exercise-edit",report=b"rectangle=3 deleted=3 undo=0 ellipse=1")
+    cx,cy=(w+269)//2,(h+74)//2
+    select=click(408,48)+drag(cx-20,cy-20,cx+20,cy+20)
+    shot("выделить",cloud,*select,report=b"layers=1 marked=1 removed=0")
+    shot("удалить",cloud,*select,*click(474,48),report=b"layers=1 marked=0 removed=1")
+    shot("отменить",cloud,*select,*click(474,48),*click(507,48),report=b"layers=1 marked=0 removed=0")
+    assert cloud.read_bytes()==original
+    (root/"sparse.ply").write_bytes(original)
+    (root/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=views*9)))
+    shot("дерево",root,*click(110,110),report=b"layers=2")
+    shot("прокрутка",root,*click(w-22,h-250),*click(315,h-160),
+         report=b"checked=36 included=27 selected=9")
+    # Rebuild from an edited plane, checking both the source and the hole in the result.
+    plane=root/"плоскость"
+    plane.mkdir()
+    cameras=[]
+    for i in range(2):
+        folder=plane/f"frame-{i+1}"
+        folder.mkdir()
+        Image.new("RGB",(160,160),(120,130,140)).save(plane/f"{i}.png")
+        cam=dict(frame=i+1,registered=True,file=f"{i}.png",width=160,height=160,
+                 fx=400,fy=400,cx=80,cy=80,R=[1,0,0,0,1,0,0,0,1],t=[.01*i,0,0])
+        cameras.append(cam)
+        (folder/"depth.json").write_text(json.dumps(dict(schema=1,reference=i+1,**cam)))
+        (folder/"depth.pfm").write_bytes(b"Pf\n160 160\n-1.0\n"+struct.pack("<f",4)*160**2)
+    (plane/"cameras.json").write_text(json.dumps(dict(schema=1,cameras=cameras)))
+    (plane/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=[
+        dict(photo=c["file"],width=160,height=160,metadata=dict(orientation=1)) for c in cameras])))
+    (plane/"dense.json").write_text(json.dumps(dict(schema=1,maps=2,detail=False,use_masks=False,points=141**2)))
+    header=original.split(b"end_header")[0].replace(b"\r\n",b"\n").replace(b"vertex 5",b"vertex 19881")
+    data=header+b"end_header\n"+"".join(f"{x/100} {y/100} 4 30 90 170\n"
+        for x in range(-70,71) for y in range(-70,71)).encode()
+    (plane/"dense.ply").write_bytes(data)
+    shot("перестроить",plane,plane/"dense.ply","--exercise-edit","--mesh-after-edit")
+    result,=plane.glob("surface-*")
+    mesh=json.loads((result/"mesh/mesh.json").read_bytes())
+    assert mesh["excluded"]>0 and mesh["points"]+mesh["excluded"]==141**2
+    vertices=(result/"mesh/mesh.ply").read_bytes().split(b"end_header\n",1)[1][:15*mesh["vertices"]]
+    assert all(x*x+y*y>.06**2 for x,y,*_ in struct.iter_unpack("<fffBBB",vertices))
+    assert (result/"export/model.glb").read_bytes()[:4]==b"glTF"
+    assert (plane/"dense.ply").read_bytes()==data
     bad=root/"broken.ply"
     bad.write_bytes(b"invalid")
     shot("bad",bad,ok=False)

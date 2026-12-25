@@ -1,4 +1,4 @@
-#include "workspace.hpp"
+#include "editor.hpp"
 #include <uowrum/io.hpp>
 #include <uowrum/preview.hpp>
 #include <uowrum/pair_report.hpp>
@@ -46,8 +46,21 @@ Model demo() {
     }
     return mesh;
 }
-fs::path reconstructProject(Images p,fs::path run,std::atomic<int>& stage,std::atomic<bool>& cancel) {
+fs::path surfaceFrom(Images p,fs::path poses,fs::path dense,fs::path run,std::vector<bool> excluded,
+                     std::atomic<int>& stage,std::atomic<bool>& cancel) {
+    stage=4;
+    MeshOptions surface;
+    surface.excluded=std::move(excluded);
+    surface.adaptive=surface.denoise=surface.photoColors=true;
+    reconstructMesh(*p,poses,dense,run/"mesh",surface);
+    if (cancel) return {};
+    stage=5;
+    textureMesh(*p,poses,dense,run/"mesh",run/"export",2048);
+    return run;
+}
+fs::path reconstructProject(Images p,fs::path run,bool pause,std::atomic<int>& stage,std::atomic<bool>& cancel) {
     if (!fs::create_directory(run)) throw std::runtime_error("Cannot create result folder");
+    saveProject(*p,run/"input");
     const bool masks=std::ranges::all_of(p->views,[](auto& v){return bool(v.mask);});
     if (!masks && std::ranges::any_of(p->views,[](auto& v){return bool(v.mask);}))
         throw std::runtime_error("Incomplete set of masks");
@@ -63,14 +76,8 @@ fs::path reconstructProject(Images p,fs::path run,std::atomic<int>& stage,std::a
     stage=3;
     reconstructDense(*p,run/"poses",run/"dense",masks,true,false,false,true,true);
     if (cancel) return {};
-    stage=4;
-    MeshOptions surface;
-    surface.adaptive=surface.denoise=surface.photoColors=true;
-    reconstructMesh(*p,run/"poses",run/"dense",run/"mesh",surface);
-    if (cancel) return {};
-    stage=5;
-    textureMesh(*p,run/"poses",run/"dense",run/"mesh",run/"export",2048);
-    return run;
+    if (pause) return run;
+    return surfaceFrom(p,run/"poses",run/"dense",run,{},stage,cancel);
 }
 template<class T> bool ready(std::future<T>& job) {
     return job.valid() && job.wait_for(0ms)==std::future_status::ready;
@@ -97,6 +104,11 @@ int main(int argc,char** argv) try {
 #endif
     auto ui=Viewer::create();
     Workspace workspace(*ui);
+    Layers layers{*ui};
+    Model cloud;
+    fs::path pendingFile;
+    Images runInput;
+    bool pauseAtCloud=false,fromCloud=false;
     Model model;
     Images project;
     fs::path directory,snapshot,output;
@@ -118,13 +130,30 @@ int main(int argc,char** argv) try {
     auto showModel=[&] {
         if (ui->get_photo()) ui->invoke_reset_view();
         ui->set_photo(false);ui->set_group(-1);last.reset();++generation;
+        if (cloud && layers.active>=0) {
+            auto& layer=layers.items[layers.active];
+            auto& e=layer.edits;
+            ui->set_selected_count(e.marked);ui->set_removed(e.removed);
+            ui->set_meshable(bool(layer.input));
+            auto n=std::to_string(cloud->vertices.size()-e.removed),s=std::to_string(e.marked),r=std::to_string(e.removed);
+            ui->set_model_info(Text(n+" точек   ·   Выделено: "+s+"   ·   Удалено: "+r));
+            ui->set_fields(std::make_shared<Rows<Field>>(std::vector<Field>{
+                {"Облако",Text(layer.label())},{"Точки",Text(n)},{"Выделено",Text(s)},{"Удалено",Text(r)}}));
+            return;
+        }
+        ui->set_selected_count(0);ui->set_removed(0);ui->set_meshable(false);
         const auto n=std::to_string(model->vertices.size()),m=std::to_string(model->triangles.size());
         ui->set_model_info(Text(n+" вершин   ·   "+m+" треугольников"));
         ui->set_fields(std::make_shared<Rows<Field>>(std::vector<Field>{
             {"Вершины",Text(n)},{"Грани",Text(m)},{"Масштаб","Условный"}}));
     };
     auto setModel=[&](Model m) {
-        model=std::move(m);
+        ui->set_tool(0);
+        cloud.reset();
+        if (m->triangles.empty()) {
+            cloud=m;
+            model=layers.items.at(layers.active).edits.preview(*cloud);
+        } else model=std::move(m);
         ui->set_has_model(true); ui->set_has_faces(!model->triangles.empty());
         ui->set_mode(model->triangles.empty()?2:0);
         ui->invoke_reset_view(); showModel();
@@ -134,7 +163,7 @@ int main(int argc,char** argv) try {
         if (!project) return;
         auto n=project->views.size();
         if (dir==1 || dir==-1) index=(index+(dir==1?1:n-1))%n;
-        ui->set_photo(true); ++generation;ui->invoke_reset_view();
+        ui->set_tool(0);ui->set_photo(true); ++generation;ui->invoke_reset_view();
         workspace.select(int(index));
         ui->set_frame({});
         ui->set_performance("");
@@ -148,7 +177,8 @@ int main(int argc,char** argv) try {
                 project=std::make_shared<Project>(loadProject(path.parent_path()));
                 workspace.reset(project);
                 directory=fs::absolute(path).parent_path();
-                model.reset();ui->set_has_model(false);ui->set_has_faces(false);
+                cloud.reset();model.reset();ui->set_has_model(false);ui->set_has_faces(false);
+                layers.reset(directory,project);
                 ui->set_model_info("");
                 index=0;
                 ui->set_has_project(true); ui->set_message("Проект открыт");
@@ -156,12 +186,13 @@ int main(int argc,char** argv) try {
             } else {
                 ui->set_message("Чтение модели…"); ui->set_busy(true);
                 openingFile=true;
-                loading=std::async(std::launch::async,[path]{return std::make_shared<PreviewMesh>(loadPreview(path));});
+                pendingFile=path;
+                loading=std::async(std::launch::async,[path]{return std::make_shared<PreviewMesh>(loadPreview(path,true));});
             }
             ui->set_name(Text(utf8(project?directory.filename():path.parent_path().filename()/path.filename())));
         } catch (const std::exception& e) { error(e); }
     };
-    auto start=[&] {
+    auto start=[&](bool pause) {
         if (!project || build.valid() || loading.valid()) return;
         auto selected=workspace.selected();
         if (selected->views.size()<3 || ui->get_checked()!=int(project->views.size())) {
@@ -172,12 +203,63 @@ int main(int argc,char** argv) try {
             error(std::runtime_error("Маски есть только у части выбранных снимков"));return;
         }
         stage=1;
+        pauseAtCloud=pause;fromCloud=false;runInput=selected;
         openingFile=false;
         cancel=false; meshQueued=false;
         ui->set_busy(true);
         output=directory/("run-"+std::to_string(Clock::now().time_since_epoch().count()));
-        build=std::async(std::launch::async,reconstructProject,selected,output,std::ref(stage),std::ref(cancel));
+        build=std::async(std::launch::async,reconstructProject,selected,output,pause,std::ref(stage),std::ref(cancel));
     };
+    ui->on_pick_layer([&](int i) {
+        if (i<0 || size_t(i)>=layers.items.size() || ui->get_busy()) return;
+        if (i==layers.active && model) showModel();
+        else open(layers.items[i].file);
+    });
+    auto orient=[&](int i,bool flip){
+        constexpr float halfPi=1.5707963268f;
+        ui->set_yaw(i==0?(flip?-halfPi:halfPi):i==2 && !flip?2*halfPi:0);
+        ui->set_pitch(i==1?(flip?halfPi:-halfPi):0);
+    };
+    ui->on_axis([&](int i){
+        Projection p(ui->get_yaw(),ui->get_pitch());
+        orient(i,p.z[i]<-.999f);
+    });
+    ui->on_cube_click([&](float x,float y){
+        auto faces=ui->get_faces();
+        for (size_t i=0;i<faces->row_count();++i) {
+            auto f=*faces->row_data(i);
+            float a=x-f.x,b=y-f.y,d=std::abs(f.ux*f.vy-f.uy*f.vx);
+            if (std::abs(a*f.vy-b*f.vx)<=d && std::abs(b*f.ux-a*f.uy)<=d) {
+                orient(f.axis,f.sign<0);break;
+            }
+        }
+    });
+    auto change=[&](auto fn){
+        if (!cloud || layers.active<0 || ui->get_busy() || ui->get_photo()) return;
+        auto& e=layers.items[layers.active].edits;
+        fn(e);model=e.preview(*cloud);showModel();
+    };
+    ui->on_region([&](float x,float y,float a,float b){
+        change([&](Edits& e){e.select(*cloud,*ui,x,y,a,b);});
+    });
+    ui->on_edit([&](int action){
+        change([&](Edits& e){
+            e.change(action);
+            if (action==1 && e.marked) ui->set_message("Нельзя удалить все точки");
+        });
+    });
+    ui->on_make_mesh([&]{
+        if (!cloud || layers.active<0 || ui->get_busy()) return;
+        auto& source=layers.items[layers.active];
+        if (!source.input) return;
+        output=directory/("surface-"+std::to_string(Clock::now().time_since_epoch().count()));
+        std::error_code ec;
+        if (!fs::create_directory(output,ec)) {error(std::runtime_error("Не удалось создать каталог сетки"));return;}
+        fromCloud=true;pauseAtCloud=false;openingFile=false;meshQueued=false;cancel=false;stage=4;
+        ui->set_busy(true);ui->set_tool(0);
+        build=std::async(std::launch::async,surfaceFrom,source.input,source.poses,source.dense,output,
+                         source.edits.erased,std::ref(stage),std::ref(cancel));
+    });
     ui->on_open_file([&]{open(selectFile());});
     ui->on_browse(browse);
     ui->on_select_shot([&](int i) {
@@ -185,20 +267,32 @@ int main(int argc,char** argv) try {
     });
     ui->on_select_camera([&](int g,bool fold){workspace.camera(g,fold);});
     ui->on_toggle([&](int i){workspace.toggle(i);});
-    ui->on_build(start);
+    ui->on_build([&]{start(false);});
+    ui->on_cloud_only([&]{start(true);});
     ui->on_cancel([&]{cancel=true;});
     ui->window().on_close_requested([&] {
         if (build.valid()) cancel=true;
         return build.valid()?slint::CloseRequestResponse::KeepWindowShown:slint::CloseRequestResponse::HideWindow;
     });
     ui->set_message("Готово");
-    fs::path initial,extra;
+    fs::path initial,extra,dense,settings;
+    bool stopAtCloud=false,exercise=false,meshAfterEdit=false;
+    std::vector<std::array<float,4>> drags;
     bool overlay=false,requestedMasks=false;
     int selectedShot=-1,exclude=-1;
     for (int i=1;i<argc;++i) {
         fs::path arg(argv[i]);
         if (arg=="--snapshot" && i+1<argc) snapshot=argv[++i];
         else if (arg=="--build") automate=true;
+        else if (arg=="--cloud-only") automate=stopAtCloud=true;
+        else if (arg=="--dense" && i+1<argc) dense=fs::absolute(argv[++i]);
+        else if (arg=="--settings" && i+1<argc) settings=argv[++i];
+        else if (arg=="--exercise-edit") exercise=true;
+        else if (arg=="--mesh-after-edit") meshAfterEdit=true;
+        else if (arg=="--drag" && i+4<argc) {
+            auto& drag=drags.emplace_back();
+            for (auto& value:drag) value=std::stof(fs::path(argv[++i]).string());
+        }
         else if (arg=="--rotate") rotations=10;
         else if (arg=="--masks") requestedMasks=true;
         else if (arg=="--shot" && i+1<argc) selectedShot=std::stoi(fs::path(argv[++i]).string())-1;
@@ -207,11 +301,14 @@ int main(int argc,char** argv) try {
         else if (!initial.empty()) extra=arg;
         else initial=arg;
     }
+    if (settings.empty() && snapshot.empty()) settings=settingsPath();
+    panels(*ui,settings,false);
     bool pendingPhoto=false;
     slint::Timer tick(16ms,[&] {
         try {
             if (!initial.empty()) {
                 open(initial);initial.clear();
+                if (project && !dense.empty()) layers.results(directory,dense,project);
                 if (!extra.empty()) open(extra);
                 if (requestedMasks) ui->set_masks(ui->get_has_masks());
                 if (selectedShot>=0) ui->invoke_select_shot(selectedShot);
@@ -221,7 +318,7 @@ int main(int argc,char** argv) try {
             if (scanned && project && exclude>=0 && !loading.valid()) {
                 ui->invoke_toggle(exclude);exclude=-1;
             }
-            if (automate && scanned) {automate=false;start();}
+            if (automate && scanned && !loading.valid()) {automate=false;start(stopAtCloud);}
             if (overlay!=ui->get_masks()) {
                 overlay=ui->get_masks();
                 if (ui->get_photo()) ++generation;
@@ -235,6 +332,7 @@ int main(int argc,char** argv) try {
                 ui->set_message(cancel && current<5?"Остановка после текущего этапа…":steps[current]);
                 if (current==5 && !meshQueued) {
                     meshQueued=true;
+                    pendingFile=output/"mesh/mesh.ply";
                     loading=std::async(std::launch::async,[dir=output]{return std::make_shared<PreviewMesh>(loadPreview(dir/"mesh/mesh.ply"));});
                 }
                 if (done) {
@@ -242,12 +340,35 @@ int main(int argc,char** argv) try {
                     auto dir=build.get();
                     ui->set_busy(loading.valid());
                     if (dir.empty()) ui->set_message("Расчёт остановлен");
-                    else ui->set_message(slint::SharedString("Готово: "+utf8(dir/"export/model.glb")));
+                    else {
+                        if (!fromCloud) layers.results(dir/"poses",dir/"dense",runInput);
+                        if (pauseAtCloud) open(dir/"dense/dense.ply");
+                        else ui->set_message(slint::SharedString("Готово: "+utf8(dir/"export/model.glb")));
+                    }
                 }
             }
             if (ready(loading)) {
-                setModel(loading.get()); ui->set_busy(build.valid());
+                auto data=loading.get();
+                auto folder=pendingFile.parent_path();
+                if (project && pendingFile.filename()=="dense.ply" && fs::exists(directory/"cameras.json") &&
+                    fs::exists(folder/"dense.json")) layers.active=layers.add({pendingFile,directory,folder,project});
+                else layers.active=layers.add({pendingFile});
+                if (layers.active<0) throw std::runtime_error("Файл модели недоступен");
+                layers.refresh();
+                setModel(data); ui->set_busy(build.valid());
                 if (openingFile) ui->set_message("Модель открыта");
+                if (exercise && cloud) {
+                    exercise=false;
+                    float w=ui->get_view_width(),h=ui->get_view_height();
+                    ui->set_tool(1);ui->invoke_region(0,0,w*.5f,h);
+                    int count=ui->get_selected_count();
+                    ui->invoke_edit(1);int removed=ui->get_removed();
+                    ui->invoke_edit(2);
+                    std::cout<<"rectangle="<<count<<" deleted="<<removed<<" undo="<<ui->get_removed();
+                    ui->set_tool(2);ui->invoke_region(w*.42f,h*.42f,w*.58f,h*.58f);
+                    std::cout<<" ellipse="<<ui->get_selected_count()<<'\n';
+                    if (meshAfterEdit) {ui->invoke_edit(1);ui->invoke_make_mesh();}
+                }
             }
             if (ready(frame)) {
                 auto result=frame.get();
@@ -261,6 +382,18 @@ int main(int argc,char** argv) try {
                 }
             }
             if (frame.valid()) return;
+            if (shown && scanned && !loading.valid() && !build.valid() && !drags.empty()) {
+                auto [x,y,a,b]=drags.front();
+                drags.erase(drags.begin());
+                auto& window=ui->window();
+                slint::LogicalPosition first({x,y}),mid({(x+a)/2,(y+b)/2}),end({a,b});
+                window.dispatch_pointer_move_event(first);
+                window.dispatch_pointer_press_event(first,slint::PointerEventButton::Left);
+                window.dispatch_pointer_move_event(mid);
+                window.dispatch_pointer_move_event(end);
+                window.dispatch_pointer_release_event(end,slint::PointerEventButton::Left);
+                shown=1;return;
+            }
             if (rotations && shown && !loading.valid() && !ui->get_photo()) {
                 ui->set_yaw(ui->get_yaw()+.038f);
                 ui->set_mode(1);
@@ -279,6 +412,8 @@ int main(int argc,char** argv) try {
                 ViewState state{uint32_t(w*scale),uint32_t(h*scale),ui->get_yaw(),ui->get_pitch(),
                                 ui->get_zoom(),ui->get_mode()};
                 if (last!=state) {
+                    if (!last || last->yaw!=state.yaw || last->pitch!=state.pitch)
+                        Projection(state.yaw,state.pitch).cube(*ui);
                     last=state;rendering=generation;pendingPhoto=false;
                     frame=std::async(std::launch::async,render,model,state);
                 }
@@ -288,6 +423,8 @@ int main(int argc,char** argv) try {
                 if (!image) throw std::runtime_error("Cannot snapshot Slint window");
                 if (project) std::cout<<"checked="<<ui->get_checked()<<" included="<<ui->get_included()
                                       <<" selected="<<ui->get_current()+1<<" rows="<<ui->get_tree()->row_count()<<'\n';
+                std::cout<<"layers="<<layers.items.size()<<" marked="<<ui->get_selected_count()
+                         <<" removed="<<ui->get_removed()<<" yaw="<<ui->get_yaw()<<'\n';
                 auto w=image->width(),h=image->height();
                 writePng(snapshot,{w,h},{reinterpret_cast<const uint8_t*>(image->begin()),size_t(w)*h*4},4);
                 slint::quit_event_loop();
@@ -298,6 +435,7 @@ int main(int argc,char** argv) try {
         }
     });
     ui->run();
+    panels(*ui,settings,true);
     return failed?1:0;
 } catch (const std::exception& e) {
     std::cerr<<e.what()<<'\n';return 1;

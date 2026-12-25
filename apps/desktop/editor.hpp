@@ -1,0 +1,160 @@
+#pragma once
+#include "workspace.hpp"
+#include <uowrum/preview.hpp>
+#include <cmath>
+#include <cstdlib>
+#include <fstream>
+
+namespace desktop {
+struct Projection {
+    float x[3],y[3],z[3];
+    Projection(float yaw,float pitch) {
+        float c=std::cos(yaw),s=std::sin(yaw),a=std::cos(pitch),b=std::sin(pitch);
+        x[0]=c; x[1]=0; x[2]=s;
+        y[0]=b*s; y[1]=a; y[2]=-b*c;
+        z[0]=-a*s; z[1]=b; z[2]=a*c;
+    }
+    void cube(Viewer& ui) const {
+        std::vector<Face> faces;
+        for (int i=0;i<3;++i) {
+            if (std::abs(z[i])<.001f) continue;
+            int sign=z[i]<0?1:-1,u=(i+1)%3,v=(i+2)%3;
+            faces.push_back({50+22*sign*x[i],44+22*sign*y[i],22*x[u],22*y[u],22*x[v],22*y[v],i,sign});
+        }
+        ui.set_faces(std::make_shared<Rows<Face>>(std::move(faces)));
+    }
+};
+struct Edits {
+    std::vector<bool> erased,selected;
+    std::vector<std::vector<unsigned>> undo;
+    int marked{},removed{};
+    void select(const PreviewMesh& cloud,Viewer& ui,float x0,float y0,float x1,float y1) {
+        Projection p(ui.get_yaw(),ui.get_pitch());
+        float w=ui.get_view_width(),h=ui.get_view_height(),s=.47f*std::min(w,h)*ui.get_zoom();
+        float rx=std::max(1.f,std::abs(x1-x0)/2),ry=std::max(1.f,std::abs(y1-y0)/2);
+        bool ellipse=ui.get_tool()==2;
+        marked=0;
+        for (size_t i=0;i<cloud.vertices.size();++i) {
+            if (erased[i]) continue;
+            auto v=cloud.vertices[i];
+            auto dot=[&](const float* a){return a[0]*v.x+a[1]*v.y+a[2]*v.z;};
+            float x=(s*dot(p.x)+(w-x0-x1)/2)/rx,y=(s*dot(p.y)+(h-y0-y1)/2)/ry;
+            selected[i]=ellipse?x*x+y*y<=1:std::abs(x)<=1 && std::abs(y)<=1;
+            marked+=selected[i];
+        }
+    }
+    void change(int action) {
+        if (action==1 && marked) {
+            if (size_t(removed+marked)==erased.size()) return;
+            auto& batch=undo.emplace_back();
+            for (unsigned i=0;i<selected.size();++i) if (selected[i]) {
+                erased[i]=true;batch.push_back(i);
+            }
+            removed+=marked;
+        } else if (action==2 && !undo.empty()) {
+            for (auto i:undo.back()) {erased[i]=false;--removed;}
+            undo.pop_back();
+        }
+        selected.assign(erased.size(),false);marked=0;
+    }
+    std::shared_ptr<PreviewMesh> preview(const PreviewMesh& cloud) {
+        size_t n=cloud.vertices.size();
+        if (erased.size()!=n) {*this={}; erased.resize(n);selected.resize(n);}
+        auto result=std::make_shared<PreviewMesh>();
+        size_t stride=(n-removed+999999)/1000000;
+        result->vertices.reserve((n-removed+stride-1)/stride);
+        size_t j=0;
+        for (size_t i=0;i<n;++i) {
+            if (erased[i] || j++%stride) continue;
+            auto v=cloud.vertices[i];
+            if (selected[i]) v.rgb=0x189fff;
+            result->vertices.push_back(v);
+        }
+        return result;
+    }
+};
+struct Layer {
+    fs::path file,poses,dense;
+    Images input;
+    Edits edits;
+    bool mesh() const {return file.filename()=="mesh.ply";}
+    std::string label() const {
+        if (mesh()) return "Модель";
+        if (file.filename()=="sparse.ply") return "Разреженное облако";
+        if (file.filename()=="dense.ply") return "Плотное облако";
+        return utf8(file.filename());
+    }
+};
+struct Layers {
+    Viewer& ui;
+    std::vector<Layer> items;
+    int active=-1;
+    void refresh() {
+        std::vector<Text> labels;
+        for (auto& item:items) labels.emplace_back(item.label());
+        ui.set_layers(std::make_shared<Rows<Text>>(std::move(labels)));
+        ui.set_layer(active);
+    }
+    int add(Layer layer) {
+        if (!fs::is_regular_file(layer.file)) return -1;
+        for (size_t i=0;i<items.size();++i) {
+            if (items[i].file==layer.file) return int(i);
+            if (items[i].label()==layer.label()) {
+                items[i]=std::move(layer);
+                if (active==int(i)) active=-1;
+                refresh();return int(i);
+            }
+        }
+        items.push_back(std::move(layer));refresh();return int(items.size()-1);
+    }
+    int results(const fs::path& poses,const fs::path& dense,Images p) {
+        add({poses/"sparse.ply"});
+        return add({dense/"dense.ply",poses,dense,std::move(p)});
+    }
+    void reset(const fs::path& dir,Images p) {
+        items.clear();active=-1;refresh();
+        results(dir,dir,p);
+        fs::path latest,mesh;
+        for (auto& e:fs::directory_iterator(dir)) {
+            auto path=e.path();
+            auto file=path/"mesh/mesh.ply";
+            if ((utf8(path.filename()).starts_with("surface-") || utf8(path.filename()).starts_with("run-")) &&
+                fs::is_regular_file(file) && (mesh.empty() || fs::last_write_time(file)>fs::last_write_time(mesh))) mesh=file;
+            if (utf8(path.filename()).starts_with("run-") && fs::exists(path/"dense/dense.ply") &&
+                (latest.empty() || fs::last_write_time(path/"dense/dense.ply")>fs::last_write_time(latest/"dense/dense.ply")))
+                latest=path;
+        }
+        if (!latest.empty()) {
+            if (fs::exists(latest/"input/project.json")) p=std::make_shared<Project>(loadProject(latest/"input"));
+            results(latest/"poses",latest/"dense",p);
+        }
+        if (!mesh.empty()) add({mesh});
+    }
+};
+inline fs::path settingsPath() {
+#ifdef _WIN32
+    if (auto home=_wgetenv(L"LOCALAPPDATA")) return fs::path(home)/"UowRum/panels.txt";
+#else
+    if (auto home=std::getenv("XDG_CONFIG_HOME")) return fs::path(home)/"UowRum/panels.txt";
+    if (auto home=std::getenv("HOME")) return fs::path(home)/".config/UowRum/panels.txt";
+#endif
+    return {};
+}
+inline void panels(Viewer& ui,const fs::path& path,bool save) {
+    if (path.empty()) return;
+    if (save) {
+        std::error_code ec;
+        fs::create_directories(path.parent_path(),ec);
+        std::ofstream(path)<<ui.get_sidebar()<<' '<<ui.get_film()<<' '<<ui.get_right_side()<<' '
+                           <<ui.get_side_size()<<' '<<ui.get_info_size()<<' '<<ui.get_film_size()<<'\n';
+    } else {
+        bool side,film,right;
+        float width,info,height;
+        if (std::ifstream(path)>>side>>film>>right>>width>>info>>height &&
+            width>=220 && info>=64 && height>=148 && std::max({width,info,height})<20000) {
+            ui.set_sidebar(side);ui.set_film(film);ui.set_right_side(right);
+            ui.set_side_size(width);ui.set_info_size(info);ui.set_film_size(height);
+        }
+    }
+}
+}

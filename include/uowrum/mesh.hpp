@@ -13,6 +13,7 @@ struct MeshOptions {
     bool multiscale=false;
     bool tsdf=false;
     std::optional<fs::path> tsdfCache;
+    std::vector<bool> excluded; // indexed by source PLY vertex, before voxel aggregation
 };
 struct MeshReport {
     size_t vertices{},faces{},components{};

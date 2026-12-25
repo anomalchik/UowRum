@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <bit>
+#include <charconv>
 #include <fstream>
 #include <memory>
 #include <numeric>
@@ -303,7 +304,7 @@ void writeGlb(const fs::path& dir,const Geometry& g,const Layout& l) {
 }
 }
 
-PreviewMesh loadPreview(const fs::path& ply) {
+PreviewMesh loadPreview(const fs::path& ply,bool fullCloud) {
     PreviewMesh mesh;
     if (ply.filename()=="mesh.ply") {
         auto g=load(ply.parent_path(),std::nullopt);
@@ -326,12 +327,25 @@ PreviewMesh loadPreview(const fs::path& ply) {
             expect("property"); expect(s[1]?"uchar":"double"); expect(s);
         }
         expect("end_header");
-        const size_t stride=(n+999999)/1000000;
+        const size_t stride=fullCloud?1:(n+999999)/1000000;
+        mesh.vertices.reserve((n+stride-1)/stride);
+        std::string line;
+        std::getline(in,line);
         for (size_t i=0;i<n;++i) {
             float x,y,z;
             unsigned r,g,b;
-            in>>x>>y>>z>>r>>g>>b;
-            if (!(std::max({std::abs(x),std::abs(y),std::abs(z)})<1e12) || std::max({r,g,b})>255)
+            std::getline(in,line);
+            const char* pos=line.data();
+            const char* end=pos+line.size();
+            auto field=[&](auto& number) {
+                while (pos!=end && (*pos==' ' || *pos=='\t')) ++pos;
+                auto result=std::from_chars(pos,end,number);
+                pos=result.ptr;
+                if (result.ec!=std::errc{} || (pos!=end && *pos!=' ' && *pos!='\t' && *pos!='\r'))
+                    throw std::runtime_error("Invalid PLY field");
+            };
+            field(x);field(y);field(z);field(r);field(g);field(b);
+            if (!std::isfinite(x+y+z) || !(std::max({std::abs(x),std::abs(y),std::abs(z)})<1e12) || std::max({r,g,b})>255)
                 throw std::runtime_error("Invalid cloud point");
             if (i%stride==0) mesh.vertices.push_back({x,y,z,r|(g<<8)|(b<<16)});
         }

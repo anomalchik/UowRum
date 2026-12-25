@@ -778,6 +778,10 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
         if (doc.at("schema")!=1 || doc.at("input")!=meta.at("points") || doc.at("points")!=count)
             throw std::runtime_error("Refinement does not match dense report");
     } else if (meta.at("points")!=count) throw std::runtime_error("Dense point count mismatch");
+    if (!options.excluded.empty() && (options.excluded.size()!=count || options.tsdf))
+        throw std::invalid_argument("Cloud edits require matching vertices and local plane reconstruction");
+    const auto removed=std::count(options.excluded.begin(),options.excluded.end(),true);
+    if (size_t(removed)>=count) throw std::invalid_argument("Empty edited cloud");
     auto depths=[&](size_t i) {
         auto z=readDepth(dense/("frame-"+std::to_string(i+1))/"depth.pfm",cams[i].k.size);
         for (auto d:z) if (!(d>=0 && std::isfinite(d))) throw std::runtime_error("Invalid depth map");
@@ -806,6 +810,7 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
         for (size_t i=0;i<count;++i) {
             V rgb;
             const auto p=readVertex(input,row,&rgb);
+            if (!options.excluded.empty() && options.excluded[i]) continue;
             Cell key;
             for (int j=0;j<3;++j) {
                 if (!(std::abs(p[j]/step)<1e7)) throw std::runtime_error("Mesh grid extent exceeded");
@@ -895,7 +900,7 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
     }
     const auto result=surface::extract(samples,step,options,out/"mesh.ply",paint,inputMaps);
     auto report=outputFile(out/"mesh.json");
-    report<<Json{{"schema",1},{"points",count},{"samples",samples.size()},{"maps",maps.size()},
+    report<<Json{{"schema",1},{"points",count-removed},{"excluded",removed},{"samples",samples.size()},{"maps",maps.size()},
         {"verified_poses",verified},{"voxel",step},{"min_faces",options.minFaces},
         {"vertices",result.vertices},{"faces",result.faces},{"components",result.components},
         {"photo_colors",options.photoColors},{"recolored",result.recolored},
