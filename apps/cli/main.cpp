@@ -3,6 +3,7 @@
 #include <uowrum/pairs.hpp>
 #include <uowrum/pair_report.hpp>
 #include <uowrum/sfm.hpp>
+#include <uowrum/depth.hpp>
 #include <algorithm>
 #include <charconv>
 #include <iostream>
@@ -23,6 +24,8 @@ void help() {
   uowrum match PROJECT FRAME1 FRAME2 NEW_DIR [--use-masks]
   uowrum match-series PROJECT NEW_DIR [--window N [--loop] | --all] [--use-masks] [--thorough]
   uowrum align PROJECT MATCH_SERIES_DIR NEW_DIR [--refine-focal] [--check-masks] [--guide-masks] [--exclude-pairs CSV]
+  uowrum depth PROJECT ALIGN_DIR FRAME NEW_DIR [--use-masks]
+  uowrum dense PROJECT ALIGN_DIR NEW_DIR [--use-masks]
   uowrum scan PHOTOS [--masks-dir DIR] [--template "{stem}_msk.png"]
   uowrum import PHOTOS NEW_PROJECT [--mode object|turntable]
                 [--masks-dir DIR] [--template "mask_{stem}.png"] [--use-masks]
@@ -111,6 +114,21 @@ void pairs(const std::vector<std::string>& args) {
 int run(const std::vector<std::string>& args) {
     if (args.empty() || args[0]=="--help") { help(); return 0; }
     const auto& cmd=args[0];
+    if (cmd=="dense" && (args.size()==4 || (args.size()==5 && args[4]=="--use-masks"))) {
+        const auto project=ur::loadProject(ur::pathFromUtf8(args[1]));
+        const auto r=ur::reconstructDense(project,ur::pathFromUtf8(args[2]),ur::pathFromUtf8(args[3]),args.size()==5);
+        std::cout<<"Depth maps: "<<r.maps<<" / "<<project.views.size()<<"\nFused points: "<<r.points<<'\n';
+        return 0;
+    }
+    if (cmd=="depth" && (args.size()==5 || (args.size()==6 && args[5]=="--use-masks"))) {
+        const auto project=ur::loadProject(ur::pathFromUtf8(args[1]));
+        const auto d=ur::estimateDepth(project,ur::pathFromUtf8(args[2]),positiveNumber(args[3])-1,
+                                       ur::pathFromUtf8(args[4]),args.size()==6);
+        std::cout<<"Sources:";
+        for (auto i : d.sources) std::cout<<' '<<i+1;
+        std::cout<<"\nDepth: "<<d.size.width<<'x'<<d.size.height<<"\nValid pixels: "<<d.valid<<'\n';
+        return 0;
+    }
     if (cmd=="align" && args.size()>=4) {
         ur::AlignOptions options;
         for (size_t i=4;i<args.size();++i) {

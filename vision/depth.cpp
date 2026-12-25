@@ -1,0 +1,356 @@
+#include <uowrum/depth.hpp>
+#include <uowrum/io.hpp>
+#include "scene.hpp"
+#include <opencv2/imgproc.hpp>
+#include <nlohmann/json.hpp>
+#include <algorithm>
+#include <bit>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
+#include <stdexcept>
+
+namespace ur {
+namespace {
+using namespace sfm;
+using Json=nlohmann::json;
+struct UnsupportedView : std::runtime_error { using std::runtime_error::runtime_error; };
+
+Size workingSize(Size raw) {
+    const double scale=std::min(1.,640./std::max(raw.width,raw.height));
+    return {uint32_t(std::lround(raw.width*scale)),uint32_t(std::lround(raw.height*scale))};
+}
+std::vector<Camera> readCameras(const Project& project,const Json& doc) {
+    const auto& entries=doc.at("cameras");
+    if (doc.at("schema")!=1 || entries.size()!=project.views.size() || entries.size()>500)
+        throw std::runtime_error("Camera report does not match project");
+    std::vector<Camera> cameras;
+    for (size_t i=0;i<entries.size();++i) {
+        const auto& v=project.views[i];
+        const auto& e=entries.at(i);
+        if (e.at("frame")!=i+1 || e.at("file")!=utf8(v.photo.filename()) ||
+            e.at("width")!=v.size.width || e.at("height")!=v.size.height)
+            throw std::runtime_error("Project order or image size changed");
+        Pinhole k{v.size,e.at("fx"),e.at("fy"),e.at("cx"),e.at("cy")};
+        Camera c{k.resized(workingSize(v.size))};
+        c.active=e.at("registered");
+        if (c.active) {
+            const auto r=e.at("R").get<std::array<double,9>>();
+            const auto t=e.at("t").get<std::array<double,3>>();
+            c.r=M(r.data());
+            c.t=V(t.data());
+            if (!(cv::norm(c.r*c.r.t()-M::eye())<1e-5 && cv::determinant(c.r)>0))
+                throw std::runtime_error("Invalid rotation");
+        }
+        cameras.push_back(c);
+    }
+    return cameras;
+}
+
+struct Support {
+    std::vector<double> depths,score;
+    std::vector<size_t> shared;
+};
+
+// Both files are written in landmark order. Accumulate all camera scores in one pass.
+std::vector<Support> readSupport(const fs::path& dir,const std::vector<Camera>& cams,size_t count) {
+    std::ifstream cloud(dir/"sparse.ply"),tracks(dir/"tracks.csv");
+    std::string line;
+    auto expect=[&](std::istream& f,const std::string& text) {
+        if (!std::getline(f,line) || line!=text) throw std::runtime_error("Invalid sparse model header");
+    };
+    expect(cloud,"ply");
+    expect(cloud,"format ascii 1.0");
+    expect(cloud,"element vertex "+std::to_string(count));
+    for (auto name : {"x","y","z"}) expect(cloud,std::string("property double ")+name);
+    for (auto name : {"red","green","blue"}) expect(cloud,std::string("property uchar ")+name);
+    expect(cloud,"end_header");
+    expect(tracks,"point,frame,feature,x,y");
+    std::vector<Support> support(cams.size());
+    for (auto& s : support) {
+        s.score.resize(cams.size());
+        s.shared.resize(cams.size());
+    }
+    std::vector<size_t> seen(cams.size(),SIZE_MAX),frames;
+    std::vector<V> rays(cams.size());
+    auto finish=[&] {
+        V point;
+        if (frames.size()<2 || !std::getline(cloud,line) ||
+            !(std::istringstream(line)>>point[0]>>point[1]>>point[2]))
+            throw std::runtime_error("Incomplete sparse point or track");
+        for (auto i : frames) {
+            const auto& a=cams[i];
+            const auto z=(a.r*point+a.t)[2];
+            if (!(z>0 && std::isfinite(z))) throw std::runtime_error("Invalid landmark depth");
+            support[i].depths.push_back(z);
+            rays[i]=cv::normalize(point-a.center());
+        }
+        for (auto i : frames) for (auto j : frames) if (i<j) {
+            const double angle=std::acos(std::clamp(rays[i].dot(rays[j]),-1.,1.))*180./CV_PI;
+            if (angle<2 || angle>35) continue;
+            const double weight=std::min(angle/10.,1.)*std::min((35.-angle)/20.,1.);
+            ++support[i].shared[j];
+            ++support[j].shared[i];
+            support[i].score[j]+=weight;
+            support[j].score[i]+=weight;
+        }
+        frames.clear();
+    };
+    size_t id=0;
+    while (std::getline(tracks,line)) {
+        std::istringstream row(line);
+        size_t point,frame;
+        char comma,sep;
+        if (!(row>>point>>comma>>frame>>sep) || comma!=',' || sep!=',' || point>=count ||
+            point<id || point>id+1 || !frame || frame>cams.size() || !cams[frame-1].active ||
+            seen[frame-1]==point) throw std::runtime_error("Invalid track index");
+        if (point!=id) { finish(); id=point; }
+        seen[frame-1]=point;
+        frames.push_back(frame-1);
+    }
+    if (!tracks.eof() || id+1!=count) throw std::runtime_error("Incomplete tracks");
+    finish();
+    return support;
+}
+std::array<size_t,3> selectSources(Support& support,float& nearZ,float& farZ) {
+    auto& [depths,score,shared]=support;
+    if (depths.size()<16) throw UnsupportedView("Insufficient sparse depth support");
+    std::sort(depths.begin(),depths.end());
+    nearZ=float(depths[depths.size()/50]*0.9);
+    farZ=float(depths[depths.size()-1-depths.size()/50]*1.1);
+    std::array<size_t,3> selected;
+    for (size_t i=0;i<score.size();++i) if (shared[i]<12) score[i]=0;
+    for (auto& j : selected) {
+        j=size_t(std::max_element(score.begin(),score.end())-score.begin());
+        if (!(score[j]>0)) throw UnsupportedView("Need three overlapping views with parallax");
+        score[j]=0;
+    }
+    return selected;
+}
+
+M intrinsics(const Pinhole& k) { return M(k.fx,0,k.cx,0,k.fy,k.cy,0,0,1); }
+std::array<float,12> warp(const Camera& a,const Camera& b) {
+    const auto rot=b.r*a.r.t();
+    const auto h=intrinsics(b.k)*rot*intrinsics(a.k).inv();
+    const auto t=intrinsics(b.k)*(b.t-rot*a.t);
+    std::array<float,12> result;
+    for (int i=0;i<3;++i) {
+        for (int j=0;j<3;++j) result[4*i+j]=float(h(i,j));
+        result[4*i+3]=float(t[i]);
+    }
+    return result;
+}
+
+std::vector<float> prepare(const View& v,Size size,bool masks,cv::Mat* colors=nullptr) {
+    auto image=loadImage(v,masks);
+    cv::Size raw(int(v.size.width),int(v.size.height)),target(int(size.width),int(size.height));
+    cv::Mat rgb,gray,mask;
+    cv::resize(cv::Mat(raw,CV_8UC3,image.rgb.data()),rgb,target,0,0,cv::INTER_AREA);
+    cv::cvtColor(rgb,gray,cv::COLOR_RGB2GRAY);
+    if (colors) *colors=rgb;
+    if (masks) cv::resize(cv::Mat(raw,CV_8U,image.mask.data()),mask,target,0,0,cv::INTER_AREA);
+    std::vector<float> result(gray.total());
+    for (size_t i=0;i<result.size();++i)
+        result[i]=masks && mask.data[i]<128 ? -1.f : float(gray.data[i]);
+    return result;
+}
+std::ofstream outputFile(const fs::path& path) {
+    std::ofstream f(path,std::ios::binary);
+    f.exceptions(std::ios::failbit|std::ios::badbit);
+    return f;
+}
+void pfm(const fs::path& path,Size size,const std::vector<float>& values) {
+    auto f=outputFile(path);
+    f<<"Pf\n"<<size.width<<' '<<size.height<<"\n-1.0\n";
+    for (auto y=size.height;y>0;--y)
+        f.write(reinterpret_cast<const char*>(values.data()+(y-1)*size.width),size.width*sizeof(float));
+    f.close();
+}
+V world(const Camera& c,size_t i,double z) {
+    const auto w=c.k.size.width;
+    const auto q=c.k.unproject({double(i%w),double(i/w)},z);
+    return c.r.t()*(V(q.x,q.y,q.z)-c.t);
+}
+void vertex(std::ostream& f,V p,const uint8_t* rgb) {
+    f<<p[0]<<' '<<p[1]<<' '<<p[2]<<' '<<int(rgb[0])<<' '<<int(rgb[1])<<' '<<int(rgb[2])<<'\n';
+}
+void properties(std::ostream& f) {
+    f<<"\nproperty double x\nproperty double y\nproperty double z\n"
+       "property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n"<<std::setprecision(12);
+}
+DepthReport compute(const Project& project,const std::vector<Camera>& cams,Support& support,size_t ref,
+                    const fs::path& out,bool masks,bool single) {
+    static_assert(std::endian::native==std::endian::little && sizeof(float)==4);
+    if (fs::exists(out)) throw std::runtime_error("Choose a new depth directory");
+#ifdef __MINGW32__
+    cv::setNumThreads(1);
+#endif
+    const auto size=cams[ref].k.size;
+    const auto [w,h]=size;
+    if (w<8 || h<8) throw std::runtime_error("Image too small for depth estimation");
+    const auto& a=cams[ref];
+    if (!a.active) throw UnsupportedView("Reference frame is not registered");
+    float nearZ,farZ;
+    const auto selected=selectSources(support,nearZ,farZ);
+    cv::Mat colors;
+    auto reference=prepare(project.views[ref],size,masks,&colors);
+    std::array<std::vector<float>,3> images;
+    std::array<SweepSource,3> sources;
+    for (size_t i=0;i<3;++i) {
+        const auto j=selected[i];
+        images[i]=prepare(project.views[j],size,masks);
+        auto source=cams[j];
+        source.k=source.k.resized(size);
+        sources[i]={warp(a,source),images[i]};
+    }
+    auto map=sweepGpu(size,reference,sources,nearZ,farZ);
+    const auto original=map.z;
+    size_t valid=0;
+    for (size_t i=0;i<original.size();++i) if (original[i]>0) {
+        int support=0;
+        // Shader leaves a two-pixel invalid border.
+        for (int y=-1;y<=1;++y) for (int x=-1;x<=1;++x)
+            support+=std::abs(original[i+y*int(w)+x]-original[i])<0.02f*original[i];
+        if (support<5) map.z[i]=map.confidence[i]=0;
+        else ++valid;
+    }
+    if (!valid) throw UnsupportedView("No reliable depths");
+    if (!fs::create_directories(out)) throw std::runtime_error("Depth directory exists");
+    pfm(out/"depth.pfm",size,map.z);
+    pfm(out/"confidence.pfm",size,map.confidence);
+    std::ofstream cloud;
+    if (single) {
+        cloud=outputFile(out/"view.ply");
+        cloud<<"ply\nformat ascii 1.0\nelement vertex "<<valid;
+        properties(cloud);
+    }
+    std::vector<uint32_t> preview(map.z.size());
+    for (size_t i=0;i<map.z.size();++i) if (map.z[i]>0) {
+        if (single) vertex(cloud,world(a,i,map.z[i]),colors.data+3*i);
+        const auto level=uint32_t(std::clamp(255.f*(farZ-map.z[i])/(farZ-nearZ),0.f,255.f));
+        preview[i]=0xff000000u+0x010101u*level;
+    }
+    if (single) cloud.close();
+    writePreview(out/"depth.png",size,preview);
+    auto report=outputFile(out/"depth.json");
+    report<<Json{{"schema",1},{"reference",ref+1},{"sources",{selected[0]+1,selected[1]+1,selected[2]+1}},
+        {"width",w},{"height",h},{"fx",a.k.fx},{"fy",a.k.fy},{"cx",a.k.cx},{"cy",a.k.cy},
+        {"near",nearZ},{"far",farZ},{"planes",96},{"valid",valid},{"use_masks",masks}}.dump(2)<<'\n';
+    report.close();
+    return {size,selected,valid};
+}
+
+std::vector<float> readDepth(const fs::path& path,Size size) {
+    std::ifstream f(path,std::ios::binary);
+    f.exceptions(std::ios::failbit|std::ios::badbit);
+    std::string tag;
+    uint32_t w,h;
+    float scale;
+    f>>tag>>w>>h>>scale;
+    if (tag!="Pf" || size!=Size{w,h} || scale!=-1 || f.get()!='\n')
+        throw std::runtime_error("Invalid depth header");
+    std::vector<float> z(w*h);
+    for (auto y=h;y>0;--y) f.read(reinterpret_cast<char*>(z.data()+(y-1)*w),w*sizeof(float));
+    return z;
+}
+
+// Require agreement in both depth and round-trip pixel coordinates.
+std::optional<size_t> confirm(const Camera& a,const Camera& b,V p,Pixel pixel,
+                              const std::vector<float>& depths) {
+    const V q=b.r*p+b.t;
+    if (q[2]<=0) return {};
+    const auto uv=b.k.project({q[0],q[1],q[2]});
+    const auto [w,h]=b.k.size;
+    if (!(uv.x>=-0.5 && uv.y>=-0.5 && uv.x<w-0.5 && uv.y<h-0.5)) return {};
+    const auto i=size_t(uv.y+0.5)*w+size_t(uv.x+0.5);
+    const double z=depths[i];
+    if (!(z>0 && std::abs(z-q[2])<=0.01*q[2])) return {};
+    if (a.error(world(b,i,z),pixel)>1.5) return {};
+    return i;
+}
+}
+
+DepthReport estimateDepth(const Project& project,const fs::path& alignment,size_t ref,
+                          const fs::path& out,bool masks) {
+    if (ref>=project.views.size()) throw std::invalid_argument("Invalid reference frame");
+    std::ifstream file(alignment/"cameras.json");
+    const auto doc=Json::parse(file);
+    const auto cams=readCameras(project,doc);
+    auto support=readSupport(alignment,cams,doc.at("points"));
+    return compute(project,cams,support[ref],ref,out,masks,true);
+}
+
+DenseReport reconstructDense(const Project& project,const fs::path& alignment,const fs::path& out,bool masks) {
+    if (fs::exists(out)) throw std::runtime_error("Choose a new dense directory");
+    std::ifstream f(alignment/"cameras.json");
+    const auto doc=Json::parse(f);
+    const auto cams=readCameras(project,doc);
+    if (masks) for (const auto& view : project.views)
+        if (!view.mask) throw std::runtime_error("Missing object mask");
+    auto support=readSupport(alignment,cams,doc.at("points"));
+    if (!fs::create_directories(out)) throw std::runtime_error("Dense directory exists");
+    auto folder=[&](size_t i){return out/("frame-"+std::to_string(i+1));};
+    std::vector<DepthReport> reports(cams.size());
+    std::vector<std::vector<bool>> used(cams.size());
+    DenseReport result;
+    Json skipped=Json::array();
+    for (size_t i=0;i<cams.size();++i) {
+        try {
+            reports[i]=compute(project,cams,support[i],i,folder(i),masks,false);
+            const auto [w,h]=reports[i].size;
+            used[i].resize(w*h);
+            ++result.maps;
+        } catch (const UnsupportedView& e) {
+            skipped.push_back({{"frame",i+1},{"reason",e.what()}});
+        }
+    }
+    if (result.maps<2) throw std::runtime_error("Not enough depth maps for fusion");
+    auto cloud=outputFile(out/"dense.ply");
+    cloud<<"ply\nformat ascii 1.0\nelement vertex ";
+    const auto countPosition=cloud.tellp();
+    cloud<<std::string(12,' ');
+    properties(cloud);
+    // Stream one reference and at most three neighbors. Only usage bits persist.
+    for (size_t i=0;i<cams.size();++i) {
+        if (!reports[i].valid) continue;
+        const auto& report=reports[i];
+        const auto z=readDepth(folder(i)/"depth.pfm",report.size);
+        std::array<std::vector<float>,3> neighbors;
+        for (size_t j=0;j<3;++j) {
+            const auto k=report.sources[j];
+            if (reports[k].valid) neighbors[j]=readDepth(folder(k)/"depth.pfm",reports[k].size);
+        }
+        cv::Mat rgb;
+        prepare(project.views[i],report.size,false,&rgb);
+        const auto w=report.size.width;
+        for (size_t u=0;u<z.size();++u) {
+            if (used[i][u] || !(z[u]>0)) continue;
+            const V p=world(cams[i],u,z[u]);
+            V sum=p;
+            int count=1;
+            for (size_t j=0;j<3;++j) {
+                if (neighbors[j].empty()) continue;
+                const auto k=report.sources[j];
+                auto v=confirm(cams[i],cams[k],p,{double(u%w),double(u/w)},neighbors[j]);
+                if (!v || used[k][*v]) continue;
+                used[k][*v]=true;
+                sum+=world(cams[k],*v,neighbors[j][*v]);
+                ++count;
+            }
+            if (count<2) continue;
+            used[i][u]=true;
+            vertex(cloud,sum/double(count),rgb.data+3*u);
+            ++result.points;
+        }
+    }
+    cloud.seekp(countPosition);
+    cloud<<result.points;
+    cloud.close();
+    if (!result.points) throw std::runtime_error("No mutually consistent depth pixels");
+    auto summary=outputFile(out/"dense.json");
+    summary<<Json{{"schema",1},{"maps",result.maps},{"points",result.points},
+                  {"skipped",skipped},{"use_masks",masks}}.dump(2)<<'\n';
+    summary.close();
+    return result;
+}
+}

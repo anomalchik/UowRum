@@ -1,0 +1,74 @@
+#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(push_constant) uniform Params { uint width; uint heightAndRow; } args;
+layout(std430,binding=0) buffer Data {
+    vec4 range; // first inverse depth and step
+    vec4 rows[9];
+    float data[]; // reference, three sources, depth, confidence
+};
+
+// Frontoparallel patch warped separately at every inverse depth.
+float correlation(int view,vec2 uv,float invZ,float mean,float norm2,ivec2 size) {
+    int base=view*3;
+    vec4 a=rows[base], b=rows[base+1], c=rows[base+2];
+    vec4 ray=vec4(uv,1,invZ);
+    vec3 center=vec3(dot(a,ray),dot(b,ray),dot(c,ray));
+    int offset=(view+1)*size.x*size.y;
+    float sum=0, sq=0, crossSum=0;
+    for (int y=-2;y<=2;y++) for (int x=-2;x<=2;x++) {
+        vec3 q=center+float(x)*vec3(a.x,b.x,c.x)+float(y)*vec3(a.y,b.y,c.y);
+        vec2 p=q.xy/q.z;
+        if (!(q.z>0 && all(greaterThanEqual(p,vec2(0))) && all(lessThan(p,vec2(size-1))))) return -1;
+        ivec2 ij=ivec2(p);
+        int i=offset+ij.y*size.x+ij.x;
+        vec4 s=vec4(data[i],data[i+1],data[i+size.x],data[i+size.x+1]);
+        if (any(lessThan(s,vec4(0)))) return -1;
+        vec2 t=fract(p);
+        float value=mix(mix(s.x,s.y,t.x),mix(s.z,s.w,t.x),t.y);
+        sum+=value;
+        sq+=value*value;
+        crossSum+=value*(data[(int(uv.y)+y)*size.x+int(uv.x)+x]-mean);
+    }
+    float variance=sq-sum*sum/25.;
+    if (variance<225.) return -1;
+    return clamp(crossSum*inversesqrt(norm2*variance),-1.,1.);
+}
+void main() {
+    ivec2 size=ivec2(args.width,args.heightAndRow & 65535u);
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy)+ivec2(0,args.heightAndRow>>16);
+    if (any(greaterThanEqual(p,size))) return;
+    int n=size.x*size.y, id=p.y*size.x+p.x;
+    data[4*n+id]=0;
+    data[5*n+id]=0;
+    if (any(lessThan(p,ivec2(2))) || any(greaterThanEqual(p,size-2))) return;
+    float sum=0,sq=0;
+    for (int y=-2;y<=2;y++) for (int x=-2;x<=2;x++) {
+        float v=data[id+y*size.x+x];
+        if (v<0) return;
+        sum+=v;
+        sq+=v*v;
+    }
+    float norm2=sq-sum*sum/25.;
+    if (norm2<400.) return;
+    float best=-1,runner=-1,left=-1,mid=-1,peak=0;
+    for (int i=0;i<96;i++) {
+        float invZ=range.x+float(i)*range.y;
+        float a=correlation(0,p,invZ,sum/25.,norm2,size);
+        float b=correlation(1,p,invZ,sum/25.,norm2,size);
+        float c=correlation(2,p,invZ,sum/25.,norm2,size);
+        float score=(a+b+c-min(a,min(b,c)))*0.5;
+        if (i>=2 && mid>left && mid>=score) {
+            if (mid>best) {
+                runner=best;
+                best=mid;
+                peak=float(i-1)+0.5*(score-left)/(2.*mid-left-score);
+            } else runner=max(runner,mid);
+        }
+        left=mid;
+        mid=score;
+    }
+    if (best>=0.8 && best-runner>=0.04) {
+        data[4*n+id]=1./(range.x+peak*range.y);
+        data[5*n+id]=best;
+    }
+}

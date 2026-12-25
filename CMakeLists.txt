@@ -28,7 +28,7 @@ target_include_directories(ur_io SYSTEM PRIVATE "${json_SOURCE_DIR}/single_inclu
 
 find_program(GLSLANG NAMES glslang glslangValidator HINTS "$ENV{VULKAN_SDK}/Bin" REQUIRED NO_CMAKE_FIND_ROOT_PATH)
 set(shaders)
-foreach(kernel IN ITEMS mask knn)
+foreach(kernel IN ITEMS mask knn depth)
   set(shader "${CMAKE_CURRENT_BINARY_DIR}/${kernel}_spv.h")
   add_custom_command(OUTPUT "${shader}"
     COMMAND "${GLSLANG}" -V --target-env vulkan1.1 --vn ${kernel}_spv -o "${shader}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/${kernel}.comp"
@@ -42,7 +42,7 @@ target_link_libraries(ur_gpu PRIVATE ur_volk)
 find_package(OpenCV 4.8 REQUIRED COMPONENTS core imgproc features2d calib3d)
 ur_library(ur_vision vision/matching.cpp vision/sfm.cpp vision/bundle.cpp)
 target_link_libraries(ur_vision PUBLIC ur_core PRIVATE ${OpenCV_LIBS})
-ur_library(ur_pipeline vision/pair_report.cpp vision/align.cpp)
+ur_library(ur_pipeline vision/pair_report.cpp vision/align.cpp vision/depth.cpp)
 target_include_directories(ur_pipeline SYSTEM PRIVATE "${json_SOURCE_DIR}/single_include")
 target_link_libraries(ur_pipeline PUBLIC ur_vision PRIVATE ur_gpu ur_io ${OpenCV_LIBS})
 
@@ -86,7 +86,9 @@ if(NOT ANDROID)
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/match_cli.py" "$<TARGET_FILE:uowrum>")
         add_test(NAME align_cli COMMAND "${Python3_EXECUTABLE}"
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/align_cli.py" "$<TARGET_FILE:uowrum>")
-        set_tests_properties(orientation match_cli PROPERTIES LABELS gpu)
+        add_test(NAME depth_cli COMMAND "${Python3_EXECUTABLE}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/depth_cli.py" "$<TARGET_FILE:uowrum>")
+        set_tests_properties(orientation match_cli depth_cli PROPERTIES LABELS gpu)
       endif()
     endif()
     if(UR_TEST_SAMPLES)

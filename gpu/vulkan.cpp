@@ -3,6 +3,9 @@
 #include <volk.h>
 #include "mask_spv.h"
 #include "knn_spv.h"
+#include "depth_spv.h"
+#include <uowrum/depth.hpp>
+#include <cmath>
 #include <algorithm>
 #include <cstring>
 #include <mutex>
@@ -119,7 +122,7 @@ struct Context {
                 local,selected.limits.maxStorageBufferRange};
     }
 
-    void allocate(size_t bytes) {
+    void allocate(size_t bytes,bool preferLocal=false) {
         auto b=info<VkBufferCreateInfo>(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO);
         b.size=bytes;
         b.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
@@ -135,7 +138,7 @@ struct Context {
             if (!(req.memoryTypeBits & (1u<<i)) || (flags & required)!=required) continue;
             alloc.memoryTypeIndex=i;
             found=true;
-            if (flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) break;
+            if (flags & (preferLocal ? VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT : VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) break;
         }
         if (!found) throw std::runtime_error("No host-coherent storage memory");
         VK_CHECK(vkAllocateMemory(device,&alloc,nullptr,&memory));
@@ -222,6 +225,37 @@ struct Context {
         VK_CHECK(vkQueueWaitIdle(queue));
     }
 };
+}
+
+DepthMap sweepGpu(Size size,std::span<const float> reference,const std::array<SweepSource,3>& sources,
+                  float nearZ,float farZ) {
+    const auto [w,h]=size;
+    if (w<8 || h<8 || w>640 || h>640 || !(nearZ>0 && nearZ<farZ && std::isfinite(farZ)))
+        throw std::invalid_argument("Invalid sweep dimensions or depth range");
+    const auto n=w*h;
+    if (reference.size()!=n) throw std::invalid_argument("Invalid reference size");
+    const size_t bytes=(40+6*n)*sizeof(float);
+    std::lock_guard lock(dispatchGuard);
+    Context ctx;
+    ctx.init(bytes);
+    ctx.allocate(bytes,true);
+    ctx.buildPipeline(depth_spv);
+    ctx.createCommands();
+    auto data=static_cast<float*>(ctx.mapped);
+    data[0]=1.f/farZ;
+    data[1]=(1.f/nearZ-data[0])/95.f;
+    if (!(data[1]>0 && std::isfinite(data[1]))) throw std::invalid_argument("Invalid inverse depth");
+    std::copy(reference.begin(),reference.end(),data+40);
+    for (size_t i=0;i<3;++i) {
+        const auto& s=sources[i];
+        if (s.gray.size()!=n) throw std::invalid_argument("Invalid source size");
+        std::copy(s.warp.begin(),s.warp.end(),data+4+i*12);
+        std::copy(s.gray.begin(),s.gray.end(),data+40+(i+1)*n);
+    }
+    // Bound individual submissions even for unmasked images on slow GPUs.
+    for (uint32_t y=0;y<h;y+=32) ctx.run(w,h|(y<<16),(w+7)/8,4);
+    const auto z=data+40+4*n;
+    return {{z,z+n},{z+n,z+2*n}};
 }
 
 DeviceInfo applyMask(std::span<uint32_t> pixels,bool invert,uint32_t maxBufferBytes) {
