@@ -1,4 +1,5 @@
 #include "texture.hpp"
+#include <uowrum/preview.hpp>
 #include <uowrum/io.hpp>
 #include <xatlas.h>
 #include <nlohmann/json.hpp>
@@ -23,12 +24,12 @@ struct Geometry {
     std::vector<Point> points;
     std::vector<Face> faces;
 };
-Geometry load(const fs::path& dir,size_t maps) {
+Geometry load(const fs::path& dir,std::optional<size_t> maps) {
     static_assert(std::endian::native==std::endian::little);
     std::ifstream report(dir/"mesh.json");
     const auto doc=Json::parse(report);
     const size_t n=doc.at("vertices"),m=doc.at("faces");
-    if (doc.at("schema")!=1 || doc.at("maps")!=maps || !n || !m || n>2000000 || m>3000000)
+    if (doc.at("schema")!=1 || (maps && doc.at("maps")!=*maps) || !n || !m || n>2000000 || m>3000000)
         throw std::runtime_error("Incompatible mesh or texture budget exceeded");
     std::ifstream in(dir/"mesh.ply",std::ios::binary);
     in.exceptions(std::ios::failbit|std::ios::badbit);
@@ -300,6 +301,57 @@ void writeGlb(const fs::path& dir,const Geometry& g,const Layout& l) {
     if (size_t(out.tellp())!=total) throw std::runtime_error("Incomplete embedded texture");
     out.close();
 }
+}
+
+PreviewMesh loadPreview(const fs::path& ply) {
+    PreviewMesh mesh;
+    if (ply.filename()=="mesh.ply") {
+        auto g=load(ply.parent_path(),std::nullopt);
+        mesh.triangles=std::move(g.faces);
+        for (const auto& v:g.points)
+            mesh.vertices.push_back({v.position[0],v.position[1],v.position[2],
+                uint32_t(v.rgb[0])|(uint32_t(v.rgb[1])<<8)|(uint32_t(v.rgb[2])<<16)});
+    } else {
+        std::ifstream in(ply,std::ios::binary);
+        in.exceptions(std::ios::failbit|std::ios::badbit);
+        auto expect=[&](const char* s) {
+            std::string word;
+            if (!(in>>word) || word!=s) throw std::runtime_error("Expected UowRum point cloud");
+        };
+        for (auto s:{"ply","format","ascii","1.0","element","vertex"}) expect(s);
+        size_t n;
+        in>>n;
+        if (!n || n>100000000) throw std::runtime_error("Invalid cloud size");
+        for (auto s:{"x","y","z","red","green","blue"}) {
+            expect("property"); expect(s[1]?"uchar":"double"); expect(s);
+        }
+        expect("end_header");
+        const size_t stride=(n+999999)/1000000;
+        for (size_t i=0;i<n;++i) {
+            float x,y,z;
+            unsigned r,g,b;
+            in>>x>>y>>z>>r>>g>>b;
+            if (!(std::max({std::abs(x),std::abs(y),std::abs(z)})<1e12) || std::max({r,g,b})>255)
+                throw std::runtime_error("Invalid cloud point");
+            if (i%stride==0) mesh.vertices.push_back({x,y,z,r|(g<<8)|(b<<16)});
+        }
+    }
+    V lo(1e12,1e12,1e12),hi=-lo;
+    for (auto v:mesh.vertices) {
+        V p(v.x,v.y,v.z);
+        for (int j=0;j<3;++j) {
+            lo[j]=std::min(lo[j],p[j]); hi[j]=std::max(hi[j],p[j]);
+        }
+    }
+    const V centre=(lo+hi)*.5;
+    double radius=0;
+    for (auto v:mesh.vertices) radius=std::max(radius,cv::norm(V(v.x,v.y,v.z)-centre));
+    if (!(radius>0)) throw std::runtime_error("Empty preview");
+    for (auto& v:mesh.vertices) {
+        const V p=(V(v.x,v.y,v.z)-centre)/radius;
+        v.x=float(p[0]);v.y=float(p[1]);v.z=float(p[2]);
+    }
+    return mesh;
 }
 
 TextureReport bake(const Project& project,const std::vector<Camera>& cams,const std::vector<size_t>& maps,

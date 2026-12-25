@@ -1,4 +1,4 @@
-param([ValidateSet('build','test')][string]$Action='build', [switch]$Samples)
+param([ValidateSet('build','test')][string]$Action='build', [switch]$Samples, [switch]$Desktop)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 $bin=Join-Path $root 'build\windows'
@@ -13,7 +13,18 @@ if ($Action -eq 'build') {
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
         New-Item -ItemType File -Path "$cv\.ur-built" -Force | Out-Null
     }
-    cmake -S $root -B $bin -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ "-DUR_TEST_SAMPLES=$localTests" "-DOpenCV_DIR=$cv"
+    if ($Desktop -and !(Test-Path "$tools\slint\lib\slint_cpp.dll")) {
+        $archive="$tools\slint-sdk.exe"
+        $seven=Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+        if (!(Test-Path $seven)) { throw 'Install 7-Zip to extract the Slint SDK' }
+        if (!(Test-Path $archive)) {
+            Invoke-WebRequest -UseBasicParsing 'https://github.com/slint-ui/slint/releases/download/v1.19.1/Slint-cpp-1.19.1-win64-MSVC-AMD64.exe' -OutFile $archive
+        }
+        if ((Get-FileHash $archive).Hash -ne '0F859DAD80517120094CCE5ACACE65C4CACE24BD25329F29806AD1D8C561A4BE') {throw 'Bad Slint SDK checksum'}
+        & $seven x $archive "-o$tools\slint" -y
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    }
+    cmake -S $root -B $bin -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ "-DUR_TEST_SAMPLES=$localTests" "-DOpenCV_DIR=$cv" "-DUR_DESKTOP=$($Desktop.IsPresent)" "-DSlint_DIR=$tools/slint/lib/cmake/Slint"
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
     cmake --build $bin --parallel 4
 } else {

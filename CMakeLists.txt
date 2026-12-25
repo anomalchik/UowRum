@@ -6,6 +6,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 include(CTest)
 option(UR_TEST_SAMPLES "Exercise the local photo sets (requires Pillow and Vulkan)" OFF)
+option(UR_DESKTOP "Build Slint desktop viewer" OFF)
 include(cmake/Dependencies.cmake)
 
 function(ur_library name)
@@ -28,7 +29,7 @@ target_include_directories(ur_io SYSTEM PRIVATE "${json_SOURCE_DIR}/single_inclu
 
 find_program(GLSLANG NAMES glslang glslangValidator HINTS "$ENV{VULKAN_SDK}/Bin" REQUIRED NO_CMAKE_FIND_ROOT_PATH)
 set(shaders)
-foreach(kernel IN ITEMS mask knn depth gaps)
+foreach(kernel IN ITEMS mask knn depth gaps preview)
   set(shader "${CMAKE_CURRENT_BINARY_DIR}/${kernel}_spv.h")
   add_custom_command(OUTPUT "${shader}"
     COMMAND "${GLSLANG}" -V --target-env vulkan1.1 --vn ${kernel}_spv -o "${shader}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/${kernel}.comp"
@@ -47,6 +48,26 @@ target_include_directories(ur_pipeline SYSTEM PRIVATE "${json_SOURCE_DIR}/single
 target_link_libraries(ur_pipeline PUBLIC ur_vision PRIVATE ur_gpu ur_io ur_xatlas ${OpenCV_LIBS})
 
 if(NOT ANDROID)
+  if(UR_DESKTOP)
+    set(SLINT_FEATURE_BACKEND_QT OFF)
+    find_package(Slint 1.19.1 EXACT CONFIG REQUIRED)
+    get_target_property(features Slint::Slint SLINT_ENABLED_FEATURES)
+    if("BACKEND_QT" IN_LIST features OR NOT "BACKEND_WINIT" IN_LIST features)
+      message(FATAL_ERROR "Use a winit Slint SDK without Qt")
+    endif()
+    add_executable(uowrum-desktop apps/desktop/main.cpp)
+    slint_target_sources(uowrum-desktop apps/desktop/view.slint)
+    target_link_libraries(uowrum-desktop PRIVATE Slint::Slint ur_pipeline ur_io ur_gpu)
+    if(WIN32)
+      target_link_libraries(uowrum-desktop PRIVATE comdlg32)
+      add_custom_command(TARGET uowrum-desktop POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "$<TARGET_FILE:slint_cpp-shared>" "$<TARGET_FILE_DIR:uowrum-desktop>")
+    endif()
+    if(MINGW)
+      target_link_options(uowrum-desktop PRIVATE -municode -static)
+      target_compile_options(uowrum-desktop PRIVATE $<$<CONFIG:Release>:-O2>)
+    endif()
+  endif()
   add_executable(uowrum apps/cli/main.cpp)
   target_link_libraries(uowrum PRIVATE ur_io ur_gpu ur_pipeline)
   if(MINGW)
@@ -88,6 +109,11 @@ if(NOT ANDROID)
       execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import PIL"
                       RESULT_VARIABLE pillow_missing ERROR_QUIET)
       if(NOT pillow_missing)
+        if(UR_DESKTOP)
+          add_test(NAME desktop_cli COMMAND "${Python3_EXECUTABLE}"
+                   "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop_cli.py" "$<TARGET_FILE:uowrum-desktop>")
+          set_tests_properties(desktop_cli PROPERTIES LABELS gpu TIMEOUT 90)
+        endif()
         add_test(NAME texture_cli COMMAND "${Python3_EXECUTABLE}"
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/texture_cli.py" "$<TARGET_FILE:uowrum>")
         if(NOT numpy_missing)

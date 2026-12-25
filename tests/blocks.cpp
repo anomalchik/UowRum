@@ -4,6 +4,16 @@
 #include <vector>
 
 int main() try {
+    ur::PreviewMesh mesh;
+    for (float z:{-.2f,.2f}) {
+        const uint32_t rgb=z<0?255u:0xff0000u;
+        mesh.vertices.push_back({-.5f,-.5f,z,rgb});
+        mesh.vertices.push_back({0,.5f,z,rgb});
+        mesh.vertices.push_back({.5f,-.5f,z,rgb});
+    }
+    mesh.triangles={{0,1,2},{3,4,5}};
+    auto front=ur::renderPreview(mesh,129,127,0,0,1,false,false);
+    if (front[63*129+64]!=0xff0000ff || front[0]) throw std::runtime_error("Incorrect preview depth or bounds");
     std::vector<uint32_t> pixels(1025);
     try {
         ur::applyMask(pixels,false,3);
@@ -25,6 +35,17 @@ int main() try {
             if (pixels!=reference) throw std::runtime_error("Blocked mask mismatch");
         }
     }
+    auto back=ur::renderPreview(mesh,129,127,3.14159265f,0,1,false,false);
+    if (back[63*129+64]!=0xffff0000) throw std::runtime_error("Preview failed after Vulkan context switch");
+    auto cloud=ur::renderPreview(mesh,129,127,0,0,1,false,true);
+    if (cloud[63*129+64] || !cloud[33*129+34]) throw std::runtime_error("Point preview mismatch");
+    auto relief=ur::renderPreview(mesh,257,255,0,0,1,true,false);
+    if (!(relief[127*257+128]&0xff00)) throw std::runtime_error("Preview shading failed");
+    mesh.triangles[0][1]=42;
+    try {
+        ur::renderPreview(mesh,129,127,0,0,1,false,false);
+        throw std::runtime_error("Bad preview index accepted");
+    } catch (const std::invalid_argument&) {}
     return 0;
 } catch(const std::exception& e) {
     std::cerr<<e.what()<<'\n';

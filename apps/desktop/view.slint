@@ -1,0 +1,133 @@
+component Action inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary;
+    in property <bool> selected;
+    in property <bool> available: true;
+    callback activate();
+    height: 36px;
+    min-width: 36px;
+    border-radius: 7px;
+    background: root.primary ? #65e2c0 : root.selected ? #254743 : hit.has-hover ? #354353 : #26313f;
+    opacity: root.available ? 1 : 0.42;
+    Text {
+        text: root.label; color: root.primary ? #0e2825 : root.selected ? #85eed2 : #e0e7f0;
+        font-size: 14px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center;
+    }
+    hit := TouchArea { enabled: root.available; mouse-cursor: pointer; clicked => { root.activate(); } }
+}
+component Caption inherits Text { color: #91a4ba; font-size: 13px; }
+export component Viewer inherits Window {
+    title: "UowRum  ·  3D";
+    preferred-width: 1120px; preferred-height: 740px;
+    min-width: 820px; min-height: 560px;
+    background: #101620;
+    in property <image> frame;
+    in property <string> name;
+    in property <string> details;
+    in property <string> message;
+    in property <string> performance;
+    in property <bool> busy;
+    in property <bool> cancellable;
+    callback cancel();
+    in property <bool> has-project;
+    in property <bool> has-model;
+    in property <bool> has-faces;
+    in property <bool> photo;
+    out property <length> view-width: canvas.width;
+    out property <length> view-height: canvas.height;
+    in-out property <int> mode;
+    in-out property <float> yaw;
+    in-out property <float> pitch;
+    in-out property <float> zoom: 1;
+    callback open-file();
+    callback build();
+    callback browse(int);
+    public function reset-view() { yaw = 0; pitch = 0; zoom = 1; }
+    VerticalLayout {
+        spacing: 1px;
+        Rectangle {
+            height: 68px; background: #18212d;
+            HorizontalLayout {
+                padding: 16px; padding-left: 24px; padding-right: 20px; spacing: 16px;
+                Text { text: "UowRum"; vertical-alignment: center; font-size: 23px; font-weight: 800; color: #67e3bf; }
+                Caption { text: " / "; vertical-alignment: center; }
+                Text { text: root.name; vertical-alignment: center; color: #e3ebf6; font-size: 15px; overflow: elide; horizontal-stretch: 1; }
+                Action { width: 138px; label: "Открыть файл"; available: !root.busy; activate => { root.open-file(); } }
+            }
+        }
+        HorizontalLayout {
+            spacing: 1px;
+            canvas := Rectangle {
+                horizontal-stretch: 1;
+                background: @radial-gradient(circle, #273748 0%, #111923 100%);
+                clip: true;
+                Image { width: parent.width; height: parent.height; source: root.frame; image-fit: contain; }
+                drag := TouchArea {
+                    enabled: root.has-model && !root.photo;
+                    mouse-cursor: grab;
+                    property <float> start-yaw;
+                    property <float> start-pitch;
+                    pointer-event(ev) => {
+                        if ev.kind == PointerEventKind.down {
+                            self.start-yaw = root.yaw;
+                            self.start-pitch = root.pitch;
+                        }
+                    }
+                    moved => {
+                        if self.pressed {
+                            root.yaw = self.start-yaw + (self.mouse-x - self.pressed-x) / 160px;
+                            root.pitch = self.start-pitch - (self.mouse-y - self.pressed-y) / 160px;
+                        }
+                    }
+                    scroll-event(ev) => {
+                        root.zoom = clamp(root.zoom * (ev.delta-y > 0px ? 1.12 : 0.89), 0.25, 5);
+                        return accept;
+                    }
+                }
+                if root.has-model && !root.photo: HorizontalLayout {
+                    x: 18px; y: parent.height - 56px; width: 266px; height: 36px; spacing: 6px;
+                    Action { width: 40px; label: "−"; activate => { root.zoom = max(0.25, root.zoom / 1.2); } }
+                    Text { width: 60px; text: round(root.zoom*100) + "%"; color: white; horizontal-alignment: center; vertical-alignment: center; }
+                    Action { width: 40px; label: "+"; activate => { root.zoom = min(5, root.zoom * 1.2); } }
+                    Action { label: "Сбросить"; activate => { root.reset-view(); } }
+                }
+            }
+            Rectangle {
+                width: 264px; background: #18212d;
+                VerticalLayout {
+                    padding: 20px; spacing: 12px;
+                    Text { text: "Просмотр"; font-size: 19px; font-weight: 700; color: #f3f6fb; }
+                    Action { label: "Цвет вершин"; selected: !root.photo && root.mode == 0; available: root.has-faces;
+                        activate => { root.mode = 0; root.browse(0); } }
+                    Action { label: "Рельеф"; selected: !root.photo && root.mode == 1; available: root.has-faces;
+                        activate => { root.mode = 1; root.browse(0); } }
+                    Action { label: "Точки"; selected: !root.photo && root.mode == 2; available: root.has-model;
+                        activate => { root.mode = 2; root.browse(0); } }
+                    Rectangle { height: 1px; background: #304050; }
+                    Caption { text: root.details; wrap: word-wrap; }
+                    if root.has-project: HorizontalLayout {
+                        spacing: 6px; height: 36px;
+                        Action { width: 40px; label: "‹"; activate => { root.browse(-1); } }
+                        Action { label: "Снимки"; selected: root.photo; activate => { root.browse(2); } }
+                        Action { width: 40px; label: "›"; activate => { root.browse(1); } }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    Caption { text: root.has-project ? "Результат сохраняется в новой папке рядом с project.json." : "Откройте project.json или PLY из UowRum. Для вращения потяните модель мышью."; wrap: word-wrap; }
+                    Action { label: root.cancellable ? "Стоп после этапа" : root.busy ? "Обработка…" : "Построить модель"; primary: !root.busy;
+                        available: root.cancellable || (root.has-project && !root.busy);
+                        activate => { if root.cancellable { root.cancel(); } else { root.build(); } } }
+                    Caption { text: "Made with Slint"; font-size: 11px; }
+                }
+            }
+        }
+        Rectangle {
+            height: 42px; background: #18212d;
+            HorizontalLayout {
+                padding: 12px; padding-left: 20px; padding-right: 20px; spacing: 14px;
+                Text { text: "●"; color: root.busy ? #ffcd75 : #65e2c0; }
+                Caption { text: root.message; overflow: elide; horizontal-stretch: 1; }
+                Caption { text: root.performance; }
+            }
+        }
+    }
+}

@@ -1,0 +1,51 @@
+#version 450
+layout(local_size_x=64) in;
+layout(push_constant) uniform Params { uint width,height; } args;
+layout(std430,binding=0) buffer Buffer {
+    uint vertices, count, shaded, points;
+    vec4 camera;
+    float scale;
+    uint data[];
+};
+vec3 project(uint id,out vec3 color) {
+    uint i=id*4;
+    vec3 p=uintBitsToFloat(uvec3(data[i],data[i+1],data[i+2]));
+    color=unpackUnorm4x8(data[i+3]).rgb;
+    float x=camera.x*p.x+camera.y*p.z,z=camera.x*p.z-camera.y*p.x;
+    return vec3(vec2(x,camera.z*p.y-camera.w*z)*scale+vec2(args.width,args.height)*.5,
+                camera.z*z+camera.w*p.y);
+}
+void plot(ivec2 p,float z,vec3 c) {
+    uvec3 rgb=uvec3(clamp(c,0.,1.)*vec3(31,63,31)+.5);
+    uint depth=uint(clamp(.5-.48*z,.001,1.)*65535.);
+    atomicMax(data[4*vertices+3*count+uint(p.y)*args.width+uint(p.x)],
+              (depth<<16)|(rgb.r<<11)|(rgb.g<<5)|rgb.b);
+}
+void main() {
+    uint i=gl_GlobalInvocationID.x;
+    ivec2 size=ivec2(args.width,args.height);
+    vec3 ca,cb,cc;
+    if (points!=0) {
+        if (i>=vertices) return;
+        vec3 p=project(i,ca);
+        if (all(greaterThanEqual(p.xy,vec2(0))) && all(lessThan(p.xy,vec2(size)))) plot(ivec2(p.xy),p.z,ca);
+        return;
+    }
+    if (i>=count) return;
+    uint j=4*vertices+i*3;
+    vec3 a=project(data[j],ca),b=project(data[j+1],cb),c=project(data[j+2],cc);
+    vec3 u=b-a,v=c-a;
+    float det=u.x*v.y-u.y*v.x;
+    if (abs(det)<1e-6) return;
+    vec3 n=normalize(cross(u*vec3(1,1,scale),v*vec3(1,1,scale)));
+    float light=.28+.72*max(0.,dot(n,normalize(vec3(-.4,-.6,-1.))));
+    ivec2 lo=max(ivec2(0),ivec2(floor(min(a.xy,min(b.xy,c.xy)))));
+    ivec2 hi=min(size-1,ivec2(ceil(max(a.xy,max(b.xy,c.xy)))));
+    for(int y=lo.y;y<=hi.y;++y) for(int x=lo.x;x<=hi.x;++x) {
+        vec2 d=vec2(x,y)+.5-a.xy;
+        float s=(d.x*v.y-d.y*v.x)/det,t=(d.y*u.x-d.x*u.y)/det;
+        if (min(s,t)<0. || s+t>1.) continue;
+        vec3 color=shaded!=0?light*vec3(.82,.88,.94):ca*(1.-s-t)+cb*s+cc*t;
+        plot(ivec2(x,y),a.z+s*u.z+t*v.z,color);
+    }
+}

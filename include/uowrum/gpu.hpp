@@ -2,8 +2,17 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <array>
+#include <vector>
 
 namespace ur {
+struct PreviewVertex { float x,y,z; uint32_t rgb; };
+struct PreviewMesh {
+    std::vector<PreviewVertex> vertices;
+    std::vector<std::array<uint32_t,3>> triangles;
+};
+std::vector<uint32_t> renderPreview(const PreviewMesh&,uint32_t width,uint32_t height,
+                                    float yaw,float pitch,float zoom,bool shaded,bool points);
 struct DeviceInfo {
     std::string name;
     std::string api;

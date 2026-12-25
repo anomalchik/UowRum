@@ -5,12 +5,14 @@
 #include "knn_spv.h"
 #include "depth_spv.h"
 #include "gaps_spv.h"
+#include "preview_spv.h"
 #include <bit>
 #include <uowrum/depth.hpp>
 #include <cmath>
 #include <algorithm>
 #include <cstring>
 #include <mutex>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 
@@ -228,6 +230,59 @@ struct Context {
         VK_CHECK(vkQueueWaitIdle(queue));
     }
 };
+}
+
+std::vector<uint32_t> renderPreview(const PreviewMesh& mesh,uint32_t w,uint32_t h,
+                                    float yaw,float pitch,float zoom,bool shaded,bool points) {
+    const size_t n=mesh.vertices.size(),m=mesh.triangles.size();
+    if (!n || n>2000000 || m>3000000 || !w || !h || w>2048 || h>2048 ||
+        !std::isfinite(yaw) || !std::isfinite(pitch) || !(zoom>0 && zoom<=5))
+        throw std::invalid_argument("Invalid preview dimensions");
+    for (auto f:mesh.triangles) for (auto i:f) if (i>=n) throw std::invalid_argument("Bad preview index");
+    for (auto p:mesh.vertices) if (!(p.x*p.x+p.y*p.y+p.z*p.z<=1.01f))
+        throw std::runtime_error("Expected normalized preview coordinates");
+    static_assert(sizeof(PreviewVertex)==16);
+    const size_t offset=9+4*n+3*m,bytes=4*(offset+w*h);
+    std::lock_guard lock(dispatchGuard);
+    // Other compute stages also use volk's global dispatch table. Rebind
+    // under dispatchGuard before reuse and before destroying a cached device.
+    struct Cache {
+        size_t capacity{};
+        std::unique_ptr<Context> context;
+        void bind() const {
+            if (!context) return;
+            volkLoadInstanceOnly(context->instance);
+            volkLoadDevice(context->device);
+        }
+        ~Cache() { bind(); }
+    };
+    static Cache cache;
+    cache.bind();
+    if (!cache.context || cache.capacity<bytes) {
+        cache.context.reset();
+        auto next=std::make_unique<Context>();
+        next->init(bytes); next->allocate(bytes); next->buildPipeline(preview_spv); next->createCommands();
+        cache.context=std::move(next);
+        cache.capacity=bytes;
+    }
+    auto& ctx=*cache.context;
+    auto buf=static_cast<uint32_t*>(ctx.mapped);
+    buf[0]=uint32_t(n); buf[1]=uint32_t(m); buf[2]=shaded; buf[3]=points || !m;
+    float view[]{std::cos(yaw),std::sin(yaw),std::cos(pitch),std::sin(pitch),zoom*.47f*std::min(w,h)};
+    std::memcpy(buf+4,view,sizeof(view));
+    std::memcpy(buf+9,mesh.vertices.data(),16*n);
+    if (m) std::memcpy(buf+9+4*n,mesh.triangles.data(),12*m);
+    std::fill_n(buf+offset,w*h,0u);
+    ctx.run(w,h,uint32_t(((buf[3]?n:m)+63)/64));
+    // The mapped allocation can be write-combined VRAM. Copy linearly
+    // before unpacking RGB565 rather than reading it one word at a time.
+    std::vector<uint32_t> result(w*h);
+    std::memcpy(result.data(),buf+offset,result.size()*4);
+    for (size_t i=0;i<result.size();++i) {
+        auto p=result[i];
+        if (p) result[i]=0xff000000u|((p&31)*255/31<<16)|(((p>>5)&63)*255/63<<8)|(((p>>11)&31)*255/31);
+    }
+    return result;
 }
 
 DepthMap sweepGpu(Size size,std::span<const float> reference,std::span<const SweepSource> sources,
