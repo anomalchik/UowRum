@@ -16,6 +16,7 @@ struct Edge {
     size_t first,second;
     std::vector<Correspondence> links;
     size_t homographySupport{};
+    bool trackOnly=false;
 };
 using Track=std::vector<Observation>;
 std::vector<Track> buildTracks(std::span<const Edge> edges);

@@ -52,6 +52,15 @@ int main() try {
     try { ur::reconstruct(cameras,synthetic(true)); }
     catch (const std::runtime_error& e) {rejected=std::string(e.what()).find("parallax")!=std::string::npos;}
     require(rejected,"Pure rotation generated a map");
+    auto extension=synthetic(false);
+    for (auto& e:extension) e.trackOnly=true;
+    rejected=false;
+    try { ur::reconstruct(cameras,extension); }
+    catch (const std::runtime_error&) { rejected=true; }
+    require(rejected,"Track-only matches seeded a reconstruction");
+    extension.front().trackOnly=false;
+    auto grown=ur::reconstruct(cameras,extension);
+    require(grown.seedA==0 && grown.seedB==1 && grown.poses[4],"Track-only extension failed");
     const auto model=ur::reconstruct(cameras,synthetic(false));
     require(model.poses.size()==6 && !model.poses.back(),"Disconnected view registered");
     require(model.adjustments>0 && model.medianError<0.25 && model.p95Error<0.5,"Refinement failed");

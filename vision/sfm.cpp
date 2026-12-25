@@ -175,7 +175,7 @@ SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges
     size_t coverage=0,attempts=0;
     std::vector<bool> visited(cameras.size());
     for (const auto& edge : edges) {
-        if (visited[edge.first] && visited[edge.second]) continue;
+        if (edge.trackOnly || (visited[edge.first] && visited[edge.second])) continue;
         Scene s;
         s.masks=masks;
         for (const auto& k : cameras) s.cameras.push_back({k});

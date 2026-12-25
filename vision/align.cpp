@@ -57,7 +57,7 @@ struct Entry {
     size_t homographies=0;
     std::set<uint32_t> left,right;
 };
-std::vector<Edge> readEdges(const Project& project,const fs::path& input,const std::set<Key>& excluded) {
+std::vector<Edge> readEdges(const Project& project,const fs::path& input,const std::set<Key>& excluded,bool guided) {
     Csv summary(input/"pairs.csv","frame1,frame2,features1,features2,mutual,f_inliers,h_inliers,status");
     std::map<Key,Entry> pairs;
     std::vector<size_t> counts(project.views.size(),SIZE_MAX);
@@ -75,7 +75,11 @@ std::vector<Edge> readEdges(const Project& project,const fs::path& input,const s
             throw std::runtime_error("Invalid pair summary");
         setCount(i-1,n);
         setCount(j-1,m);
-        if (!pairs.emplace(Key{i,j},Entry{{i-1,j-1,{},h},f,status=="EPIPOLAR_SUPPORT",0,{},{}}).second)
+        // Small turntable increments often leave almost planar visible patches.
+        // Retain verified tracks for PnP without seeding from a homography.
+        const bool extend=guided && project.mode==Mode::turntable && status=="PLANAR_OR_ROTATION" &&
+                          f>=32 && f*5>=mutual*4;
+        if (!pairs.emplace(Key{i,j},Entry{{i-1,j-1,{},h,extend},f,extend || status=="EPIPOLAR_SUPPORT",0,{},{}}).second)
             throw std::runtime_error("Duplicate pair");
     }
     for (const auto& key : excluded)
@@ -258,7 +262,7 @@ SparseModel alignProject(const Project& project,const fs::path& matches,const fs
             }
         }
     }
-    auto result=reconstruct(cameras,readEdges(project,matches,excluded),refineFocal,masks);
+    auto result=reconstruct(cameras,readEdges(project,matches,excluded,options.guideMasks),refineFocal,masks);
     for (auto& k : cameras) {
         k.fx*=result.focalScale;
         k.fy*=result.focalScale;
