@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 
-def run(name, *extra, ok=True):
+def run(name, *extra, ok=True, sparse=False):
     r = subprocess.run([sys.argv[1], "mesh", root, root, dense, root/name, *extra],
                        capture_output=True)
     assert (r.returncode == 0) == ok, (name, r.stderr)
@@ -46,7 +46,8 @@ def run(name, *extra, ok=True):
     for i,j in edges:
         if (j,i) not in edges:
             x,y = vertices[i][:2]
-            assert abs(x) < .14 or abs(x) > .58 or abs(y) > .33, (x,y)
+            assert abs(x) < .14 or abs(x) > .58 or abs(y) > .33 or (
+                sparse and math.hypot(x+.4,y)<.16), (x,y)
     assert min(abs(v[0]) for v in vertices) > .03
     return report, vertices
 
@@ -96,6 +97,13 @@ with tempfile.TemporaryDirectory() as tmp:
     run("fine",ok=False)
     auto, coarse = run("auto")
     assert abs(auto["voxel"]-.025)<1e-6 and len(coarse)<len(vertices)
+    run("invalid","--adaptive","--adaptive",ok=False)
+    adapted, detail = run("adapted","--adaptive","--voxel",".025")
+    assert not auto["adaptive"] and adapted["adaptive"] and adapted["components"]==2
+    def height(points):
+        return 4-statistics.median(v[2] for v in points if abs(v[0]-.4)<.015)
+    print("Step height: expected .03, fixed",height(coarse),"adaptive",height(detail))
+    assert .026<height(detail)<.033 and height(detail)>height(coarse)+.005
     refined = root/"refined"
     refined.mkdir()
     (refined/"dense.ply").write_bytes(ply.encode())
@@ -103,5 +111,19 @@ with tempfile.TemporaryDirectory() as tmp:
     repeat,_ = run("repeat","--refined",refined,"--voxel",".01")
     assert repeat["refined"] and (root/"repeat/mesh.ply").read_bytes()==(root/"fine/mesh.ply").read_bytes()
     assert (dense/"dense.ply").read_bytes()==ply.encode()
+    # A local sampling gap has observations on every side. The open slot
+    # separating the two parts must still survive the wider fit.
+    subset = [p for p in points if math.hypot(p[0]+.4,p[1])>.079]
+    lines = ply.splitlines()[:10]
+    lines[2] = f"element vertex {len(subset)}"
+    (dense/"dense.ply").write_bytes(("\n".join(lines)+"\n"+"".join(
+        f"{x} {y} {z} 13 147 209\n" for x,y,z in subset)).encode())
+    (dense/"dense.json").write_text(json.dumps(dict(schema=1,points=len(subset),maps=2,detail=False)))
+    _, fixed = run("missing",sparse=True)
+    filled, local = run("supported","--adaptive",sparse=True)
+    def nearest(points):
+        return min(math.hypot(x+.4,y) for x,y,*_ in points)
+    print("Distance to missing strip center",nearest(fixed),nearest(local))
+    assert filled["components"]==2 and nearest(fixed)>.015 and nearest(local)<.005
     (folder/"depth.json").write_text(json.dumps(dict(info,t=[2,0,0])))
     run("changed",ok=False)

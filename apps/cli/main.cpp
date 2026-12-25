@@ -32,7 +32,7 @@ void help() {
   uowrum filter-visibility PROJECT ALIGN_DIR DENSE_DIR NEW_DIR
   uowrum refine-gaps PROJECT ALIGN_DIR DEPTH_DIR NEW_DIR [--use-masks]
   uowrum refine-series PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--use-masks] [--limit N]
-  uowrum mesh PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--refined DIR] [--voxel SIZE] [--min-faces N]
+  uowrum mesh PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--refined DIR] [--voxel SIZE] [--min-faces N] [--adaptive]
   uowrum scan PHOTOS [--masks-dir DIR] [--template "{stem}_msk.png"]
   uowrum import PHOTOS NEW_PROJECT [--mode object|turntable]
                 [--masks-dir DIR] [--template "mask_{stem}.png"] [--use-masks]
@@ -124,14 +124,16 @@ int run(const std::vector<std::string>& args) {
     if (cmd=="mesh" && args.size()>=5) {
         ur::MeshOptions options;
         bool minimum=false;
-        for (size_t i=5;i<args.size();i+=2) {
+        for (size_t i=5;i<args.size();++i) {
+            if (args[i]=="--adaptive" && !options.adaptive) { options.adaptive=true; continue; }
             if (i+1>=args.size()) throw std::invalid_argument("Missing mesh option value");
-            const auto& value=args[i+1];
-            if (args[i]=="--refined" && !options.refined) options.refined=ur::pathFromUtf8(value);
-            else if (args[i]=="--min-faces" && !minimum) {
+            const auto& flag=args[i];
+            const auto& value=args[++i];
+            if (flag=="--refined" && !options.refined) options.refined=ur::pathFromUtf8(value);
+            else if (flag=="--min-faces" && !minimum) {
                 options.minFaces=positiveNumber(value);
                 minimum=true;
-            } else if (args[i]=="--voxel" && !options.voxel) {
+            } else if (flag=="--voxel" && !options.voxel) {
                 const auto end=value.data()+value.size();
                 const auto [ptr,ec]=std::from_chars(value.data(),end,options.voxel);
                 if (ec!=std::errc{} || ptr!=end || !(options.voxel>0 && std::isfinite(options.voxel)))

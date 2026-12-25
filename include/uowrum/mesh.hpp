@@ -6,6 +6,7 @@ struct MeshOptions {
     std::optional<fs::path> refined;
     double voxel{}; // zero: estimate from depth maps
     size_t minFaces=500;
+    bool adaptive=false;
 };
 struct MeshReport {
     size_t vertices{},faces{},components{};

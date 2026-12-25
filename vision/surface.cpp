@@ -12,36 +12,55 @@ using sfm::M;
 using Key=std::array<int,3>;
 using Face=std::array<uint32_t,3>;
 constexpr int side=12, width=side+1;
-constexpr double radius=5.;
 struct Node {
-    double weight{},nearest=6.25,value{};
+    double weight{},nearest=16.,value{};
     V sum{},direction{},color{};
     double xx{},xy{},xz{},yy{},yz{},zz{};
     bool valid=false;
 
-    void add(const Sample& s,V d,double dist) {
+    void add(const Sample& s,V d,double dist,double variance=18.) {
         // Moments relative to this grid node avoid subtracting large
         // world coordinates in the covariance calculation.
-        const double w=std::min(s.count,8u)*std::exp(-dist/18.);
+        const double w=std::min(s.count,8u)*std::exp(-dist/variance);
         weight+=w; sum+=w*d; direction+=w*s.direction;
         xx+=w*d[0]*d[0]; xy+=w*d[0]*d[1]; xz+=w*d[0]*d[2];
         yy+=w*d[1]*d[1]; yz+=w*d[1]*d[2]; zz+=w*d[2]*d[2];
         if (dist<nearest) { nearest=dist; color=s.color; }
     }
-    void fit() {
-        if (nearest>=6.25 || weight<=0) return;
+    void fit(double reach=2.5,double spread=.8,double ratio=.6) {
+        if (nearest>=reach*reach || weight<=0) return;
         const V center=sum/weight;
         const M covariance=M(xx,xy,xz,xy,yy,yz,xz,yz,zz)*(1./weight)-center*center.t();
         V spectrum;
         M vectors;
-        if (!cv::eigen(covariance,spectrum,vectors) || spectrum[1]<=.8 || spectrum[2]>=.6*spectrum[1]) return;
+        if (!cv::eigen(covariance,spectrum,vectors) || spectrum[1]<=spread || spectrum[2]>=ratio*spectrum[1]) return;
         const V normal(vectors(2,0),vectors(2,1),vectors(2,2));
         const double facing=normal.dot(direction)/weight;
         if (std::abs(facing)<=.12) return;
         value=normal.dot(center)*(facing>0?-1.:1.);
+        // A large neighbourhood on one side of an edge must not extend
+        // an otherwise well fitted plane far beyond its observations.
+        if (reach>2.5 && center.dot(center)-value*value>6.25) return;
         // Consistent tie breaking for a surface exactly on a lattice plane.
         if (std::abs(value)<1e-5) value=1e-5;
         valid=true;
+    }
+    void adapt(Node& detail,Node& broad) {
+        fit();
+        if (!valid) {
+            broad.fit(3.75,1.8,.45);
+            if (broad.valid) *this=broad;
+            return;
+        }
+        // Prefer detail only with strong local support and compatible
+        // offsets. Blend continuously to avoid a hard density threshold.
+        if (detail.weight<=8 || detail.nearest>=3.24) return;
+        detail.fit(1.8,.35,.45);
+        if (!detail.valid) return;
+        double alpha=std::clamp((detail.weight-8.)/24.,0.,1.)*
+                     std::clamp((3.24-detail.nearest)/2.,0.,1.)*
+                     std::clamp(2.-std::abs(detail.value-value),0.,1.);
+        value+=alpha*(detail.value-value);
     }
 };
 
@@ -151,7 +170,8 @@ struct Mesh {
 int offset(int x,int y,int z) { return (x*width+y)*width+z; }
 }
 
-MeshReport extract(const std::vector<Sample>& samples,double voxel,size_t minFaces,const fs::path& path) {
+MeshReport extract(const std::vector<Sample>& samples,double voxel,size_t minFaces,bool adaptive,const fs::path& path) {
+    const double radius=adaptive?7.5:5.;
     // Accumulate the same samples in the same order on shared boundaries.
     std::map<Key,std::vector<uint32_t>> blocks;
     for (uint32_t i=0;i<samples.size();++i) {
@@ -164,9 +184,12 @@ MeshReport extract(const std::vector<Sample>& samples,double voxel,size_t minFac
     }
     Mesh mesh;
     std::vector<Node> grid(width*width*width);
+    std::vector<Node> detail(adaptive?grid.size():0),broad(detail.size());
     for (const auto& [block,ids]:blocks) {
         if (ids.size()<4) continue;
         std::fill(grid.begin(),grid.end(),Node{});
+        std::fill(detail.begin(),detail.end(),Node{});
+        std::fill(broad.begin(),broad.end(),Node{});
         const int ox=block[0]*side,oy=block[1]*side,oz=block[2]*side;
         for (auto i:ids) {
             const auto& s=samples[i];
@@ -177,10 +200,18 @@ MeshReport extract(const std::vector<Sample>& samples,double voxel,size_t minFac
                 for (int z=lo(2);z<=hi(2);++z) {
                     const V d=s.point-V(ox+x,oy+y,oz+z);
                     const double dist=d.dot(d);
-                    if (dist<radius*radius) grid[offset(x,y,z)].add(s,d,dist);
+                    const int cell=offset(x,y,z);
+                    if (dist<25.) grid[cell].add(s,d,dist);
+                    if (adaptive && dist<radius*radius) {
+                        broad[cell].add(s,d,dist,40.5);
+                        if (dist<12.25) detail[cell].add(s,d,dist,3.125);
+                    }
                 }
         }
-        for (auto& node:grid) node.fit();
+        for (size_t i=0;i<grid.size();++i) {
+            if (adaptive) grid[i].adapt(detail[i],broad[i]);
+            else grid[i].fit();
+        }
         for (int x=0;x<side;++x) for (int y=0;y<side;++y) for (int z=0;z<side;++z) {
             const Node* first=&grid[offset(x,y,z)];
             if (!first->valid) continue;

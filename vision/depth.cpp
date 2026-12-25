@@ -792,12 +792,12 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
     std::erase_if(samples,[](const auto& s){return cv::norm(s.direction)<1e-8;});
     for (auto& s:samples) { s.direction=cv::normalize(s.direction); s.point/=step; }
     if (!fs::create_directories(out)) throw std::runtime_error("Mesh directory exists");
-    const auto result=surface::extract(samples,step,options.minFaces,out/"mesh.ply");
+    const auto result=surface::extract(samples,step,options.minFaces,options.adaptive,out/"mesh.ply");
     auto report=outputFile(out/"mesh.json");
     report<<Json{{"schema",1},{"points",count},{"samples",samples.size()},{"maps",maps.size()},
         {"verified_poses",verified},{"voxel",step},{"min_faces",options.minFaces},
         {"vertices",result.vertices},{"faces",result.faces},{"components",result.components},
-        {"refined",bool(options.refined)}}.dump(2)<<'\n';
+        {"refined",bool(options.refined)},{"adaptive",options.adaptive}}.dump(2)<<'\n';
     report.close();
     return result;
 }
