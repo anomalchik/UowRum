@@ -57,7 +57,7 @@ struct Entry {
     size_t homographies=0;
     std::set<uint32_t> left,right;
 };
-std::vector<Edge> readEdges(const Project& project,const fs::path& input) {
+std::vector<Edge> readEdges(const Project& project,const fs::path& input,const std::set<Key>& excluded) {
     Csv summary(input/"pairs.csv","frame1,frame2,features1,features2,mutual,f_inliers,h_inliers,status");
     std::map<Key,Entry> pairs;
     std::vector<size_t> counts(project.views.size(),SIZE_MAX);
@@ -78,6 +78,8 @@ std::vector<Edge> readEdges(const Project& project,const fs::path& input) {
         if (!pairs.emplace(Key{i,j},Entry{{i-1,j-1,{},h},f,status=="EPIPOLAR_SUPPORT",0,{},{}}).second)
             throw std::runtime_error("Duplicate pair");
     }
+    for (const auto& key : excluded)
+        if (!pairs.contains(key)) throw std::runtime_error("Excluded pair missing from pairs.csv");
     Csv obs(input/"observations.csv","frame1,frame2,id1,id2,x1,y1,x2,y2,f_inlier,h_inlier");
     std::map<Key,Pixel> pixels;
     auto validate=[&](const Observation& o) {
@@ -109,7 +111,7 @@ std::vector<Edge> readEdges(const Project& project,const fs::path& input) {
     for (auto& [key,entry] : pairs) {
         if (entry.expected!=entry.edge.links.size() || entry.homographies!=entry.edge.homographySupport)
             throw std::runtime_error("Incomplete observations.csv");
-        if (entry.supported) result.push_back(std::move(entry.edge));
+        if (entry.supported && !excluded.contains(key)) result.push_back(std::move(entry.edge));
     }
     return result;
 }
@@ -120,8 +122,29 @@ std::ofstream create(const fs::path& p) {
     file<<std::setprecision(14);
     return file;
 }
+// Check the entire cloud, including landmarks never matched in this image.
+// Occluded object points should still project inside its silhouette.
+bool checkMask(Json& item,const SparseModel& model,const Pose& pose,const Pinhole& k,
+               std::span<const uint8_t> mask) {
+    size_t insideFrame=0,outsideMask=0;
+    const auto& r=pose.rotation;
+    const auto t=pose.translation;
+    for (const auto& landmark : model.points) {
+        const auto [x,y,z]=landmark.point;
+        const Point3 q{r[0]*x+r[1]*y+r[2]*z+t.x,r[3]*x+r[4]*y+r[5]*z+t.y,
+                       r[6]*x+r[7]*y+r[8]*z+t.z};
+        if (!(q.z>0)) continue;
+        const auto p=k.project(q);
+        if (!(p.x>=-0.5 && p.y>=-0.5 && p.x<k.size.width-0.5 && p.y<k.size.height-0.5)) continue;
+        ++insideFrame;
+        outsideMask+=mask[size_t(p.y+0.5)*k.size.width+size_t(p.x+0.5)]<128;
+    }
+    item["projected_points"]=insideFrame;
+    item["outside_mask"]=outsideMask;
+    return outsideMask*10>insideFrame;
+}
 void writeModel(const Project& project,const std::vector<Pinhole>& cameras,
-                const SparseModel& model,const fs::path& output) {
+                SparseModel& model,const fs::path& output,bool checkMasks,const std::set<Key>& excluded) {
     using Color=std::array<unsigned,3>;
     std::vector<Color> colors(model.points.size());
     std::vector<std::vector<std::pair<size_t,Pixel>>> samples(cameras.size());
@@ -143,7 +166,8 @@ void writeModel(const Project& project,const std::vector<Pinhole>& cameras,
             const auto& pose=*model.poses[i];
             item["R"]=pose.rotation;
             item["t"]={pose.translation.x,pose.translation.y,pose.translation.z};
-            const auto image=loadImage(v,false);
+            const auto image=loadImage(v,checkMasks);
+            if (checkMasks) model.maskWarnings+=checkMask(item,model,pose,k,image.mask);
             for (auto& [id,p] : samples[i]) {
                 const auto x=std::min(uint32_t(std::lround(p.x)),v.size.width-1);
                 const auto y=std::min(uint32_t(std::lround(p.y)),v.size.height-1);
@@ -168,15 +192,19 @@ void writeModel(const Project& project,const std::vector<Pinhole>& cameras,
                 {"tracks",model.trackCount},{"points",model.points.size()},{"focal_scale",model.focalScale},
                 {"seed_attempts",model.seedAttempts},{"ba_steps",model.adjustments},{"median_error_px",model.medianError},
                 {"p95_error_px",model.p95Error},{"cameras",std::move(poses)}};
+    if (checkMasks) report["mask_warnings"]=model.maskWarnings;
+    if (!excluded.empty()) report["excluded_pairs"]=excluded;
     auto camerasFile=create(output/"cameras.json");
     camerasFile<<report.dump(2)<<'\n';
     camerasFile.close();
 }
 }
-SparseModel alignProject(const Project& project,const fs::path& matches,const fs::path& output,bool refineFocal) {
+SparseModel alignProject(const Project& project,const fs::path& matches,const fs::path& output,AlignOptions options) {
     if (fs::exists(output)) throw std::runtime_error("Choose a new result directory");
     std::vector<Pinhole> cameras;
+    const bool refineFocal=options.refineFocal;
     for (const auto& v : project.views) {
+        if (options.checkMasks && !v.mask) throw std::invalid_argument("Mask check requires active masks");
         const auto& ref=project.views.front().metadata;
         const auto& m=v.metadata;
         if (refineFocal && (m.make!=ref.make || m.model!=ref.model || m.lens!=ref.lens ||
@@ -187,13 +215,23 @@ SparseModel alignProject(const Project& project,const fs::path& matches,const fs
                                          "; reimport schema 1 projects");
         cameras.push_back(*k);
     }
-    auto result=reconstruct(cameras,readEdges(project,matches),refineFocal);
+    std::set<Key> excluded;
+    if (options.excludePairs) {
+        Csv csv(*options.excludePairs,"frame1,frame2");
+        while (csv.next()) {
+            size_t a,b;
+            csv.read(a,b);
+            if (!a || a>=b || b>cameras.size() || !excluded.emplace(a,b).second)
+                throw std::invalid_argument("Invalid or duplicate excluded pair");
+        }
+    }
+    auto result=reconstruct(cameras,readEdges(project,matches,excluded),refineFocal);
     for (auto& k : cameras) {
         k.fx*=result.focalScale;
         k.fy*=result.focalScale;
     }
     if (!fs::create_directories(output)) throw std::runtime_error("Output directory exists");
-    writeModel(project,cameras,result,output);
+    writeModel(project,cameras,result,output,options.checkMasks,excluded);
     return result;
 }
 }

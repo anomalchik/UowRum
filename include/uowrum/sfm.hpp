@@ -35,7 +35,12 @@ struct SparseModel {
     size_t seedA{},seedB{},seedAttempts{},trackCount{},adjustments{};
     double medianError{},p95Error{};
     double focalScale=1.;
+    size_t maskWarnings{};
+};
+struct AlignOptions {
+    bool refineFocal=false,checkMasks=false;
+    std::optional<fs::path> excludePairs;
 };
 SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges,bool refineFocal=false);
-SparseModel alignProject(const Project&,const fs::path& matches,const fs::path& output,bool refineFocal=false);
+SparseModel alignProject(const Project&,const fs::path& matches,const fs::path& output,AlignOptions options={});
 }
