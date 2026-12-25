@@ -16,7 +16,7 @@ struct DepthMap {
 };
 DepthMap sweepGpu(Size,std::span<const float> reference,std::span<const SweepSource>,
                   float nearZ,float farZ,std::span<const float> prior={},float slantFocal=0,
-                  bool collectPeaks=false);
+                  bool collectPeaks=false,float patchFocal=0);
 struct DepthReport {
     Size size;
     std::vector<size_t> sources; // zero-based frame indices
@@ -24,10 +24,10 @@ struct DepthReport {
 };
 DepthReport estimateDepth(const Project&,const fs::path& alignment,size_t reference,
                           const fs::path& output,bool useMasks,bool detail=false,bool slanted=false,
-                          bool guideDepth=false);
+                          bool guideDepth=false,bool patchmatch=false);
 struct DenseReport { size_t maps{},points{}; };
 DenseReport reconstructDense(const Project&,const fs::path& alignment,const fs::path& output,bool useMasks,
-                             bool detail=false,bool slanted=false,bool guideDepth=false);
+                             bool detail=false,bool slanted=false,bool guideDepth=false,bool patchmatch=false);
 struct HullReport { size_t input{}, kept{}, untested{}; };
 HullReport filterHull(const Project&,const fs::path& alignment,const fs::path& dense,
                       const fs::path& output);

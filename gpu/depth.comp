@@ -4,7 +4,7 @@ layout(push_constant) uniform Params { uint width; uint heightAndRow; } args;
 layout(std430,binding=0) buffer Data {
     vec4 range; // first inverse depth, step, source count, refinement flag
     vec4 rows[9];
-    vec4 options; // slanted focal length (zero disables), collect ambiguous peaks
+    vec4 options; // slanted focal length, collect ambiguous peaks, PatchMatch focal length
     float data[]; // reference, three source slots, depth, confidence, optional prior
 };
 
@@ -43,15 +43,85 @@ float similarity(vec2 p,float invZ,float mean,float norm2,ivec2 size,vec2 slope)
     float c=range.z>2.5 ? correlation(2,p,invZ,mean,norm2,size,slope) : -1.;
     return (a+b+c-min(a,min(b,c)))*0.5;
 }
+float jitter(inout uint state) {
+    state^=state<<13;
+    state^=state>>17;
+    state^=state<<5;
+    return float(state>>8)*(2./16777216.)-1.;
+}
+
+// Plane = (inverse Z at the current pixel, horizontal and vertical derivatives).
+void propagate(ivec2 p,ivec2 size,int id,int n,int slopes,int halfPass,float mean,float norm2) {
+    float z=data[4*n+id], original=data[5*n+id];
+    if (original>=0.995) return;
+    vec3 plane=vec3(z>0.?1./z:0.,data[slopes+2*id],data[slopes+2*id+1]);
+    float best=original;
+    int iteration=halfPass/2;
+    float radius=exp2(-float(iteration));
+    uint rng=(uint(id)+1u)*2654435761u ^ (uint(halfPass)+1u)*2246822519u;
+    const ivec2 directions[4]=ivec2[4](ivec2(1,0),ivec2(0,1),ivec2(-1,0),ivec2(0,-1));
+    for (int j=0;j<14;j++) {
+        vec3 candidate;
+        if (j<8) {
+            // Odd distances keep reads on the other checkerboard color.
+            ivec2 delta=directions[j%4]*(j<4?1:(iteration==0?5:3));
+            ivec2 at=p+delta;
+            if (any(lessThan(at,ivec2(0))) || any(greaterThanEqual(at,size))) continue;
+            int neighbor=at.y*size.x+at.x;
+            float nz=data[4*n+neighbor];
+            if (nz<=0.) continue;
+            vec2 slope=vec2(data[slopes+2*neighbor],data[slopes+2*neighbor+1]);
+            candidate=vec3(1./nz-dot(vec2(delta),slope),slope);
+        } else {
+            float dz=jitter(rng);
+            float dx=jitter(rng);
+            float dy=jitter(rng);
+            candidate=plane;
+            if (plane.x==0.) {
+                candidate.x=range.x+47.5*(dz+1.)*range.y;
+            } else if (j>=11) {
+                candidate.x+=dz*range.y*radius;
+            }
+            if (j!=11) candidate.yz+=vec2(dx,dy)*(1.6*radius*candidate.x/options.z);
+        }
+        if (candidate.x<range.x || candidate.x>range.x+95.*range.y ||
+            length(candidate.yz)*options.z>3.5*candidate.x ||
+            candidate.x<=(range.w>0.?6.:2.)*(abs(candidate.y)+abs(candidate.z))) continue;
+        float score=similarity(p,candidate.x,mean,norm2,size,candidate.yz);
+        if (score>best) {
+            best=score;
+            plane=candidate;
+        }
+    }
+    // Require stronger photometric evidence to create a new measurement.
+    if (best>=0.86 && best>original+0.005) {
+        data[4*n+id]=1./plane.x;
+        data[5*n+id]=best;
+        data[slopes+2*id]=plane.y;
+        data[slopes+2*id+1]=plane.z;
+    }
+}
 void main() {
-    ivec2 size=ivec2(args.width,args.heightAndRow & 65535u);
+    int pass=int(args.width>>16);
+    ivec2 size=ivec2(args.width & 65535u,args.heightAndRow & 65535u);
     ivec2 p=ivec2(gl_GlobalInvocationID.xy)+ivec2(0,args.heightAndRow>>16);
     if (any(greaterThanEqual(p,size))) return;
     int n=size.x*size.y, id=p.y*size.x+p.x;
-    data[4*n+id]=0;
-    data[5*n+id]=0;
-    int pairOffset=(range.w>0.?7:6)*n+4*id;
-    if (options.y>0.) for(int k=0;k<4;k++) data[pairOffset+k]=0.;
+    int slopes=(range.w>0.?7:6)*n;
+    int pairOffset=slopes+(options.z>0.?2*n:0)+4*id;
+    if (pass==0) {
+        data[4*n+id]=0;
+        data[5*n+id]=0;
+        if (options.z>0.) {
+            data[slopes+2*id]=0.;
+            data[slopes+2*id+1]=0.;
+        }
+        if (options.y>0.) for(int k=0;k<4;k++) data[pairOffset+k]=0.;
+    } else {
+        if (((p.x+p.y)&1)!=((pass-1)&1)) return;
+        // Leave ambiguous peak pairs to the explicit CPU silhouette check.
+        if (options.y>0. && data[pairOffset]>0.) return;
+    }
     int stride=range.w>0. ? 3 : 1;
     if (any(lessThan(p,ivec2(2*stride))) || any(greaterThanEqual(p,size-2*stride))) return;
     float sum=0,sq=0;
@@ -63,6 +133,10 @@ void main() {
     }
     float norm2=sq-sum*sum/25.;
     if (norm2<400.) return;
+    if (pass>0) {
+        propagate(p,size,id,n,slopes,pass-1,sum/25.,norm2);
+        return;
+    }
     float first=range.x, stepZ=range.y;
     int planes=96;
     if (range.w>0.) {
@@ -100,6 +174,7 @@ void main() {
         left=mid;
         mid=score;
     }
+    vec2 initialSlope=vec2(0);
     if (options.x>0. && best>=0.55 && best<0.98 && best-runner>=0.04) {
         float seed=clamp(round(peak),1.,float(planes-2));
         float center=first+seed*stepZ;
@@ -114,6 +189,7 @@ void main() {
             float r=similarity(p,center+stepZ,sum/25.,norm2,size,slope);
             if(m>l && m>=r) {
                 best=m;
+                initialSlope=slope;
                 peak=seed+0.5*(r-l)/max(1e-7,(m-l)+(m-r));
             }
         }
@@ -121,6 +197,10 @@ void main() {
     if (best>=0.8 && best-runner>=0.04) {
         data[4*n+id]=1./(first+peak*stepZ);
         data[5*n+id]=best;
+        if (options.z>0.) {
+            data[slopes+2*id]=initialSlope.x;
+            data[slopes+2*id+1]=initialSlope.y;
+        }
     } else if (options.y>0. && best>=0.8 && best-third>=0.04) {
         data[pairOffset]=1./(first+peak*stepZ);
         data[pairOffset+1]=best;

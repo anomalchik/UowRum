@@ -61,11 +61,14 @@ def scene(root, masked):
                 tracks.write(f"{n},{i+1},{n},{cx+f*(x-offset)/z},{cy+f*y/z}\n")
 
 
-def evaluate(root, slanted, masked):
-    out = root/("slope" if slanted else "base")
+def evaluate(root, slanted, masked, patchmatch=False):
+    out = root/("patch" if patchmatch else "slope" if slanted else "base")
     cmd = [sys.argv[1], "depth", root, root, "1", out, "--use-masks"]
+    if patchmatch:
+        cmd.append("--patchmatch")
     subprocess.run(cmd + (["--slanted"] if slanted else []), check=True)
-    assert json.loads((out/"depth.json").read_bytes())["slanted"] == slanted
+    meta = json.loads((out/"depth.json").read_bytes())
+    assert meta["slanted"] == slanted and meta["patchmatch"] == patchmatch
     with (out/"depth.pfm").open("rb") as data:
         assert data.readline() == b"Pf\n" and data.readline() == f"{w} {h}\n".encode()
         assert data.readline() == b"-1.0\n"
@@ -124,6 +127,14 @@ for masked in (False, True):
         scene(root, masked)
         baseline = evaluate(root, False, masked)
         refined = evaluate(root, True, masked)
+        patch = evaluate(root, False, masked, True)
+        assert patch[0] < .003 and patch[1] > baseline[1]+.20
+        assert patch[2] <= baseline[2]+20
+        if not masked:
+            subprocess.run([sys.argv[1], "depth", root, root, "1", root/"repeat",
+                            "--use-masks", "--patchmatch"], check=True)
+            for file in ("depth.pfm", "confidence.pfm"):
+                assert (root/"patch"/file).read_bytes() == (root/"repeat"/file).read_bytes()
         assert refined[0] < .003 and refined[1] > baseline[1]+.07
         assert refined[2] <= baseline[2]+20 and refined[2] < 150
         if masked:

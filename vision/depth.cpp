@@ -237,7 +237,7 @@ HullVote classify(const Hull& hull,V p) {
 }
 
 DepthReport compute(const Project& project,const std::vector<Camera>& cams,Support& support,size_t ref,
-                    const fs::path& out,bool masks,bool single,bool detail,bool slanted,const Hull& hull) {
+                    const fs::path& out,bool masks,bool single,bool detail,bool slanted,const Hull& hull,bool patchmatch) {
     static_assert(std::endian::native==std::endian::little && sizeof(float)==4);
     if (fs::exists(out)) throw std::runtime_error("Choose a new depth directory");
 #ifdef __MINGW32__
@@ -289,7 +289,8 @@ DepthReport compute(const Project& project,const std::vector<Camera>& cams,Suppo
         smooth(reference);
         for (size_t i=0;i<selected.size();++i) smooth(images[i]);
     }
-    auto map=sweepGpu(size,reference,sources,nearZ,farZ,prior,slanted?float(a.k.fx):0.f,!hull.empty());
+    auto map=sweepGpu(size,reference,sources,nearZ,farZ,prior,slanted?float(a.k.fx):0.f,!hull.empty(),
+                      patchmatch?float(a.k.fx):0.f);
     size_t ambiguous=0,guided=0;
     for (size_t i=0;i<map.ambiguous.size();++i) {
         const auto [z1,s1,z2,s2]=map.ambiguous[i];
@@ -339,7 +340,7 @@ DepthReport compute(const Project& project,const std::vector<Camera>& cams,Suppo
     auto frames=selected;
     for (auto& frame : frames) ++frame;
     report<<Json{{"schema",1},{"reference",ref+1},{"sources",frames},{"detail",detail},{"slanted",slanted},
-        {"guide_depth",!hull.empty()},{"ambiguous_pairs",ambiguous},{"guided_valid",guided},
+        {"guide_depth",!hull.empty()},{"ambiguous_pairs",ambiguous},{"guided_valid",guided},{"patchmatch",patchmatch},
         {"refinement_planes",prior.empty()?0:25},{"fallback_planes",prior.empty()?0:191},
         {"width",w},{"height",h},{"fx",a.k.fx},{"fy",a.k.fy},{"cx",a.k.cx},{"cy",a.k.cy},
         {"near",nearZ},{"far",farZ},{"planes",96},{"valid",valid},{"use_masks",masks}}.dump(2)<<'\n';
@@ -378,18 +379,18 @@ std::optional<size_t> confirm(const Camera& a,const Camera& b,V p,Pixel pixel,
 }
 
 DepthReport estimateDepth(const Project& project,const fs::path& alignment,size_t ref,
-                          const fs::path& out,bool masks,bool detail,bool slanted,bool guideDepth) {
+                          const fs::path& out,bool masks,bool detail,bool slanted,bool guideDepth,bool patchmatch) {
     if (ref>=project.views.size()) throw std::invalid_argument("Invalid reference frame");
     std::ifstream file(alignment/"cameras.json");
     const auto doc=Json::parse(file);
     const auto cams=readCameras(project,doc,detail);
     auto support=readSupport(alignment,cams,doc.at("points"));
     const auto hull=guideDepth?buildHull(project,cams,masks):Hull{};
-    return compute(project,cams,support[ref],ref,out,masks,true,detail,slanted,hull);
+    return compute(project,cams,support[ref],ref,out,masks,true,detail,slanted,hull,patchmatch);
 }
 
 DenseReport reconstructDense(const Project& project,const fs::path& alignment,const fs::path& out,bool masks,
-                             bool detail,bool slanted,bool guideDepth) {
+                             bool detail,bool slanted,bool guideDepth,bool patchmatch) {
     if (fs::exists(out)) throw std::runtime_error("Choose a new dense directory");
     std::ifstream f(alignment/"cameras.json");
     const auto doc=Json::parse(f);
@@ -406,7 +407,7 @@ DenseReport reconstructDense(const Project& project,const fs::path& alignment,co
     Json skipped=Json::array();
     for (size_t i=0;i<cams.size();++i) {
         try {
-            reports[i]=compute(project,cams,support[i],i,folder(i),masks,false,detail,slanted,hull);
+            reports[i]=compute(project,cams,support[i],i,folder(i),masks,false,detail,slanted,hull,patchmatch);
             const auto [w,h]=reports[i].size;
             used[i].resize(w*h);
             ++result.maps;
@@ -460,7 +461,7 @@ DenseReport reconstructDense(const Project& project,const fs::path& alignment,co
     auto summary=outputFile(out/"dense.json");
     summary<<Json{{"schema",1},{"maps",result.maps},{"points",result.points},
                   {"skipped",skipped},{"use_masks",masks},{"detail",detail},{"slanted",slanted},
-                  {"guide_depth",guideDepth}}.dump(2)<<'\n';
+                  {"guide_depth",guideDepth},{"patchmatch",patchmatch}}.dump(2)<<'\n';
     summary.close();
     return result;
 }

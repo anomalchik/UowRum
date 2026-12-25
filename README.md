@@ -105,7 +105,17 @@ $ur = ".\build\windows\uowrum.exe"
 
 ### Плотная реконструкция
 
-`depth PROJECT ALIGN_DIR FRAME NEW_DIR [--use-masks [--guide-depth]] [--detail] [--slanted]` строит одну карту глубины и `view.ply` для проверки ракурса. `dense PROJECT ALIGN_DIR NEW_DIR [--use-masks [--guide-depth]] [--detail] [--slanted]` сам рассчитывает карты для серии, затем проверяет согласованность глубины между кадрами и сохраняет `dense.ply`. Первый вызов для запуска `dense` не требуется.
+`depth PROJECT ALIGN_DIR FRAME NEW_DIR [--use-masks [--guide-depth]] [--detail] [--slanted] [--patchmatch]` строит одну карту глубины и `view.ply` для проверки ракурса. `dense PROJECT ALIGN_DIR NEW_DIR [--use-masks [--guide-depth]] [--detail] [--slanted] [--patchmatch]` сам рассчитывает карты для серии, затем проверяет согласованность глубины между кадрами и сохраняет `dense.ply`. Первый вызов для запуска `dense` не требуется.
+
+`--patchmatch` добавляет три итерации распространения и случайного уточнения наклонных плоскостей на GPU после первоначального поиска глубины. Для сравнения запустите `dense` с теми же позами и разными выходными папками:
+
+```powershell
+& $ur dense out/example out/guided out/sweep --use-masks
+& $ur dense out/example out/guided out/patch --use-masks --patchmatch
+& $ur dense out/example out/guided out/patch-detail --use-masks --patchmatch --detail
+```
+
+Откройте `dense.ply` из соответствующей папки в просмотрщике облаков точек. Описание метода, ограничения и проверки приведены в [docs/depth.md](docs/depth.md).
 
 `--use-masks --guide-depth` позволяет выбрать одну из двух близких по сходству глубин, когда одна противоречит силуэтам объекта на нескольких фотографиях. Это экспериментальная опция для повторяющихся деталей. Она работает с готовыми масками и уже рассчитанными позами. `--guide-masks` относится к выравниванию камер и включается отдельно.
 

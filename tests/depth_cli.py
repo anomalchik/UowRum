@@ -98,6 +98,32 @@ with tempfile.TemporaryDirectory() as temp:
     fused = read_cloud(dense / "dense.ply")
     assert report["points"] == len(fused) and len(fused) > 8000
     assert sum(abs(p[2]-4) < 0.02 for p in fused) > 0.99*len(fused)
+    run("dense",root,root,root/"pm","--patchmatch","--patchmatch",ok=False)
+    run("dense",root,root,root/"pm","--patchmatch","--use-masks")
+    pm = json.loads((root/"pm/dense.json").read_bytes())
+    assert pm["patchmatch"] and pm["maps"]==4
+    pm_points = read_cloud(root/"pm/dense.ply")
+    assert len(pm_points)==pm["points"] and len(pm_points)>6000
+    assert sum(abs(p[2]-4)<.02 for p in pm_points)>.99*len(pm_points)
+    # A nearer half-plane hides a different strip of background in each view.
+    # Its disparity is 11/10 of the background disparity. Keep the silhouette
+    # continuous across the step so that the mask cannot reveal the boundary.
+    with tempfile.TemporaryDirectory() as other:
+        step = Path(other)
+        for file in ("project.json","cameras.json","sparse.ply","tracks.csv"):
+            (step/file).write_bytes((root/file).read_bytes())
+        front = Image.frombytes("RGB", texture.size, bytes(rng.randrange(256) for _ in range((w+64)*h*3)))
+        for i,shift in enumerate(shifts):
+            im = texture.crop((32+shift,0,32+shift+w,h))
+            disparity = shift*11//10
+            im.paste(front.crop((32+80,0,32+w+disparity,h)),(80-disparity,0))
+            im.save(step/views[i]["photo"])
+            Image.new("L",(w,h),255).save(step/views[i]["mask"])
+        run("depth",step,step,"1",step/"result","--patchmatch","--use-masks")
+        measured = pfm(step/"result/depth.pfm")
+        for left,right,expected in ((50,77,z),(83,120,z*10/11)):
+            region = [value for row in measured[6:-6] for value in row[left:right]]
+            assert sum(abs(value-expected)<.025 for value in region)>.95*len(region)
     run("depth", root, root, "1", root/"no-masks", "--guide-depth", ok=False)
     run("dense",root,root,root/"no-dense-masks","--guide-depth",ok=False)
     assert not (root/"no-dense-masks").exists()
@@ -188,6 +214,13 @@ with tempfile.TemporaryDirectory() as temp:
     assert all(not any(row[:30*scale]) for row in high_depth)
     errors = [abs(value-z) for row in high_depth for value in row if value]
     assert len(errors)>150000 and statistics.median(errors)<0.005
+    combined = root/"combined"
+    run("depth",root,root,"1",combined,"--detail","--slanted","--patchmatch","--guide-depth","--use-masks")
+    assert json.loads((combined/"depth.json").read_bytes())["patchmatch"]
+    pm_depth = pfm(combined/"depth.pfm",w*scale,h*scale)
+    assert all(not any(row[:30*scale]) for row in pm_depth)
+    pm_errors = [abs(value-z) for row in pm_depth for value in row if value]
+    assert len(pm_errors)>150000 and statistics.median(pm_errors)<.005
     angled = root / "high-slanted"
     run("depth", root, root, "1", angled, "--slanted", "--slanted", ok=False)
     run("depth", root, root, "1", angled, "--slanted", "--detail", "--use-masks", "--guide-depth")
@@ -200,6 +233,7 @@ with tempfile.TemporaryDirectory() as temp:
     track_file.write_bytes(original_tracks)
     Image.new("RGB", (w*scale,h*scale), "gray").save(root / "img0.png")
     assert b"No reliable depths" in run("depth", root, root, "1", root / "flat", ok=False).stderr
+    assert b"No reliable depths" in run("depth", root, root, "1", root/"flat-pm", "--patchmatch", ok=False).stderr
     cameras[0]["file"] = "different.png"
     (root / "cameras.json").write_text(json.dumps(doc))
     assert b"order" in run("depth", root, root, "1", root / "bad", ok=False).stderr

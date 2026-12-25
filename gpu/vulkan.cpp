@@ -214,8 +214,9 @@ struct Context {
         vkCmdDispatch(cmd,x,y,1);
         auto barrier=info<VkMemoryBarrier>(VK_STRUCTURE_TYPE_MEMORY_BARRIER);
         barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
-        barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
-        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+        barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT|VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_HOST_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                              0,1,&barrier,0,nullptr,0,nullptr);
         VK_CHECK(vkEndCommandBuffer(cmd));
         auto submit=info<VkSubmitInfo>(VK_STRUCTURE_TYPE_SUBMIT_INFO);
@@ -228,16 +229,16 @@ struct Context {
 }
 
 DepthMap sweepGpu(Size size,std::span<const float> reference,std::span<const SweepSource> sources,
-                  float nearZ,float farZ,std::span<const float> prior,float slantFocal,bool collectPeaks) {
+                  float nearZ,float farZ,std::span<const float> prior,float slantFocal,bool collectPeaks,float patchFocal) {
     const auto [w,h]=size;
     if (w<8 || h<8 || w>1600 || h>1600 || !(nearZ>0 && nearZ<farZ && std::isfinite(farZ)))
         throw std::invalid_argument("Invalid sweep dimensions or depth range");
     const auto n=w*h;
     if (reference.size()!=n || (!prior.empty() && prior.size()!=n) || sources.size()<2 || sources.size()>3 ||
-        !(slantFocal>=0 && std::isfinite(slantFocal)))
+        !(slantFocal>=0 && std::isfinite(slantFocal)) || !(patchFocal>=0 && std::isfinite(patchFocal)))
         throw std::invalid_argument("Invalid sweep inputs");
     constexpr size_t header=44;
-    const size_t channels=(prior.empty()?6:7)+(collectPeaks?4:0);
+    const size_t channels=(prior.empty()?6:7)+(patchFocal>0?2:0)+(collectPeaks?4:0);
     const size_t bytes=(header+channels*n)*sizeof(float);
     std::lock_guard lock(dispatchGuard);
     Context ctx;
@@ -253,6 +254,7 @@ DepthMap sweepGpu(Size size,std::span<const float> reference,std::span<const Swe
     if (!(data[1]>0 && std::isfinite(data[1]))) throw std::invalid_argument("Invalid inverse depth");
     data[40]=slantFocal;
     data[41]=collectPeaks?1.f:0.f;
+    data[42]=patchFocal;
     std::copy(reference.begin(),reference.end(),data+header);
     if (!prior.empty()) std::copy(prior.begin(),prior.end(),data+header+6*n);
     for (size_t i=0;i<sources.size();++i) {
@@ -264,6 +266,10 @@ DepthMap sweepGpu(Size size,std::span<const float> reference,std::span<const Swe
     // Bound individual submissions even for unmasked images on slow GPUs.
     const uint32_t rows=prior.empty()?32:8;
     for (uint32_t y=0;y<h;y+=rows) ctx.run(w,h|(y<<16),(w+7)/8,rows/8);
+    // Upper 16 bits of width select the red/black half pass. Each half
+    // reads only the opposite parity, including across dispatch boundaries.
+    if (patchFocal>0) for (uint32_t pass=1;pass<=6;++pass)
+        for (uint32_t y=0;y<h;y+=64) ctx.run(w|(pass<<16),h|(y<<16),(w+7)/8,8);
     const auto z=data+header+4*n;
     DepthMap result{{z,z+n},{z+n,z+2*n},{}};
     if (collectPeaks) {
