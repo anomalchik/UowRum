@@ -42,7 +42,7 @@ target_link_libraries(ur_gpu PRIVATE ur_volk)
 find_package(OpenCV 4.8 REQUIRED COMPONENTS core imgproc features2d calib3d)
 ur_library(ur_vision vision/matching.cpp vision/sfm.cpp vision/bundle.cpp vision/turntable.cpp)
 target_link_libraries(ur_vision PUBLIC ur_core PRIVATE ${OpenCV_LIBS})
-ur_library(ur_pipeline vision/pair_report.cpp vision/align.cpp vision/calibrate.cpp vision/depth.cpp vision/surface.cpp vision/texture.cpp)
+ur_library(ur_pipeline vision/pair_report.cpp vision/align.cpp vision/background.cpp vision/calibrate.cpp vision/depth.cpp vision/surface.cpp vision/texture.cpp)
 target_include_directories(ur_pipeline SYSTEM PRIVATE "${json_SOURCE_DIR}/single_include")
 target_link_libraries(ur_pipeline PUBLIC ur_vision PRIVATE ur_gpu ur_io ur_xatlas ${OpenCV_LIBS})
 
@@ -93,6 +93,8 @@ if(NOT ANDROID)
         if(NOT numpy_missing)
           add_test(NAME table_solver COMMAND "${Python3_EXECUTABLE}"
                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/table_solver.py" "$<TARGET_FILE:uowrum>")
+          add_test(NAME background_cli COMMAND "${Python3_EXECUTABLE}"
+                   "${CMAKE_CURRENT_SOURCE_DIR}/tests/background_cli.py" "$<TARGET_FILE:uowrum>")
           add_test(NAME turntable_cli COMMAND "${Python3_EXECUTABLE}"
                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/turntable_cli.py" "$<TARGET_FILE:uowrum>")
           set_tests_properties(turntable_cli PROPERTIES LABELS gpu)

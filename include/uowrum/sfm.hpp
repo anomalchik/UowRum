@@ -62,4 +62,5 @@ SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges
                         std::span<const Silhouette> masks={});
 SparseModel alignProject(const Project&,const fs::path& matches,const fs::path& output,AlignOptions options={});
 void calibrate(const Project&,const fs::path& alignment,const fs::path& output);
+void subtractBackground(Project,const fs::path& output,const std::optional<fs::path>& empty);
 }
