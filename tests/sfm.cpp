@@ -57,6 +57,27 @@ int main() try {
     require(model.adjustments>0 && model.medianError<0.25 && model.p95Error<0.5,"Refinement failed");
     require(model.points.size()>=150,"Lost valid points");
     require(model.focalScale==1.,"Unexpected calibration change");
+    std::vector<Silhouette> masks(cameras.size());
+    for (auto& m : masks) m.pixels.fill(1);
+    const auto guided=ur::reconstruct(cameras,synthetic(false),false,masks);
+    require(guided.points.size()==model.points.size(),"Full silhouettes changed reconstruction");
+    auto ambiguous=synthetic(false);
+    auto& wrong=ambiguous.back(); // 3 -> 4, both views also linked to earlier frames
+    for (size_t i=0;i<wrong.links.size()/2;++i)
+        std::swap(wrong.links[i].b,wrong.links[wrong.links.size()-1-i].b);
+    const auto cleaned=ur::reconstruct(cameras,std::move(ambiguous),false,masks);
+    require(cleaned.rejectedPairs==std::vector<std::array<size_t,2>>{{3,4}},
+            "Inconsistent pair was not isolated");
+    require(cleaned.points.size()>=150 && cleaned.poses[4] && cleaned.medianError<0.25,
+            "Track rebuild damaged consistent points");
+    masks[2].pixels.fill(0);
+    const auto blocked=ur::reconstruct(cameras,synthetic(false),false,masks);
+    require(!blocked.poses[2] && blocked.poses[4],"Pose outside silhouette was accepted");
+    masks.pop_back();
+    bool invalid=false;
+    try {ur::reconstruct(cameras,synthetic(false),false,masks);}
+    catch (const std::invalid_argument&) {invalid=true;}
+    require(invalid,"Missing silhouette accepted");
     auto biased=cameras;
     for (auto& cam : biased) cam.fx=cam.fy=1260;
     const auto refined=ur::reconstruct(biased,synthetic(false,0.13),true);

@@ -36,11 +36,17 @@ struct SparseModel {
     double medianError{},p95Error{};
     double focalScale=1.;
     size_t maskWarnings{};
+    std::vector<std::array<size_t,2>> rejectedPairs; // Zero-based, automatically rejected.
 };
 struct AlignOptions {
-    bool refineFocal=false,checkMasks=false;
+    bool refineFocal=false,checkMasks=false,guideMasks=false;
     std::optional<fs::path> excludePairs;
 };
-SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges,bool refineFocal=false);
+struct Silhouette {
+    static constexpr size_t side=256;
+    std::array<uint8_t,side*side> pixels{};
+};
+SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges,bool refineFocal=false,
+                        std::span<const Silhouette> masks={});
 SparseModel alignProject(const Project&,const fs::path& matches,const fs::path& output,AlignOptions options={});
 }

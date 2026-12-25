@@ -144,7 +144,8 @@ bool checkMask(Json& item,const SparseModel& model,const Pose& pose,const Pinhol
     return outsideMask*10>insideFrame;
 }
 void writeModel(const Project& project,const std::vector<Pinhole>& cameras,
-                SparseModel& model,const fs::path& output,bool checkMasks,const std::set<Key>& excluded) {
+                SparseModel& model,const fs::path& output,const AlignOptions& options,const std::set<Key>& excluded) {
+    const bool checkMasks=options.checkMasks;
     using Color=std::array<unsigned,3>;
     std::vector<Color> colors(model.points.size());
     std::vector<std::vector<std::pair<size_t,Pixel>>> samples(cameras.size());
@@ -193,6 +194,14 @@ void writeModel(const Project& project,const std::vector<Pinhole>& cameras,
                 {"seed_attempts",model.seedAttempts},{"ba_steps",model.adjustments},{"median_error_px",model.medianError},
                 {"p95_error_px",model.p95Error},{"cameras",std::move(poses)}};
     if (checkMasks) report["mask_warnings"]=model.maskWarnings;
+    if (options.guideMasks) {
+        auto pairs=create(output/"rejected-pairs.csv");
+        pairs<<"frame1,frame2\n";
+        for (auto [a,b] : model.rejectedPairs) pairs<<a+1<<','<<b+1<<'\n';
+        pairs.close();
+        report["mask_guided"]=true;
+        report["rejected_pairs"]=model.rejectedPairs.size();
+    }
     if (!excluded.empty()) report["excluded_pairs"]=excluded;
     auto camerasFile=create(output/"cameras.json");
     camerasFile<<report.dump(2)<<'\n';
@@ -202,6 +211,12 @@ void writeModel(const Project& project,const std::vector<Pinhole>& cameras,
 SparseModel alignProject(const Project& project,const fs::path& matches,const fs::path& output,AlignOptions options) {
     if (fs::exists(output)) throw std::runtime_error("Choose a new result directory");
     std::vector<Pinhole> cameras;
+    std::vector<Silhouette> masks;
+    if (options.guideMasks) {
+        options.checkMasks=true;
+        if (project.views.size()>500) throw std::invalid_argument("Too many views");
+        masks.reserve(project.views.size());
+    }
     const bool refineFocal=options.refineFocal;
     for (const auto& v : project.views) {
         if (options.checkMasks && !v.mask) throw std::invalid_argument("Mask check requires active masks");
@@ -225,13 +240,31 @@ SparseModel alignProject(const Project& project,const fs::path& matches,const fs
                 throw std::invalid_argument("Invalid or duplicate excluded pair");
         }
     }
-    auto result=reconstruct(cameras,readEdges(project,matches,excluded),refineFocal);
+    if (options.guideMasks) for (const auto& view : project.views) {
+        const auto raw=loadMask(view);
+        auto& small=masks.emplace_back();
+        const auto [w,h]=view.size;
+        constexpr size_t n=Silhouette::side;
+        // Conservative resampling: keep a cell when any intersecting pixel is foreground.
+        for (size_t j=0;j<n;++j) for (size_t i=0;i<n;++i) {
+            const size_t x0=i*w/n,x1=((i+1)*w+n-1)/n;
+            const size_t y0=j*h/n,y1=((j+1)*h+n-1)/n;
+            auto& value=small.pixels[j*n+i];
+            for (size_t y=y0;y<y1 && !value;++y) {
+                for (size_t x=x0;x<x1;++x) if (raw[y*w+x]>=128) {
+                    value=1;
+                    break;
+                }
+            }
+        }
+    }
+    auto result=reconstruct(cameras,readEdges(project,matches,excluded),refineFocal,masks);
     for (auto& k : cameras) {
         k.fx*=result.focalScale;
         k.fy*=result.focalScale;
     }
     if (!fs::create_directories(output)) throw std::runtime_error("Output directory exists");
-    writeModel(project,cameras,result,output,options.checkMasks,excluded);
+    writeModel(project,cameras,result,output,options,excluded);
     return result;
 }
 }

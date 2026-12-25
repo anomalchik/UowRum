@@ -30,6 +30,7 @@ struct MapPoint {
     Track inliers;
 };
 struct Scene {
+    std::span<const Silhouette> masks;
     std::vector<Camera> cameras;
     std::vector<MapPoint> points;
     size_t anchor{},second{};

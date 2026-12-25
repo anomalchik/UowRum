@@ -61,6 +61,8 @@ with tempfile.TemporaryDirectory() as temp:
     assert "mask_warnings" not in report
     result = subprocess.run([*command, "--check-masks"], capture_output=True)
     assert result.returncode != 0 and not command[-1].exists()
+    result = subprocess.run([*command, "--guide-masks"], capture_output=True)
+    assert result.returncode != 0 and not command[-1].exists()
     for i, view in enumerate(views):
         view["mask"] = f"mask{i}.png"
         Image.new("L", (720, 480), 0 if i == 1 else 255).save(root / view["mask"])
@@ -72,6 +74,11 @@ with tempfile.TemporaryDirectory() as temp:
     assert checked["excluded_pairs"] == [[1, 2]] and checked["seed"] == [1, 3]
     assert checked["mask_warnings"] == 1
     assert [c["outside_mask"] for c in checked["cameras"]] == [0, 80, 0]
+    Image.new("L", (720, 480), 255).save(root / views[1]["mask"])
+    subprocess.run([*command[:-1], root / "guided", "--guide-masks"], check=True)
+    guided = json.loads((root / "guided/cameras.json").read_bytes())
+    assert guided["mask_guided"] and guided["mask_warnings"] == guided["rejected_pairs"] == 0
+    assert (root / "guided/rejected-pairs.csv").read_text().splitlines() == ["frame1,frame2"]
     for rows in ("2,1\n", "1,4\n", "1,2\n1,2\n", "1,2\n1,3\n2,3\n"):
         skip.write_text("frame1,frame2\n" + rows)
         result = subprocess.run([*command, "--exclude-pairs", skip], capture_output=True)

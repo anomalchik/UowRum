@@ -22,7 +22,7 @@ void help() {
   uowrum pairs PROJECT [--window N [--loop] | --all]
   uowrum match PROJECT FRAME1 FRAME2 NEW_DIR [--use-masks]
   uowrum match-series PROJECT NEW_DIR [--window N [--loop] | --all] [--use-masks] [--thorough]
-  uowrum align PROJECT MATCH_SERIES_DIR NEW_DIR [--refine-focal] [--check-masks] [--exclude-pairs CSV]
+  uowrum align PROJECT MATCH_SERIES_DIR NEW_DIR [--refine-focal] [--check-masks] [--guide-masks] [--exclude-pairs CSV]
   uowrum scan PHOTOS [--masks-dir DIR] [--template "{stem}_msk.png"]
   uowrum import PHOTOS NEW_PROJECT [--mode object|turntable]
                 [--masks-dir DIR] [--template "mask_{stem}.png"] [--use-masks]
@@ -116,6 +116,7 @@ int run(const std::vector<std::string>& args) {
         for (size_t i=4;i<args.size();++i) {
             if (args[i]=="--refine-focal") options.refineFocal=true;
             else if (args[i]=="--check-masks") options.checkMasks=true;
+            else if (args[i]=="--guide-masks") options.guideMasks=true;
             else if (args[i]=="--exclude-pairs" && !options.excludePairs && i+1<args.size())
                 options.excludePairs=ur::pathFromUtf8(args[++i]);
             else throw std::invalid_argument("Invalid align option");
@@ -131,7 +132,8 @@ int run(const std::vector<std::string>& args) {
                  <<"\nBA steps: "<<model.adjustments<<"\nFocal scale: "<<model.focalScale
                  <<"\nReprojection error (px): median "
                  <<model.medianError<<", p95 "<<model.p95Error<<'\n';
-        if (options.checkMasks)
+        if (options.guideMasks) std::cout<<"Automatically rejected pairs: "<<model.rejectedPairs.size()<<'\n';
+        if (options.checkMasks || options.guideMasks)
             std::cout<<"Views with >10% of projections outside mask: "<<model.maskWarnings<<'\n';
         return 0;
     }

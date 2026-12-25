@@ -73,6 +73,11 @@ Scan scanDirectory(ScanOptions o) {
     }
     return scan;
 }
+std::vector<uint8_t> loadMask(const View& view) {
+    if (!view.mask) throw std::runtime_error("No active mask for "+utf8(view.photo));
+    auto mask=decode(*view.mask,view.size,1);
+    return {mask.get(),mask.get()+size_t(view.size.width)*view.size.height};
+}
 ImageData loadImage(const View& view,bool useMask) {
     ImageData image;
     const size_t n=size_t(view.size.width)*view.size.height;
@@ -80,11 +85,7 @@ ImageData loadImage(const View& view,bool useMask) {
         auto data=decode(view.photo,view.size,3);
         image.rgb.assign(data.get(),data.get()+3*n);
     }
-    if (useMask) {
-        if (!view.mask) throw std::runtime_error("No active mask for "+utf8(view.photo));
-        auto mask=decode(*view.mask,view.size,1);
-        image.mask.assign(mask.get(),mask.get()+n);
-    }
+    if (useMask) image.mask=loadMask(view);
     return image;
 }
 std::vector<uint32_t> loadMaskedPixels(const View& view) {
