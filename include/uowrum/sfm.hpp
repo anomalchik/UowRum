@@ -49,4 +49,5 @@ struct Silhouette {
 SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges,bool refineFocal=false,
                         std::span<const Silhouette> masks={});
 SparseModel alignProject(const Project&,const fs::path& matches,const fs::path& output,AlignOptions options={});
+void calibrate(const Project&,const fs::path& alignment,const fs::path& output);
 }

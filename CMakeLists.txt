@@ -42,7 +42,7 @@ target_link_libraries(ur_gpu PRIVATE ur_volk)
 find_package(OpenCV 4.8 REQUIRED COMPONENTS core imgproc features2d calib3d)
 ur_library(ur_vision vision/matching.cpp vision/sfm.cpp vision/bundle.cpp)
 target_link_libraries(ur_vision PUBLIC ur_core PRIVATE ${OpenCV_LIBS})
-ur_library(ur_pipeline vision/pair_report.cpp vision/align.cpp vision/depth.cpp vision/surface.cpp)
+ur_library(ur_pipeline vision/pair_report.cpp vision/align.cpp vision/calibrate.cpp vision/depth.cpp vision/surface.cpp)
 target_include_directories(ur_pipeline SYSTEM PRIVATE "${json_SOURCE_DIR}/single_include")
 target_link_libraries(ur_pipeline PUBLIC ur_vision PRIVATE ur_gpu ur_io ${OpenCV_LIBS})
 
@@ -90,6 +90,8 @@ if(NOT ANDROID)
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/match_cli.py" "$<TARGET_FILE:uowrum>")
         add_test(NAME align_cli COMMAND "${Python3_EXECUTABLE}"
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/align_cli.py" "$<TARGET_FILE:uowrum>")
+        add_test(NAME calibrate_cli COMMAND "${Python3_EXECUTABLE}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/calibrate_cli.py" "$<TARGET_FILE:uowrum>")
         add_test(NAME depth_cli COMMAND "${Python3_EXECUTABLE}"
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/depth_cli.py" "$<TARGET_FILE:uowrum>")
         add_test(NAME cylinder_cli COMMAND "${Python3_EXECUTABLE}"

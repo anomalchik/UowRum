@@ -26,6 +26,7 @@ void help() {
   uowrum match PROJECT FRAME1 FRAME2 NEW_DIR [--use-masks]
   uowrum match-series PROJECT NEW_DIR [--window N [--loop] | --all] [--use-masks] [--thorough]
   uowrum align PROJECT MATCH_SERIES_DIR NEW_DIR [--refine-focal] [--check-masks] [--guide-masks] [--exclude-pairs CSV]
+  uowrum calibrate PROJECT ALIGN_DIR NEW_DIR
   uowrum depth PROJECT ALIGN_DIR FRAME NEW_DIR [--use-masks [--guide-depth]] [--detail] [--slanted] [--patchmatch]
   uowrum dense PROJECT ALIGN_DIR NEW_DIR [--use-masks [--guide-depth]] [--detail] [--slanted] [--patchmatch]
   uowrum filter-hull PROJECT ALIGN_DIR DENSE_DIR NEW_DIR --use-masks
@@ -122,6 +123,10 @@ void pairs(const std::vector<std::string>& args) {
 int run(const std::vector<std::string>& args) {
     if (args.empty() || args[0]=="--help") { help(); return 0; }
     const auto& cmd=args[0];
+    if (cmd=="calibrate" && args.size()==4) {
+        ur::calibrate(ur::loadProject(ur::pathFromUtf8(args[1])),ur::pathFromUtf8(args[2]),ur::pathFromUtf8(args[3]));
+        return 0;
+    }
     if (cmd=="mesh" && args.size()>=5) {
         ur::MeshOptions options;
         bool minimum=false;

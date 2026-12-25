@@ -112,15 +112,20 @@ std::vector<uint32_t> loadMaskedPixels(const View& view) {
 }
 void writePreview(const fs::path& path, Size size, std::span<const uint32_t> pixels) {
     static_assert(std::endian::native==std::endian::little);
-    if (pixels.size()!=size_t(size.width)*size.height || path.extension()!=".png")
+    writePng(path,size,{reinterpret_cast<const uint8_t*>(pixels.data()),pixels.size_bytes()},4);
+}
+void writePng(const fs::path& path,Size size,std::span<const uint8_t> pixels,int channels) {
+    if ((channels!=1 && channels!=3 && channels!=4) || !size.width || !size.height ||
+        uint64_t(size.width)*size.height>100000000 || pixels.size()!=size_t(size.width)*size.height*channels ||
+        path.extension()!=".png")
         throw std::runtime_error("Expected PNG output");
     if (fs::exists(path)) throw std::runtime_error("Output already exists");
     std::ofstream stream(path,std::ios::binary);
     auto write = [](void* ctx,void* bytes,int count){
         static_cast<std::ofstream*>(ctx)->write(static_cast<char*>(bytes),count);
     };
-    int ok = stbi_write_png_to_func(write,&stream,int(size.width),int(size.height),4,
-                                    pixels.data(),int(size.width)*4);
+    int ok = stbi_write_png_to_func(write,&stream,int(size.width),int(size.height),channels,
+                                    pixels.data(),int(size.width)*channels);
     stream.close();
     if (!ok || !stream) throw std::runtime_error("PNG write failed: " + utf8(path));
 }
