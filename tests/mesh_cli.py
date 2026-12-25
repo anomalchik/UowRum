@@ -102,6 +102,9 @@ with tempfile.TemporaryDirectory() as tmp:
     auto, coarse = run("auto")
     assert abs(auto["voxel"]-.025)<1e-6 and len(coarse)<len(vertices)
     run("invalid","--adaptive","--adaptive",ok=False)
+    run("invalid","--multiscale",ok=False)
+    run("invalid","--adaptive","--multiscale","--multiscale",ok=False)
+    multi=("--adaptive","--multiscale","--denoise","--relief")
     adapted, detail = run("adapted","--adaptive","--voxel",".025")
     assert not auto["adaptive"] and adapted["adaptive"] and adapted["components"]==2
     def height(points):
@@ -170,6 +173,9 @@ with tempfile.TemporaryDirectory() as tmp:
     _, textured = run("noisy-relief","--adaptive","--denoise","--relief","--voxel",".025")
     print("Relief plane error",error(textured))
     assert error(textured)<.00045 and height(textured)>.027
+    report, fine_noise=run("fine_noise",*multi,"--voxel",".025")
+    print("Multiscale plane error",error(fine_noise))
+    assert report["multiscale"] and error(fine_noise)<.0007 and height(fine_noise)>.027
     assert max(math.dist(a[:3],b[:3]) for a,b in zip(before,after))<.00401
     # Shallow regularly spaced ribs, six grid steps per period. Compare
     # the fitted sinusoid rather than the noisiest peak and trough.
@@ -184,6 +190,9 @@ with tempfile.TemporaryDirectory() as tmp:
     _, ribs=run("ribs","--adaptive","--denoise","--relief","--voxel",".025")
     print("Rib amplitude: expected .009",amplitude(smooth),amplitude(ribs))
     assert amplitude(smooth)+.001<amplitude(ribs)<.0095
+    _, fine_ribs=run("fine_ribs",*multi,"--voxel",".025")
+    print("Multiscale amplitude",amplitude(fine_ribs))
+    assert amplitude(ribs)<amplitude(fine_ribs)<.0095
     # A local sampling gap has observations on every side. The open slot
     # separating the two parts must still survive the wider fit.
     subset = [p for p in points if math.hypot(p[0]+.4,p[1])>.079]
@@ -199,6 +208,8 @@ with tempfile.TemporaryDirectory() as tmp:
     print("Distance to missing strip center",nearest(fixed),nearest(local))
     assert filled["components"]==2 and nearest(fixed)>.015 and nearest(local)<.005
     kept, narrow=run("narrow","--adaptive","--relief",sparse=True)
+    assert kept["components"]==2 and nearest(narrow)<.005
+    kept, narrow=run("multiscale",*multi,sparse=True)
     assert kept["components"]==2 and nearest(narrow)<.005
     (folder/"depth.json").write_text(json.dumps(dict(info,t=[2,0,0])))
     run("changed",ok=False)

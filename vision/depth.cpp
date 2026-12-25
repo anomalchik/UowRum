@@ -761,6 +761,7 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
                            const fs::path& out,const MeshOptions& options) {
     if (fs::exists(out) || !options.minFaces) throw std::runtime_error("Invalid mesh directory or minimum");
     if (options.relief && !options.adaptive) throw std::invalid_argument("--relief requires --adaptive");
+    if (options.multiscale && !options.adaptive) throw std::invalid_argument("--multiscale requires --adaptive");
     if ((options.tsdf && options.adaptive) || (!options.tsdf && options.tsdfCache))
         throw std::invalid_argument("Use --tsdf without --adaptive; --tsdf-cache requires --tsdf");
     std::ifstream cameras(alignment/"cameras.json"),summary(dense/"dense.json");
@@ -899,6 +900,7 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
         {"vertices",result.vertices},{"faces",result.faces},{"components",result.components},
         {"photo_colors",options.photoColors},{"recolored",result.recolored},
         {"relief",options.relief},
+        {"multiscale",options.multiscale},
         {"tsdf",options.tsdf},{"batches",result.batches},{"reused_batches",result.reused},
         {"refined",bool(options.refined)},{"adaptive",options.adaptive},{"denoise",options.denoise}}.dump(2)<<'\n';
     report.close();

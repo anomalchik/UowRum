@@ -46,7 +46,7 @@ struct Node {
         if (std::abs(value)<1e-5) value=1e-5;
         valid=true;
     }
-    void adapt(Node& detail,Node& broad,Node* local) {
+    void adapt(Node& detail,Node& broad,Node* local,bool multiscale) {
         fit();
         if (!valid) {
             broad.fit(3.75,1.8,.45);
@@ -68,8 +68,8 @@ struct Node {
         local->fit(1.35,.16,.35);
         if (!local->valid) return;
         const double shift=local->value-value;
-        // Avoid amplifying small residuals on otherwise flat patches.
-        const double trust=alpha*std::clamp((std::abs(shift)-.035)/.055,0.,1.)*
+        // The multiscale relief profile retains small residuals as well.
+        const double trust=alpha*(multiscale?1.:std::clamp((std::abs(shift)-.035)/.055,0.,1.))*
                            std::clamp((local->weight-6.)/12.,0.,1.)*
                            std::clamp(2.-std::abs(shift)*4.,0.,1.);
         value+=trust*shift;
@@ -138,7 +138,7 @@ struct Mesh {
             }
         }
     }
-    void denoise() {
+    void denoise(int passes) {
         // Sorted directed edges give one copy of each neighbour. A missing
         // reverse edge marks an open boundary; keep both endpoints fixed.
         std::vector<uint64_t> links;
@@ -156,7 +156,7 @@ struct Mesh {
             const auto p=vertices[f[0]].p;
             return (vertices[f[1]].p-p).cross(vertices[f[2]].p-p);
         };
-        for (int pass=0;pass<2;++pass) {
+        for (int pass=0;pass<passes;++pass) {
             std::fill(normal.begin(),normal.end(),V{});
             for (auto f:faces) {
                 const V n=cross(f);
@@ -211,7 +211,7 @@ struct Mesh {
         const auto components=std::count_if(counts.begin(),counts.end(),[&](auto n){return n>=minimum;});
         if (!components) throw std::runtime_error("No supported mesh components");
         std::erase_if(faces,[&](auto f){return counts[root(f[0])]<minimum;});
-        if (options.denoise) denoise();
+        if (options.denoise) denoise(options.multiscale && options.relief?1:2);
         size_t recolored=0;
         if (options.photoColors) {
             std::vector<V> normals(vertices.size());
@@ -407,7 +407,7 @@ MeshReport tsdf(const Blocks& blocks,const std::vector<Sample>& samples,double s
 MeshReport extract(const std::vector<Sample>& samples,double voxel,const MeshOptions& options,const fs::path& path,
                    const Painter& paint,const DepthInput& input) {
     const bool adaptive=options.adaptive;
-    const double radius=options.tsdf?2.:(adaptive?7.5:5.);
+    const double radius=options.multiscale?10.:(options.tsdf?2.:(adaptive?7.5:5.));
     // Accumulate the same samples in the same order on shared boundaries.
     Blocks blocks;
     for (uint32_t i=0;i<samples.size();++i) {
@@ -423,12 +423,14 @@ MeshReport extract(const std::vector<Sample>& samples,double voxel,const MeshOpt
     std::vector<Node> grid(width*width*width);
     std::vector<Node> detail(adaptive?grid.size():0),broad(detail.size());
     std::vector<Node> local(options.relief?grid.size():0);
+    std::vector<Node> outer(options.multiscale?grid.size():0);
     for (const auto& [block,ids]:blocks) {
         if (ids.size()<4) continue;
         std::fill(grid.begin(),grid.end(),Node{});
         std::fill(detail.begin(),detail.end(),Node{});
         std::fill(broad.begin(),broad.end(),Node{});
         std::fill(local.begin(),local.end(),Node{});
+        std::fill(outer.begin(),outer.end(),Node{});
         const int ox=block[0]*side,oy=block[1]*side,oz=block[2]*side;
         for (auto i:ids) {
             const auto& s=samples[i];
@@ -441,16 +443,23 @@ MeshReport extract(const std::vector<Sample>& samples,double voxel,const MeshOpt
                     const double dist=d.dot(d);
                     const int cell=offset(x,y,z);
                     if (dist<25.) grid[cell].add(s,d,dist);
-                    if (adaptive && dist<radius*radius) {
+                    if (options.multiscale && dist<100.) outer[cell].add(s,d,dist,40.5);
+                    if (adaptive && dist<56.25) {
                         broad[cell].add(s,d,dist,40.5);
                         if (dist<12.25) detail[cell].add(s,d,dist,3.125);
-                        if (options.relief && dist<6.25) local[cell].add(s,d,dist,1.28);
+                        if (options.relief && dist<6.25) local[cell].add(s,d,dist,options.multiscale?.72:1.28);
                     }
                 }
         }
         for (size_t i=0;i<grid.size();++i) {
-            if (adaptive) grid[i].adapt(detail[i],broad[i],options.relief?&local[i]:nullptr);
+            if (adaptive) grid[i].adapt(detail[i],broad[i],options.relief?&local[i]:nullptr,options.multiscale);
             else grid[i].fit();
+            // A wider fit can stabilize the normal near creases. Require
+            // a nearby measurement to limit extension into open slots.
+            if (options.multiscale && !grid[i].valid) {
+                outer[i].fit(1.8,2.,.6);
+                if (outer[i].valid) grid[i]=outer[i];
+            }
         }
         contour(mesh,grid.data(),{ox,oy,oz});
     }

@@ -10,6 +10,7 @@ struct MeshOptions {
     bool denoise=false;
     bool photoColors=false;
     bool relief=false;
+    bool multiscale=false;
     bool tsdf=false;
     std::optional<fs::path> tsdfCache;
 };

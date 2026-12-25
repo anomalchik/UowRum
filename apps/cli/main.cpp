@@ -34,7 +34,7 @@ void help() {
   uowrum refine-gaps PROJECT ALIGN_DIR DEPTH_DIR NEW_DIR [--use-masks]
   uowrum refine-region PROJECT ALIGN_DIR DEPTH_DIR NEW_DIR X Y WIDTH HEIGHT [--use-masks]
   uowrum refine-series PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--use-masks] [--limit N]
-  uowrum mesh PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--refined DIR] [--voxel SIZE] [--min-faces N] [--adaptive [--relief] | --tsdf [--tsdf-cache DIR]] [--denoise] [--photo-colors]
+  uowrum mesh PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--refined DIR] [--voxel SIZE] [--min-faces N] [--adaptive [--relief] [--multiscale] | --tsdf [--tsdf-cache DIR]] [--denoise] [--photo-colors]
   uowrum texture PROJECT ALIGN_DIR DENSE_DIR MESH_DIR NEW_DIR [--size N]
   uowrum scan PHOTOS [--masks-dir DIR] [--template "{stem}_msk.png"]
   uowrum import PHOTOS NEW_PROJECT [--mode object|turntable]
@@ -136,6 +136,7 @@ int run(const std::vector<std::string>& args) {
             if (args[i]=="--denoise" && !options.denoise) { options.denoise=true; continue; }
             if (args[i]=="--photo-colors" && !options.photoColors) { options.photoColors=true; continue; }
             if (args[i]=="--relief" && !options.relief) { options.relief=true; continue; }
+            if (args[i]=="--multiscale" && !options.multiscale) { options.multiscale=true; continue; }
             if (args[i]=="--tsdf" && !options.tsdf) { options.tsdf=true; continue; }
             if (i+1>=args.size()) throw std::invalid_argument("Missing mesh option value");
             const auto& flag=args[i];
