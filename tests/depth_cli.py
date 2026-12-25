@@ -23,7 +23,7 @@ def run(*args, ok=True):
     return r
 
 
-def pfm(path):
+def pfm(path, w=w, h=h):
     with path.open("rb") as f:
         assert f.readline() == b"Pf\n" and f.readline() == f"{w} {h}\n".encode()
         assert f.readline() == b"-1.0\n"
@@ -98,7 +98,45 @@ with tempfile.TemporaryDirectory() as temp:
     fused = read_cloud(dense / "dense.ply")
     assert report["points"] == len(fused) and len(fused) > 8000
     assert sum(abs(p[2]-4) < 0.02 for p in fused) > 0.99*len(fused)
-    Image.new("RGB", (w,h), "gray").save(root / "img0.png")
+    # With only two sources, the detail mode requires agreement of both.
+    track_file = root / "tracks.csv"
+    original_tracks = track_file.read_bytes()
+    track_file.write_text("\n".join(row for row in track_file.read_text().splitlines()
+                                    if row.split(",")[1] != "4"))
+    run("depth", root, root, "1", root / "two-standard", ok=False)
+    run("dense", root, root, root / "two", "--detail", "--use-masks")
+    two = json.loads((root / "two/frame-1/depth.json").read_bytes())
+    assert sorted(two["sources"]) == [2, 3] and two["detail"]
+    assert json.loads((root / "two/dense.json").read_bytes())["maps"] == 3
+    two_tracks = track_file.read_text()
+    for common in (5, 6):
+        track_file.write_text("\n".join(row for row in two_tracks.splitlines()
+                                        if row.split(",")[1] != "3" or int(row.split(",")[0]) < common))
+        run("depth", root, root, "1", root / f"weak-{common}", "--detail", ok=common==6)
+    track_file.write_text(two_tracks)
+    # Upscale the same scene. Use odd dimensions to test the pyramid coordinates.
+    scale = 5
+    for view, cam in zip(views, cameras):
+        for key in ("photo", "mask"):
+            image = root / view[key]
+            with Image.open(image) as src:
+                larger = src.resize((w*scale,h*scale), Image.Resampling.NEAREST)
+            larger.save(image)
+        for item in (cam,view):
+            item.update(width=w*scale,height=h*scale)
+        cam.update(fx=focal*scale,fy=focal*scale,cx=(cx+.5)*scale-.5,cy=(cy+.5)*scale-.5)
+    (root / "project.json").write_text(json.dumps(dict(schema=2, mode="object", views=views)))
+    (root / "cameras.json").write_text(json.dumps(doc))
+    high = root / "high"
+    run("depth", root, root, "1", high, "--detail", "--use-masks")
+    info = json.loads((high / "depth.json").read_bytes())
+    assert info["refinement_planes"] == 25 and info["fallback_planes"] == 191
+    high_depth = pfm(high / "depth.pfm", w*scale,h*scale)
+    assert all(not any(row[:30*scale]) for row in high_depth)
+    errors = [abs(value-z) for row in high_depth for value in row if value]
+    assert len(errors)>150000 and statistics.median(errors)<0.005
+    track_file.write_bytes(original_tracks)
+    Image.new("RGB", (w*scale,h*scale), "gray").save(root / "img0.png")
     assert b"No reliable depths" in run("depth", root, root, "1", root / "flat", ok=False).stderr
     cameras[0]["file"] = "different.png"
     (root / "cameras.json").write_text(json.dumps(doc))

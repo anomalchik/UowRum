@@ -24,8 +24,8 @@ void help() {
   uowrum match PROJECT FRAME1 FRAME2 NEW_DIR [--use-masks]
   uowrum match-series PROJECT NEW_DIR [--window N [--loop] | --all] [--use-masks] [--thorough]
   uowrum align PROJECT MATCH_SERIES_DIR NEW_DIR [--refine-focal] [--check-masks] [--guide-masks] [--exclude-pairs CSV]
-  uowrum depth PROJECT ALIGN_DIR FRAME NEW_DIR [--use-masks]
-  uowrum dense PROJECT ALIGN_DIR NEW_DIR [--use-masks]
+  uowrum depth PROJECT ALIGN_DIR FRAME NEW_DIR [--use-masks] [--detail]
+  uowrum dense PROJECT ALIGN_DIR NEW_DIR [--use-masks] [--detail]
   uowrum scan PHOTOS [--masks-dir DIR] [--template "{stem}_msk.png"]
   uowrum import PHOTOS NEW_PROJECT [--mode object|turntable]
                 [--masks-dir DIR] [--template "mask_{stem}.png"] [--use-masks]
@@ -114,16 +114,21 @@ void pairs(const std::vector<std::string>& args) {
 int run(const std::vector<std::string>& args) {
     if (args.empty() || args[0]=="--help") { help(); return 0; }
     const auto& cmd=args[0];
-    if (cmd=="dense" && (args.size()==4 || (args.size()==5 && args[4]=="--use-masks"))) {
+    if ((cmd=="dense" && args.size()>=4) || (cmd=="depth" && args.size()>=5)) {
+        bool masks=false,detail=false;
+        for (size_t i=cmd=="dense"?4:5;i<args.size();++i) {
+            if (args[i]=="--use-masks" && !masks) masks=true;
+            else if (args[i]=="--detail" && !detail) detail=true;
+            else throw std::invalid_argument("Invalid depth option");
+        }
         const auto project=ur::loadProject(ur::pathFromUtf8(args[1]));
-        const auto r=ur::reconstructDense(project,ur::pathFromUtf8(args[2]),ur::pathFromUtf8(args[3]),args.size()==5);
-        std::cout<<"Depth maps: "<<r.maps<<" / "<<project.views.size()<<"\nFused points: "<<r.points<<'\n';
-        return 0;
-    }
-    if (cmd=="depth" && (args.size()==5 || (args.size()==6 && args[5]=="--use-masks"))) {
-        const auto project=ur::loadProject(ur::pathFromUtf8(args[1]));
+        if (cmd=="dense") {
+            const auto r=ur::reconstructDense(project,ur::pathFromUtf8(args[2]),ur::pathFromUtf8(args[3]),masks,detail);
+            std::cout<<"Depth maps: "<<r.maps<<" / "<<project.views.size()<<"\nFused points: "<<r.points<<'\n';
+            return 0;
+        }
         const auto d=ur::estimateDepth(project,ur::pathFromUtf8(args[2]),positiveNumber(args[3])-1,
-                                       ur::pathFromUtf8(args[4]),args.size()==6);
+                                       ur::pathFromUtf8(args[4]),masks,detail);
         std::cout<<"Sources:";
         for (auto i : d.sources) std::cout<<' '<<i+1;
         std::cout<<"\nDepth: "<<d.size.width<<'x'<<d.size.height<<"\nValid pixels: "<<d.valid<<'\n';

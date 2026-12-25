@@ -12,15 +12,15 @@ struct SweepSource {
 struct DepthMap {
     std::vector<float> z, confidence;
 };
-DepthMap sweepGpu(Size,std::span<const float> reference,const std::array<SweepSource,3>&,
-                  float nearZ,float farZ);
+DepthMap sweepGpu(Size,std::span<const float> reference,std::span<const SweepSource>,
+                  float nearZ,float farZ,std::span<const float> prior={});
 struct DepthReport {
     Size size;
-    std::array<size_t,3> sources; // zero-based frame indices
+    std::vector<size_t> sources; // zero-based frame indices
     size_t valid{};
 };
 DepthReport estimateDepth(const Project&,const fs::path& alignment,size_t reference,
-                          const fs::path& output,bool useMasks);
+                          const fs::path& output,bool useMasks,bool detail=false);
 struct DenseReport { size_t maps{},points{}; };
-DenseReport reconstructDense(const Project&,const fs::path& alignment,const fs::path& output,bool useMasks);
+DenseReport reconstructDense(const Project&,const fs::path& alignment,const fs::path& output,bool useMasks,bool detail=false);
 }

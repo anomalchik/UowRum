@@ -227,14 +227,15 @@ struct Context {
 };
 }
 
-DepthMap sweepGpu(Size size,std::span<const float> reference,const std::array<SweepSource,3>& sources,
-                  float nearZ,float farZ) {
+DepthMap sweepGpu(Size size,std::span<const float> reference,std::span<const SweepSource> sources,
+                  float nearZ,float farZ,std::span<const float> prior) {
     const auto [w,h]=size;
-    if (w<8 || h<8 || w>640 || h>640 || !(nearZ>0 && nearZ<farZ && std::isfinite(farZ)))
+    if (w<8 || h<8 || w>1600 || h>1600 || !(nearZ>0 && nearZ<farZ && std::isfinite(farZ)))
         throw std::invalid_argument("Invalid sweep dimensions or depth range");
     const auto n=w*h;
-    if (reference.size()!=n) throw std::invalid_argument("Invalid reference size");
-    const size_t bytes=(40+6*n)*sizeof(float);
+    if (reference.size()!=n || (!prior.empty() && prior.size()!=n) || sources.size()<2 || sources.size()>3)
+        throw std::invalid_argument("Invalid sweep inputs");
+    const size_t bytes=(40+(prior.empty()?6:7)*n)*sizeof(float);
     std::lock_guard lock(dispatchGuard);
     Context ctx;
     ctx.init(bytes);
@@ -244,16 +245,20 @@ DepthMap sweepGpu(Size size,std::span<const float> reference,const std::array<Sw
     auto data=static_cast<float*>(ctx.mapped);
     data[0]=1.f/farZ;
     data[1]=(1.f/nearZ-data[0])/95.f;
+    data[2]=float(sources.size());
+    data[3]=prior.empty()?0.f:1.f;
     if (!(data[1]>0 && std::isfinite(data[1]))) throw std::invalid_argument("Invalid inverse depth");
     std::copy(reference.begin(),reference.end(),data+40);
-    for (size_t i=0;i<3;++i) {
+    if (!prior.empty()) std::copy(prior.begin(),prior.end(),data+40+6*n);
+    for (size_t i=0;i<sources.size();++i) {
         const auto& s=sources[i];
         if (s.gray.size()!=n) throw std::invalid_argument("Invalid source size");
         std::copy(s.warp.begin(),s.warp.end(),data+4+i*12);
         std::copy(s.gray.begin(),s.gray.end(),data+40+(i+1)*n);
     }
     // Bound individual submissions even for unmasked images on slow GPUs.
-    for (uint32_t y=0;y<h;y+=32) ctx.run(w,h|(y<<16),(w+7)/8,4);
+    const uint32_t rows=prior.empty()?32:8;
+    for (uint32_t y=0;y<h;y+=rows) ctx.run(w,h|(y<<16),(w+7)/8,rows/8);
     const auto z=data+40+4*n;
     return {{z,z+n},{z+n,z+2*n}};
 }

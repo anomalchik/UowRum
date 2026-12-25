@@ -2,9 +2,9 @@
 layout(local_size_x=8,local_size_y=8) in;
 layout(push_constant) uniform Params { uint width; uint heightAndRow; } args;
 layout(std430,binding=0) buffer Data {
-    vec4 range; // first inverse depth and step
+    vec4 range; // first inverse depth, step, source count, refinement flag
     vec4 rows[9];
-    float data[]; // reference, three sources, depth, confidence
+    float data[]; // reference, three source slots, depth, confidence, optional prior
 };
 
 // Frontoparallel patch warped separately at every inverse depth.
@@ -14,8 +14,9 @@ float correlation(int view,vec2 uv,float invZ,float mean,float norm2,ivec2 size)
     vec4 ray=vec4(uv,1,invZ);
     vec3 center=vec3(dot(a,ray),dot(b,ray),dot(c,ray));
     int offset=(view+1)*size.x*size.y;
+    int stride=range.w>0. ? 3 : 1;
     float sum=0, sq=0, crossSum=0;
-    for (int y=-2;y<=2;y++) for (int x=-2;x<=2;x++) {
+    for (int y=-2*stride;y<=2*stride;y+=stride) for (int x=-2*stride;x<=2*stride;x+=stride) {
         vec3 q=center+float(x)*vec3(a.x,b.x,c.x)+float(y)*vec3(a.y,b.y,c.y);
         vec2 p=q.xy/q.z;
         if (!(q.z>0 && all(greaterThanEqual(p,vec2(0))) && all(lessThan(p,vec2(size-1))))) return -1;
@@ -40,9 +41,10 @@ void main() {
     int n=size.x*size.y, id=p.y*size.x+p.x;
     data[4*n+id]=0;
     data[5*n+id]=0;
-    if (any(lessThan(p,ivec2(2))) || any(greaterThanEqual(p,size-2))) return;
+    int stride=range.w>0. ? 3 : 1;
+    if (any(lessThan(p,ivec2(2*stride))) || any(greaterThanEqual(p,size-2*stride))) return;
     float sum=0,sq=0;
-    for (int y=-2;y<=2;y++) for (int x=-2;x<=2;x++) {
+    for (int y=-2*stride;y<=2*stride;y+=stride) for (int x=-2*stride;x<=2*stride;x+=stride) {
         float v=data[id+y*size.x+x];
         if (v<0) return;
         sum+=v;
@@ -50,25 +52,40 @@ void main() {
     }
     float norm2=sq-sum*sum/25.;
     if (norm2<400.) return;
+    float first=range.x, stepZ=range.y;
+    int planes=96;
+    if (range.w>0.) {
+        float z=data[6*n+id];
+        if (z>0.) {
+            // Refine within three coarse intervals on either side of the prior.
+            first=clamp(1./z-3.*stepZ,first,first+89.*stepZ);
+            planes=25;
+            stepZ*=0.25;
+        } else {
+            // Search the whole range where low resolution lost the detail.
+            planes=191;
+            stepZ*=0.5;
+        }
+    }
     float best=-1,runner=-1,left=-1,mid=-1,peak=0;
-    for (int i=0;i<96;i++) {
-        float invZ=range.x+float(i)*range.y;
+    for (int i=0;i<planes;i++) {
+        float invZ=first+float(i)*stepZ;
         float a=correlation(0,p,invZ,sum/25.,norm2,size);
         float b=correlation(1,p,invZ,sum/25.,norm2,size);
-        float c=correlation(2,p,invZ,sum/25.,norm2,size);
+        float c=range.z>2.5 ? correlation(2,p,invZ,sum/25.,norm2,size) : -1.;
         float score=(a+b+c-min(a,min(b,c)))*0.5;
         if (i>=2 && mid>left && mid>=score) {
             if (mid>best) {
                 runner=best;
                 best=mid;
-                peak=float(i-1)+0.5*(score-left)/(2.*mid-left-score);
+                peak=float(i-1)+0.5*(score-left)/max(1e-7,(mid-left)+(mid-score));
             } else runner=max(runner,mid);
         }
         left=mid;
         mid=score;
     }
     if (best>=0.8 && best-runner>=0.04) {
-        data[4*n+id]=1./(range.x+peak*range.y);
+        data[4*n+id]=1./(first+peak*stepZ);
         data[5*n+id]=best;
     }
 }
