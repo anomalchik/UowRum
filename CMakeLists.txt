@@ -79,6 +79,12 @@ if(NOT ANDROID)
                "${CMAKE_CURRENT_SOURCE_DIR}/tests/visibility_cli.py" "$<TARGET_FILE:uowrum>")
       add_test(NAME mesh_cli COMMAND "${Python3_EXECUTABLE}"
                "${CMAKE_CURRENT_SOURCE_DIR}/tests/mesh_cli.py" "$<TARGET_FILE:uowrum>")
+      execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import numpy"
+                      RESULT_VARIABLE numpy_missing ERROR_QUIET)
+      if(NOT numpy_missing)
+        add_test(NAME relief_profile COMMAND "${Python3_EXECUTABLE}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/relief_profile.py")
+      endif()
       execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import PIL"
                       RESULT_VARIABLE pillow_missing ERROR_QUIET)
       if(NOT pillow_missing)
