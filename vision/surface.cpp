@@ -127,7 +127,66 @@ struct Mesh {
             }
         }
     }
-    MeshReport write(double step,size_t minimum,const fs::path& path) {
+    void denoise() {
+        // Sorted directed edges give one copy of each neighbour. A missing
+        // reverse edge marks an open boundary; keep both endpoints fixed.
+        std::vector<uint64_t> links;
+        links.reserve(3*faces.size());
+        auto key=[](uint32_t a,uint32_t b){return (uint64_t(a)<<32)|b;};
+        for (auto f:faces) for (int i=0;i<3;++i) links.push_back(key(f[i],f[(i+1)%3]));
+        std::sort(links.begin(),links.end());
+        std::vector<uint8_t> fixed(vertices.size());
+        for (auto edge:links) {
+            const auto a=uint32_t(edge>>32),b=uint32_t(edge);
+            if (!std::binary_search(links.begin(),links.end(),key(b,a))) fixed[a]=fixed[b]=1;
+        }
+        std::vector<V> normal(vertices.size()),delta(vertices.size());
+        auto cross=[&](Face f) {
+            const auto p=vertices[f[0]].p;
+            return (vertices[f[1]].p-p).cross(vertices[f[2]].p-p);
+        };
+        for (int pass=0;pass<2;++pass) {
+            std::fill(normal.begin(),normal.end(),V{});
+            for (auto f:faces) {
+                const V n=cross(f);
+                for (auto i:f) normal[i]+=n;
+            }
+            for (auto& n:normal) n=cv::normalize(n);
+            for (size_t pos=0;pos<links.size();) {
+                const auto i=uint32_t(links[pos]>>32);
+                double sum=0,weight=0;
+                do {
+                    const auto j=uint32_t(links[pos++]);
+                    const V d=vertices[j].p-vertices[i].p;
+                    const double h=d.dot(normal[i]);
+                    const double w=std::exp(-.5*d.dot(d)-20*h*h-35*(1-normal[i].dot(normal[j])));
+                    weight+=w;
+                    sum+=w*h;
+                } while (pos<links.size() && links[pos]>>32==i);
+                delta[i]=fixed[i]?V{}:normal[i]*std::clamp(.75*sum/(weight+.5),-.08,.08);
+            }
+            // Veto unsafe moves. Recheck neighbours affected by each veto.
+            bool changed;
+            do {
+                changed=false;
+                for (auto f:faces) {
+                    const V before=cross(f);
+                    auto moved=[&](int k){return vertices[f[k]].p+delta[f[k]];};
+                    const V after=(moved(1)-moved(0)).cross(moved(2)-moved(0));
+                    // Also limit rotation to ~15 degrees per pass: tiny
+                    // triangles can turn nearly vertical while gaining area.
+                    const double dot=before.dot(after),area2=before.dot(before);
+                    if (dot<.5*area2 || dot*dot<.933*area2*after.dot(after)) {
+                        for (auto i:f) delta[i]=V{};
+                        changed=true;
+                    }
+                }
+            } while (changed);
+            for (size_t i=0;i<vertices.size();++i) vertices[i].p+=delta[i];
+        }
+    }
+    MeshReport write(double step,const MeshOptions& options,const fs::path& path) {
+        const auto minimum=options.minFaces;
         edges.clear();
         std::vector<uint32_t> parent(vertices.size());
         for (uint32_t i=0;i<parent.size();++i) parent[i]=i;
@@ -141,6 +200,7 @@ struct Mesh {
         const auto components=std::count_if(counts.begin(),counts.end(),[&](auto n){return n>=minimum;});
         if (!components) throw std::runtime_error("No supported mesh components");
         std::erase_if(faces,[&](auto f){return counts[root(f[0])]<minimum;});
+        if (options.denoise) denoise();
         uint32_t used=0;
         std::vector<uint32_t> index(vertices.size(),UINT32_MAX);
         for (uint32_t i=0;i<vertices.size();++i) if (counts[root(i)]>=minimum) index[i]=used++;
@@ -170,7 +230,8 @@ struct Mesh {
 int offset(int x,int y,int z) { return (x*width+y)*width+z; }
 }
 
-MeshReport extract(const std::vector<Sample>& samples,double voxel,size_t minFaces,bool adaptive,const fs::path& path) {
+MeshReport extract(const std::vector<Sample>& samples,double voxel,const MeshOptions& options,const fs::path& path) {
+    const bool adaptive=options.adaptive;
     const double radius=adaptive?7.5:5.;
     // Accumulate the same samples in the same order on shared boundaries.
     std::map<Key,std::vector<uint32_t>> blocks;
@@ -225,6 +286,6 @@ MeshReport extract(const std::vector<Sample>& samples,double voxel,size_t minFac
             if (mask && mask!=255) mesh.cube({ox+x,oy+y,oz+z},nodes);
         }
     }
-    return mesh.write(voxel,minFaces,path);
+    return mesh.write(voxel,options,path);
 }
 }

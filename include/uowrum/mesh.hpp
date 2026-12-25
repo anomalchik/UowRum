@@ -7,6 +7,7 @@ struct MeshOptions {
     double voxel{}; // zero: estimate from depth maps
     size_t minFaces=500;
     bool adaptive=false;
+    bool denoise=false;
 };
 struct MeshReport {
     size_t vertices{},faces{},components{};

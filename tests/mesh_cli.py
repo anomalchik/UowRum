@@ -111,6 +111,20 @@ with tempfile.TemporaryDirectory() as tmp:
     repeat,_ = run("repeat","--refined",refined,"--voxel",".01")
     assert repeat["refined"] and (root/"repeat/mesh.ply").read_bytes()==(root/"fine/mesh.ply").read_bytes()
     assert (dense/"dense.ply").read_bytes()==ply.encode()
+    run("invalid","--denoise","--denoise",ok=False)
+    # Add small depth errors to the left plane, retaining the known step
+    # on the right and the original reference depth maps.
+    noisy = [(x,y,z+.012*math.sin(48*x)*math.cos(48*y) if x<0 else z) for x,y,z in points]
+    (dense/"dense.ply").write_bytes((ply.split("end_header\n")[0]+"end_header\n"+"".join(
+        f"{x} {y} {z} 13 147 209\n" for x,y,z in noisy)).encode())
+    raw, before = run("noisy","--adaptive","--voxel",".025")
+    filtered, after = run("clean","--denoise","--adaptive","--voxel",".025")
+    assert filtered == dict(raw,denoise=True) and not raw["denoise"]
+    def error(vs):
+        return statistics.mean(abs(z-4) for x,y,z,*_ in vs if -.6<x<-.2 and abs(y)<.35)
+    print("Plane error",error(before),error(after),"filtered height",height(after))
+    assert error(after)<.8*error(before) and height(after)>.027
+    assert max(math.dist(a[:3],b[:3]) for a,b in zip(before,after))<.00401
     # A local sampling gap has observations on every side. The open slot
     # separating the two parts must still survive the wider fit.
     subset = [p for p in points if math.hypot(p[0]+.4,p[1])>.079]

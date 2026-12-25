@@ -32,7 +32,7 @@ void help() {
   uowrum filter-visibility PROJECT ALIGN_DIR DENSE_DIR NEW_DIR
   uowrum refine-gaps PROJECT ALIGN_DIR DEPTH_DIR NEW_DIR [--use-masks]
   uowrum refine-series PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--use-masks] [--limit N]
-  uowrum mesh PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--refined DIR] [--voxel SIZE] [--min-faces N] [--adaptive]
+  uowrum mesh PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--refined DIR] [--voxel SIZE] [--min-faces N] [--adaptive] [--denoise]
   uowrum scan PHOTOS [--masks-dir DIR] [--template "{stem}_msk.png"]
   uowrum import PHOTOS NEW_PROJECT [--mode object|turntable]
                 [--masks-dir DIR] [--template "mask_{stem}.png"] [--use-masks]
@@ -126,6 +126,7 @@ int run(const std::vector<std::string>& args) {
         bool minimum=false;
         for (size_t i=5;i<args.size();++i) {
             if (args[i]=="--adaptive" && !options.adaptive) { options.adaptive=true; continue; }
+            if (args[i]=="--denoise" && !options.denoise) { options.denoise=true; continue; }
             if (i+1>=args.size()) throw std::invalid_argument("Missing mesh option value");
             const auto& flag=args[i];
             const auto& value=args[++i];
