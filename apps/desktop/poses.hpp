@@ -43,7 +43,7 @@ struct Registration {
         workspace.poses(state);
     }
     void restore(Viewer& ui,Workspace& workspace,Document& doc) {
-        for (auto it=doc.runs.rbegin();it!=doc.runs.rend();++it) if (!it->contains("source") && it->at("stage")>=2) {
+        for (auto it=doc.runs.rbegin();it!=doc.runs.rend();++it) if (!it->contains("source") && it->at("stage")>=1) {
             auto inputs=it->at("inputs").get<std::vector<size_t>>();
             bool old=it->value("revision",0u)!=doc.revision;
             for (auto i:inputs) if (i<doc.disabled.size() && doc.disabled[i]) old=true;
@@ -53,12 +53,32 @@ struct Registration {
         auto path=doc.work();
         load(ui,workspace,doc.photos,path,{});
     }
+    std::shared_ptr<PreviewMesh> cameraScene() const {
+        auto scene=std::make_shared<PreviewMesh>();
+        for (auto& c:cams) {
+            auto r=c.at("R").get<std::array<double,9>>();
+            auto t=c.at("t").get<std::array<double,3>>();
+            auto& v=scene->vertices.emplace_back();
+            auto axis=[&](int k){return float(-t[0]*r[k]-t[1]*r[k+3]-t[2]*r[k+6]);};
+            v={axis(0),axis(1),axis(2),0xffcf8e};
+            scene->center[0]+=v.x;scene->center[1]+=v.y;scene->center[2]+=v.z;
+        }
+        for (auto& x:scene->center) x/=std::max<size_t>(1,cams.size());
+        scene->radius=1e-8;
+        for (auto& v:scene->vertices) {
+            v.x-=scene->center[0];v.y-=scene->center[1];v.z-=scene->center[2];
+            scene->radius=std::max(scene->radius,double(std::hypot(v.x,v.y,v.z)));
+        }
+        scene->radius*=1.15;
+        for (auto& v:scene->vertices) {v.x/=scene->radius;v.y/=scene->radius;v.z/=scene->radius;}
+        return scene;
+    }
     void project(Viewer& ui,const PreviewMesh& model,const fs::path& layer) const {
         std::vector<CameraPin> pins;
         Projection p(ui.get_yaw(),ui.get_pitch());
         float w=ui.get_view_width(),h=ui.get_view_height();
         auto scale=.47*std::min(w,h)*ui.get_zoom()/model.radius;
-        if (layer==poses/"sparse.ply" && !stale) for (const auto& camera:cams) {
+        if ((layer.empty() || layer==poses/"sparse.ply") && !stale) for (const auto& camera:cams) {
             auto r=camera.at("R").get<std::array<double,9>>();
             auto t=camera.at("t").get<std::array<double,3>>();
             auto project=[&](double u,double v,double z) {

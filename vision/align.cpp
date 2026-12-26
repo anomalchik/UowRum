@@ -151,13 +151,11 @@ bool checkMask(Json& item,const SparseModel& model,const Pose& pose,const Pinhol
 void writeModel(const Project& project,const std::vector<Pinhole>& cameras,
                 SparseModel& model,const fs::path& output,const AlignOptions& options,const std::set<Key>& excluded) {
     const bool checkMasks=options.checkMasks;
-    using Color=std::array<unsigned,3>;
-    std::vector<Color> colors(model.points.size());
-    std::vector<std::vector<std::pair<size_t,Pixel>>> samples(cameras.size());
+    std::vector<size_t> counts(cameras.size());
     auto tracks=create(output/"tracks.csv");
     tracks<<"point,frame,feature,x,y\n";
     for (size_t i=0;i<model.points.size();++i) for (auto& o : model.points[i].observations) {
-        samples[o.frame].emplace_back(i,o.pixel);
+        ++counts[o.frame];
         tracks<<i<<','<<o.frame+1<<','<<o.feature<<','<<o.pixel.x<<','<<o.pixel.y<<'\n';
     }
     tracks.close();
@@ -166,33 +164,24 @@ void writeModel(const Project& project,const std::vector<Pinhole>& cameras,
         const auto& k=cameras[i];
         const auto& v=project.views[i];
         Json item{{"frame",i+1},{"file",utf8(v.photo.filename())},{"registered",bool(model.poses[i])},
-                  {"observations",samples[i].size()},{"width",k.size.width},{"height",k.size.height},
+                  {"observations",counts[i]},{"width",k.size.width},{"height",k.size.height},
                   {"fx",k.fx},{"fy",k.fy},{"cx",k.cx},{"cy",k.cy}};
         if (model.poses[i]) {
             const auto& pose=*model.poses[i];
             item["R"]=pose.rotation;
             item["t"]={pose.translation.x,pose.translation.y,pose.translation.z};
-            const auto image=loadImage(v,checkMasks);
-            if (checkMasks) model.maskWarnings+=checkMask(item,model,pose,k,image.mask);
-            for (auto& [id,p] : samples[i]) {
-                const auto x=std::min(uint32_t(std::lround(p.x)),v.size.width-1);
-                const auto y=std::min(uint32_t(std::lround(p.y)),v.size.height-1);
-                for (int c=0;c<3;++c) colors[id][c]+=image.rgb[3*(y*v.size.width+x)+c];
-            }
+            if (checkMasks) model.maskWarnings+=checkMask(item,model,pose,k,loadImage(v,true).mask);
         }
         poses.push_back(std::move(item));
     }
-    auto cloud=create(output/"sparse.ply");
-    cloud<<"ply\nformat ascii 1.0\nelement vertex "<<model.points.size()
-         <<"\nproperty double x\nproperty double y\nproperty double z\n"
-         <<"property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n";
-    for (size_t i=0;i<model.points.size();++i) {
-        const auto& p=model.points[i];
-        cloud<<p.point.x<<' '<<p.point.y<<' '<<p.point.z;
-        for (auto value : colors[i]) cloud<<' '<<value/p.observations.size();
-        cloud<<'\n';
+    auto landmarks=create(output/"landmarks.csv");
+    landmarks<<"x,y,z\n";
+    for (const auto& p:model.points) landmarks<<p.point.x<<','<<p.point.y<<','<<p.point.z<<'\n';
+    landmarks.close();
+    if (!options.deferCloud) {
+        buildSparseCloud(project,output);
+        fs::remove(output/"landmarks.csv");
     }
-    cloud.close();
     Json report{{"schema",1},{"convention","X_camera = R * X_world + t; row-major"},
                 {"scale","unit seed baseline"},{"seed",{model.seedA+1,model.seedB+1}},
                 {"tracks",model.trackCount},{"points",model.points.size()},{"focal_scale",model.focalScale},
@@ -231,6 +220,47 @@ void writeModel(const Project& project,const std::vector<Pinhole>& cameras,
     camerasFile<<report.dump(2)<<'\n';
     camerasFile.close();
 }
+}
+void buildSparseCloud(const Project& project,const fs::path& output) {
+    Csv landmarks(output/"landmarks.csv","x,y,z");
+    std::vector<Point3> points;
+    while (landmarks.next()) {
+        auto& p=points.emplace_back();
+        landmarks.read(p.x,p.y,p.z);
+    }
+    std::vector<std::vector<std::pair<size_t,Pixel>>> samples(project.views.size());
+    std::vector<std::array<uint64_t,4>> colors(points.size());
+    Csv tracks(output/"tracks.csv","point,frame,feature,x,y");
+    while (tracks.next()) {
+        size_t id,frame,feature;
+        Pixel pixel;
+        tracks.read(id,frame,feature,pixel.x,pixel.y);
+        if (id>=points.size() || !frame || frame>samples.size() || !std::isfinite(pixel.x) || !std::isfinite(pixel.y))
+            throw std::runtime_error("Invalid landmark observation");
+        samples[frame-1].emplace_back(id,pixel);
+    }
+    for (size_t i=0;i<samples.size();++i) if (!samples[i].empty()) {
+        const auto& v=project.views[i];
+        auto image=loadImage(v,false);
+        for (auto [id,p]:samples[i]) {
+            auto x=std::min(uint32_t(std::lround(p.x)),v.size.width-1);
+            auto y=std::min(uint32_t(std::lround(p.y)),v.size.height-1);
+            for (int c=0;c<3;++c) colors[id][c]+=image.rgb[3*(y*v.size.width+x)+c];
+            ++colors[id][3];
+        }
+    }
+    auto cloud=create(output/"sparse.ply");
+    cloud<<"ply\nformat ascii 1.0\nelement vertex "<<points.size()
+         <<"\nproperty double x\nproperty double y\nproperty double z\n"
+         <<"property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n";
+    for (size_t i=0;i<points.size();++i) {
+        auto& p=points[i];
+        if (!colors[i][3]) throw std::runtime_error("Missing landmark observations");
+        cloud<<p.x<<' '<<p.y<<' '<<p.z;
+        for (int c=0;c<3;++c) cloud<<' '<<colors[i][c]/colors[i][3];
+        cloud<<'\n';
+    }
+    cloud.close();
 }
 SparseModel alignProject(const Project& project,const fs::path& matches,const fs::path& output,AlignOptions options) {
     if (fs::exists(output)) throw std::runtime_error("Choose a new result directory");

@@ -40,9 +40,10 @@ DepthReport estimateDepth(const Project&,const fs::path& alignment,size_t refere
                           const fs::path& output,bool useMasks,bool detail=false,bool slanted=false,
                           bool guideDepth=false,bool patchmatch=false,bool shadows=false);
 struct DenseReport { size_t maps{},points{}; };
+enum class DensePass { all, maps, fusion };
 DenseReport reconstructDense(const Project&,const fs::path& alignment,const fs::path& output,bool useMasks,
                              bool detail=false,bool slanted=false,bool guideDepth=false,bool patchmatch=false,
-                             bool shadows=false);
+                             bool shadows=false,DensePass pass=DensePass::all);
 struct HullReport { size_t input{}, kept{}, untested{}; };
 HullReport filterHull(const Project&,const fs::path& alignment,const fs::path& dense,
                       const fs::path& output);

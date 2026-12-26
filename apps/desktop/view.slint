@@ -179,7 +179,8 @@ export component Viewer inherits Window {
     in property <int> removed;
     in-out property <int> tool;
     in property <bool> pending-base;
-    private property <bool> selecting: has-model && !photo && !busy && !pending-base;
+    in property <bool> camera-scene;
+    private property <bool> selecting: has-model && !camera-scene && !photo && !busy && !pending-base;
     private property <bool> editing: selecting && !has-faces;
     private property <bool> mask-edit: photo && tool>=4 && !busy;
     callback pick-layer(int);
@@ -219,7 +220,7 @@ export component Viewer inherits Window {
     in property <int> completed;
     in property <int> running-step;
     in property <int> stopped-step;
-    private property <[string]> stages: ["Сопоставление", "Привязка камер", "Плотное облако", "Сетка", "Текстура и GLB"];
+    private property <[string]> stages: ["Сопоставление", "Разреженное облако", "Карты глубины", "Плотное облако", "Сетка", "Текстура и GLB"];
     callback cancel();
     callback browse(int);
     callback select-shot(int);
@@ -267,7 +268,7 @@ export component Viewer inherits Window {
                 choose(i) => { if root.cancellable { root.cancel(); } else if i == 2 && root.editing && root.meshable { root.make-mesh(); }
                     else if root.can-run && i == 3 { root.sparse-only(); }
                     else if root.editing && i == 4 {root.action(34);}
-                    else if root.can-run && i < 2 { if i == 1 { root.cloud-only(); } else { root.build(5); } }
+                    else if root.can-run && i < 2 { if i == 1 { root.cloud-only(); } else { root.build(6); } }
                     else { root.tip = "Проверьте снимки или выберите плотное облако проекта"; } } }
             MenuText { label: "Модель"; entries: ["Цвет / текстура","Рельеф","Точки","Основание → X = 0","Основание → Y = 0","Основание → Z = 0","Перевернуть опору","Применить выравнивание","Отменить / сбросить","Крупнейшая часть / все","Масштаб × 2","Масштаб ÷ 2","Экспорт GLB в папку проекта"];
                 choose(i) => { if i<3 {root.model-view(i);} else {root.action(17+i);} } }
@@ -309,27 +310,33 @@ export component Viewer inherits Window {
             Tool { icon: @image-url("icons/trash.svg"); hint: "Удалить выделенные точки"; available: root.editing && root.selected-count > 0; hover(t) => {root.tip=t;} activate => {root.edit(1);} }
             Tool { icon: @image-url("icons/undo.svg"); hint: "Отменить удаление"; available: root.editing && root.removed > 0; hover(t) => {root.tip=t;} activate => {root.edit(2);} }
             Rectangle { width: 16px; Divider { x: 7px; y: 5px; } }
-            Tool { width: 154px; icon: root.cancellable ? @image-url("icons/stop.svg") : @image-url("icons/play.svg");
-                label: root.cancellable ? "Остановить" : "До этапа " + root.goal;
-                available: root.cancellable || root.can-run || (root.goal>=4 && root.editing && root.meshable);
+            Tool { width: 185px; icon: root.cancellable ? @image-url("icons/stop.svg") : @image-url("icons/play.svg");
+                label: root.cancellable ? "Остановить" : root.stages[root.goal - 1];
+                available: root.cancellable || root.can-run || (root.goal>=5 && root.editing && root.meshable);
                 hint: root.cancellable ? "Остановить после этапа" : "Рассчитать до этапа «" + root.stages[root.goal - 1] + "» включительно"; hover(t) => {root.tip=t;}
                 activate => { if root.cancellable { root.cancel(); } else { root.build(root.goal); } } }
         }
         Label { x: 730px; width: parent.width - 746px; horizontal-alignment: right; text: root.name; color: #acaeb2; }
     }
     pipeline := Rectangle {
-        y: 68px; height: 34px; background: #25272a;
+        y: 68px; height: 18px; background: #25272a; z: 1;
         for title[i] in root.stages: Rectangle {
             property <int> step: i+1;
             property <color> status: root.stopped-step==step ? #e36761 : root.running-step==step ? #f3a241 : root.completed>=step ? #57c789 : #858b93;
-            width: (pipeline.width - 12px)/5 - 4px; x: 8px + i*(self.width + 4px); y: 3px; height: 27px;
-            border-radius: 3px; border-width: 1px; border-color: root.goal==step ? #a7cdf7 : transparent;
-            background: root.goal==step ? #374957 : pick.has-hover ? #414449 : #303337;
-            Rectangle { x: 5px; y: 5px; width: 17px; height: 17px; border-radius: 9px; background: parent.status;
-                Label { text: i+1; horizontal-alignment: center; color: #151718; font-weight: 700; font-size: 11px; }
+            width: (pipeline.width - 12px)/root.stages.length; x: 6px + i*self.width;
+            Rectangle {
+                x: 1px; width: parent.width - 2px; height: root.goal==parent.step ? 14px : 10px;
+                y: (parent.height - self.height)/2; border-radius: 2px;
+                background: parent.status; border-width: 1px;
+                border-color: root.goal==parent.step ? #e0efff : pick.has-hover ? #b9c7d4 : transparent;
             }
-            Label { x: 28px; width: parent.width - 31px; text: title; font-size: 12px; }
-            pick := TouchArea { enabled: !root.busy; clicked => {root.goal=i+1;} }
+            pick := TouchArea { enabled: !root.busy; clicked => {root.goal=i+1;}
+                changed has-hover => {root.tip=self.has-hover ? title : "";} }
+            if pick.has-hover && !root.busy: Rectangle {
+                y: 20px; height: 24px; width: min(parent.width,caption.preferred-width + 18px);
+                background: #1d1f22; border-radius: 3px; border-width: 1px; border-color: #5c626a;
+                caption := Label { x: 9px; width: parent.width - 18px; text: title; font-size: 12px; }
+            }
         }
     }
     left := Rectangle {
@@ -408,6 +415,7 @@ export component Viewer inherits Window {
         canvas := Rectangle {
             y: 31px; height: parent.height - self.y - root.strip-height; background: #3c3e41; clip: true;
             Image {
+                visible: root.photo || !root.camera-scene || root.show-cameras;
                 width: parent.width * (root.photo ? root.zoom : 1);
                 height: parent.height * (root.photo ? root.zoom : 1);
                 x: (parent.width - self.width)/2 + (root.photo ? root.dx : 0px); y: (parent.height - self.height)/2 + (root.photo ? root.dy : 0px);

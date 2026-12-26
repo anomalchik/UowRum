@@ -529,33 +529,68 @@ DepthReport estimateDepth(const Project& project,const fs::path& alignment,size_
     return compute(project,cams,support[ref],ref,out,masks,true,detail,slanted,hull,patchmatch,shadows);
 }
 
+namespace {
+struct MapList {
+    std::vector<size_t> maps;
+    size_t verifiedPoses=0;
+};
+MapList checkMaps(const fs::path&,const Json&,const std::vector<Camera>&);
+}
 DenseReport reconstructDense(const Project& project,const fs::path& alignment,const fs::path& out,bool masks,
-                             bool detail,bool slanted,bool guideDepth,bool patchmatch,bool shadows) {
-    if (fs::exists(out)) throw std::runtime_error("Choose a new dense directory");
+                             bool detail,bool slanted,bool guideDepth,bool patchmatch,bool shadows,DensePass pass) {
+    if (pass!=DensePass::fusion && fs::exists(out)) throw std::runtime_error("Choose a new dense directory");
     std::ifstream f(alignment/"cameras.json");
     const auto doc=Json::parse(f);
     const auto cams=readCameras(project,doc,detail);
     if (masks) for (const auto& view : project.views)
         if (!view.mask) throw std::runtime_error("Missing object mask");
-    auto support=readSupport(alignment,cams,doc.at("points"));
-    const auto hull=guideDepth?buildHull(project,cams,masks):Hull{};
-    if (!fs::create_directories(out)) throw std::runtime_error("Dense directory exists");
     auto folder=[&](size_t i){return out/("frame-"+std::to_string(i+1));};
     std::vector<DepthReport> reports(cams.size());
     std::vector<std::vector<bool>> used(cams.size());
     DenseReport result;
     Json skipped=Json::array();
-    for (size_t i=0;i<cams.size();++i) {
-        try {
-            reports[i]=compute(project,cams,support[i],i,folder(i),masks,false,detail,slanted,hull,patchmatch,shadows);
-            const auto [w,h]=reports[i].size;
-            used[i].resize(w*h);
+    if (pass==DensePass::fusion) {
+        std::ifstream input(out/"maps.json");
+        const auto meta=Json::parse(input);
+        skipped=meta.at("skipped");
+        for (auto i:checkMaps(out,meta,cams).maps) {
+            std::ifstream file(folder(i)/"depth.json");
+            const auto d=Json::parse(file);
+            auto& r=reports[i];
+            r.size=cams[i].k.size;
+            r.valid=d.at("valid");
+            const auto& sources=d.at("sources");
+            if (!sources.is_array() || sources.size()>3 || d.at("use_masks")!=masks)
+                throw std::runtime_error("Invalid depth sources");
+            for (auto& frame:sources) {
+                auto id=frame.get<size_t>();
+                if (!id || id>cams.size()) throw std::runtime_error("Invalid depth frame");
+                r.sources.push_back(id-1);
+            }
             ++result.maps;
-        } catch (const UnsupportedView& e) {
-            skipped.push_back({{"frame",i+1},{"reason",e.what()}});
+        }
+    } else {
+        auto support=readSupport(alignment,cams,doc.at("points"));
+        const auto hull=guideDepth?buildHull(project,cams,masks):Hull{};
+        if (!fs::create_directories(out)) throw std::runtime_error("Dense directory exists");
+        for (size_t i=0;i<cams.size();++i) {
+            try {
+                reports[i]=compute(project,cams,support[i],i,folder(i),masks,false,detail,slanted,hull,patchmatch,shadows);
+                ++result.maps;
+            } catch (const UnsupportedView& e) {
+                skipped.push_back({{"frame",i+1},{"reason",e.what()}});
+            }
         }
     }
     if (result.maps<2) throw std::runtime_error("Not enough depth maps for fusion");
+    if (pass==DensePass::maps) {
+        auto meta=outputFile(out/"maps.json");
+        meta<<Json{{"maps",result.maps},{"skipped",skipped}}.dump();
+        meta.close();
+        return result;
+    }
+    for (size_t i=0;i<cams.size();++i) if (reports[i].valid)
+        used[i].resize(size_t(reports[i].size.width)*reports[i].size.height);
     auto cloud=outputFile(out/"dense.ply");
     cloud<<"ply\nformat ascii 1.0\nelement vertex ";
     const auto countPosition=cloud.tellp();
@@ -667,10 +702,6 @@ void vote(const Camera& cam,const std::vector<float>& depth,V point,Votes& votes
         neighbors+=std::abs(depth[index+j*int(w)+i]-z)<.01*z;
     if (neighbors>=7) ++votes.conflict;
 }
-struct MapList {
-    std::vector<size_t> maps;
-    size_t verifiedPoses=0;
-};
 MapList checkMaps(const fs::path& dense,const Json& meta,const std::vector<Camera>& cams) {
     MapList result;
     auto& [maps,verifiedPoses]=result;

@@ -8,6 +8,7 @@ import sys
 import tempfile
 import zipfile
 import numpy as np
+from PIL import Image
 from turntable_cli import create
 from texture_cli import validate
 
@@ -43,24 +44,36 @@ with tempfile.TemporaryDirectory() as td:
     window(menu,click(70,46),apply,apply,new=True)
     shutil.rmtree(photos)
     play=click(612,48)
-    assert b"goal=1 completed=1" in window(play)
+    matched=window(play)
+    assert b"goal=1 completed=1" in matched and b"camera_scene=1 pins=24" in matched
+    assert b"registered=24 pairs=48" in matched and b"camera_scene=1 pins=24" in window()
+    with Image.open(root/"frame.png") as image:
+        assert image.getpixel((110,77))[:3]==(87,199,137)
+        assert image.getpixel((320,77))[:3]==(133,139,147)
     assert config()["runs"][0]["stage"]==1 and not config()["layers"]
-    assert b"registered=24 pairs=48" in window(click(380,85),play)
+    assert "sparse" not in config()["archives"]
+    assert b"camera_scene=0 pins=24" in window(click(320,77),play)
     before=config()
     assert before["runs"][0]["stage"]==2
-    assert b"goal=3 completed=3" in window(click(640,85),play)
+    assert b"goal=3 completed=3" in window(click(530,77),play)
+    maps=config()
+    assert len(maps["layers"])==1 and "depth" in maps["archives"] and "dense" not in maps["archives"]
+    assert b"goal=4 completed=4" in window(click(740,77),play)
     dense=config()
-    assert len(dense["runs"])==1 and dense["runs"][0]["stage"]==3
+    assert len(dense["runs"])==1 and dense["runs"][0]["stage"]==4
+    assert maps["archives"]["depth"]==dense["archives"]["depth"]
     assert before["archives"]["matches"]==dense["archives"]["matches"]
-    window(click(85,170),click(375,48),(745,322,795,372),click(474,48),menu,save)
+    window(click(85,154),click(375,48),(745,314,795,364),click(474,48),menu,save)
     assert config()["layers"][1]["erased"]
     project=project.rename(root/"Перенос")
-    assert b"goal=4 completed=4" in window(click(85,170),click(900,85),play)
+    assert b"goal=5 completed=5" in window(click(85,154),click(950,77),play)
     surface=config()["runs"][-1]
-    assert surface["stage"]==4 and len(config()["layers"])==3
-    assert b"goal=1 completed=4" in window()
-    assert b"completed=3" in window(click(85,170),click(507,48))
-    assert b"goal=5 completed=5" in window(click(1150,85),play)
+    assert surface["stage"]==5 and len(config()["layers"])==3
+    assert b"goal=1 completed=5" in window()
+    assert b"completed=4" in window(click(85,154),click(507,48))
+    assert b"goal=6 completed=6" in window(click(1150,77),play)
+    with Image.open(root/"frame.png") as image:
+        assert all(image.getpixel((x,77))[:3]==(87,199,137) for x in (110,320,530,740,950,1150))
     data=config()
     assert data["runs"][-1]["id"]==surface["id"]
     assert data["runs"][-1]["status"]=="done" and data["runs"][-1]["source"]==dense["layers"][1]["id"]
@@ -69,8 +82,8 @@ with tempfile.TemporaryDirectory() as td:
         assert z.testzip() is None
         item=next(v for k,v in archive["files"].items() if k.endswith("mesh.json"))
         assert json.loads(z.read(item["key"]+"/0"))["excluded"]>0
-    glb=click(80,220)
-    window(glb,click(342,48),(710,242,830,287),model,click(290,185),model,click(290,241),menu,save)
+    glb=click(80,204)
+    window(glb,click(342,48),(710,234,830,279),model,click(290,185),model,click(290,241),menu,save)
     placement=config()["layers"][-1]["placement"]
     assert placement["shift"]!=[0,0,0]
     window(glb,model,click(290,325),model,click(290,269),menu,save)
@@ -91,3 +104,12 @@ with tempfile.TemporaryDirectory() as td:
     rotation=np.array(placement["rows"])
     np.testing.assert_allclose(rotation@rotation.T,np.eye(3),atol=1e-10)
     np.testing.assert_allclose(np.array(original)[:,:3]@rotation.T+placement["shift"],np.array(vertices)[:,:3],atol=1e-6)
+    # Previous releases counted maps and fusion as one step.
+    legacy=config()
+    for run in legacy["runs"]:
+        del run["pipeline"]
+        if run["stage"]>=4:
+            run["stage"]-=1
+    (project/"project.json").write_text(json.dumps(legacy))
+    assert b"completed=6" in window(menu,save)
+    assert [r["stage"] for r in config()["runs"]]==[4,6]

@@ -41,15 +41,15 @@ struct Document {
     }
     void checkpoint(int step,Images input,const fs::path& run) {
         if (step==2) result(run/"poses/sparse.ply");
-        if (step==3) result(run/"dense/dense.ply",input);
-        if (step==4) result(run/"mesh/mesh.ply");
-        if (step==5) {
+        if (step==4) result(run/"dense/dense.ply",input);
+        if (step==5) result(run/"mesh/mesh.ply");
+        if (step==6) {
             Layer glb{run/"export/model.glb"};
             glb.id=serial();glb.count=Glb(glb.file).indices/3;
             layers.push_back(std::move(glb));
         }
         runs.back()["stage"]=step;
-        runs.back()["status"]=step==5?"done":"checkpoint";
+        runs.back()["status"]=step==6?"done":"checkpoint";
         if (managed()) save(location);
     }
     fs::path location;
@@ -80,12 +80,18 @@ struct Document {
         disabled=config.at("disabled").get<std::vector<bool>>();
         runs=config.at("runs");
         revision=config.value("revision",0u);
-        for (const auto& r:runs) {
+        for (auto& r:runs) {
             auto key=r.at("id").get<std::string>();
             if (key.find('/')!=std::string::npos || !(key.starts_with("run-") || key.starts_with("surface-")))
                 throw std::runtime_error("Ошибка идентификатора запуска");
             local(dir,key);
-            if (r.at("stage")<0 || r.at("stage")>5 || !r.at("inputs").is_array())
+            if (!r.contains("pipeline")) {
+                int old=r.at("stage");
+                if (old==1) r["stage"]=0; // Legacy matching did not estimate poses.
+                if (old>=3) r["stage"]=old+1;
+                r["pipeline"]=2;
+            }
+            if (r.at("pipeline")!=2 || r.at("stage")<0 || r.at("stage")>6 || !r.at("inputs").is_array())
                 throw std::runtime_error("Повреждена контрольная точка");
             for (auto& i:r.at("inputs")) if (!i.is_number_unsigned() || i>=photos->views.size())
                 throw std::runtime_error("Повреждена связь снимков с расчётом");
