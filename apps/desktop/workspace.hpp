@@ -6,6 +6,11 @@
 #include <future>
 #include <iomanip>
 #include <sstream>
+#include <fstream>
+#include <map>
+#include <cmath>
+#include <miniz.h>
+#include "../../io/exif.hpp"
 
 namespace desktop {
 using namespace ur;
@@ -48,13 +53,61 @@ inline Frame photo(View v,bool overlay) {
 struct Preview {
     Frame plain{},masked{};
     std::string issue;
+    bool readable=false;
+    Metadata actual;
 };
+inline bool intact(const fs::path& path) {
+    std::ifstream file(path,std::ios::binary);
+    unsigned char header[8]{};
+    if (!file.read(reinterpret_cast<char*>(header),8)) return false;
+    if (header[0]==255 && header[1]==216) {
+        // The decoder can tolerate truncation: require EOI after the scan.
+        file.seekg(-2,std::ios::end);
+        if (file.get()==255 && file.get()==217) return true;
+        file.seekg(2);
+        bool scan=false;
+        int previous=0;
+        for (int x;(x=file.get())>=0;previous=x) {
+            if (previous==255 && x==218) scan=true;
+            if (scan && previous==255 && x==217) return true;
+        }
+        return false;
+    }
+    if (std::memcmp(header,"\x89PNG\r\n\x1a\n",8)) return false;
+    auto be=[](unsigned char* p){return uint32_t(p[0])<<24|uint32_t(p[1])<<16|uint32_t(p[2])<<8|p[3];};
+    unsigned char block[32768];
+    while (file.read(reinterpret_cast<char*>(header),8)) {
+        auto left=be(header);
+        uint32_t crc=mz_crc32(0,header+4,4);
+        while (left) {
+            auto n=std::min(left,32768u);
+            if (!file.read(reinterpret_cast<char*>(block),n)) return false;
+            crc=mz_crc32(crc,block,n);left-=n;
+        }
+        if (!file.read(reinterpret_cast<char*>(block),4) || crc!=be(block)) return false;
+        if (!std::memcmp(header+4,"IEND",4)) return be(header)==0;
+    }
+    return false;
+}
+inline std::string difference(const Metadata& a,const Metadata& b) {
+    auto close=[](auto x,auto y){return x==y || (x && y && std::abs(*x-*y)<=.005*std::max(*x,*y));};
+    if (a.make!=b.make || a.model!=b.model) return "модель камеры";
+    if (a.lens!=b.lens) return "объектив";
+    if (!close(a.focalMm,b.focalMm)) return "фокус";
+    if (!close(a.equivalent35Mm,b.equivalent35Mm)) return "экв. 35 мм";
+    if (!close(a.digitalZoom,b.digitalZoom)) return "зум";
+    return {};
+}
 inline Preview inspect(const View& v) {
     Preview result;
     try {
+        if (!intact(v.photo)) {result.issue="Повреждён файл";return result;}
         auto im=loadImage(v,false);
+        result.readable=true;
+        try {result.actual=readJpegMetadata(v.photo);} catch (const std::exception&) {}
         result.plain=sample(v,im,240,false);
         if (v.mask) {
+            if (!intact(*v.mask)) {result.issue="Повреждена маска";return result;}
             im.mask=loadMask(v);
             result.masked=sample(v,im,240,true);
             if (std::ranges::none_of(im.mask,[](uint8_t x){return x>=128;})) result.issue="Пустая маска";
@@ -92,6 +145,31 @@ class Workspace {
     std::future<Preview> future;
     size_t epoch{},pendingEpoch{},next{},pending{};
     int included{},checked{};
+    std::vector<int> readable;
+    std::vector<std::string> warnings;
+    void profile() {
+        auto compare=[&](int a,int b){
+            auto& x=project->views[a];auto& y=project->views[b];
+            return x.size==y.size?difference(x.metadata,y.metadata):std::string("размер");
+        };
+        int candidate=0,balance=0;
+        for (int i:readable) {
+            if (!balance) candidate=i;
+            balance+=compare(i,candidate).empty()?1:-1;
+        }
+        auto matches=std::ranges::count_if(readable,[&](int i){return compare(i,candidate).empty();});
+        for (int i:readable) {
+            auto row=*shots->row_data(i);
+            auto diff=compare(i,candidate);
+            if (warnings[i].empty()) {
+                if (size_t(matches)*2<=readable.size()) warnings[i]="Нет большинства";
+                else if (!diff.empty()) warnings[i]="Отличие: "+diff;
+                else if (project->views[i].metadata.model.empty()) warnings[i]="Нет модели в EXIF";
+            }
+            row.warning=Text(warnings[i]);shots->set_row_data(i,row);
+        }
+        properties();
+    }
     void rebuildTree() {
         std::vector<Branch> tree;
         for (size_t g=0;g<groups.size();++g) {
@@ -125,6 +203,8 @@ class Workspace {
             add("Файл",utf8(v.photo.filename()));
             add("Камера",group.title);
             add("Статус",std::string(std::string_view(shot.reason)));
+            add("Привязка",shot.pose==1?"Успешно":shot.pose==-1?"Нет позы":shot.pose==2?"Устарела":"Не рассчитана");
+            if (!warnings[id].empty()) add("Профиль",warnings[id]);
             add("Маска",!v.mask?"Нет":utf8(v.mask->filename()));
         }
         add("Размер",std::to_string(w)+" × "+std::to_string(h));
@@ -135,6 +215,13 @@ class Workspace {
     }
 public:
     explicit Workspace(Viewer& win):ui(win) {}
+    void poses(const std::vector<int>& status) {
+        if (!shots) return;
+        for (size_t i=0;i<shots->row_count();++i) {
+            auto s=*shots->row_data(i);s.pose=i<status.size()?status[i]:0;shots->set_row_data(i,s);
+        }
+        properties();
+    }
     std::vector<bool> excluded() const {
         std::vector<bool> result;
         if (shots) for (size_t i=0;i<shots->row_count();++i) {
@@ -147,6 +234,7 @@ public:
         ++epoch; project=p;
         next=included=checked=0;
         groups.clear(); rows.assign(p->views.size(),-1);
+        readable.clear();warnings.assign(p->views.size(),{});
         std::vector<Shot> data;
         bool masks=false;
         size_t unnamed=0;
@@ -184,6 +272,14 @@ public:
             auto result=future.get();
             if (pendingEpoch==epoch) {
                 Shot row=*shots->row_data(pending);
+                if (result.readable) {
+                    readable.push_back(int(pending));
+                    auto& v=project->views[pending];
+                    if (!result.actual.model.empty()) {
+                        auto diff=difference(result.actual,v.metadata);
+                        if (!diff.empty()) warnings[pending]="EXIF: "+diff;
+                    }
+                }
                 row.thumb=display(result.plain);
                 row.masked=result.masked.pixels.empty()?row.thumb:display(result.masked);
                 row.state=result.issue.empty()?1:-1;row.enabled=row.enabled && row.state==1;
@@ -191,6 +287,7 @@ public:
                 included+=row.enabled;
                 shots->set_row_data(pending,row);
                 ui.set_checked(++checked);ui.set_included(included);
+                if (checked==int(project->views.size())) profile();
                 if (int(pending)==ui.get_current()) properties();
             }
         }

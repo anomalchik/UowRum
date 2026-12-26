@@ -1,4 +1,5 @@
 #include "dialogs.hpp"
+#include "poses.hpp"
 #include <uowrum/io.hpp>
 #include <uowrum/preview.hpp>
 #include <uowrum/pair_report.hpp>
@@ -53,38 +54,57 @@ Model demo() {
     }
     return mesh;
 }
-fs::path surfaceFrom(Images p,fs::path poses,fs::path dense,fs::path run,std::vector<bool> excluded,
+fs::path surfaceFrom(Document& job,Images p,fs::path poses,fs::path dense,fs::path run,std::vector<bool> excluded,
                      std::atomic<int>& stage,std::atomic<bool>& cancel) {
     stage=4;
     MeshOptions surface;
     surface.excluded=std::move(excluded);
     surface.adaptive=surface.denoise=surface.photoColors=true;
-    reconstructMesh(*p,poses,dense,run/"mesh",surface);
+    if (job.runs.back().at("stage")<4) {
+        reconstructMesh(*p,poses,dense,run/"mesh",surface);
+        job.checkpoint(4,p,run);
+    }
     if (cancel) return {};
     stage=5;
     textureMesh(*p,poses,dense,run/"mesh",run/"export",2048);
+    job.checkpoint(5,p,run);
     return run;
 }
-fs::path reconstructProject(Images p,fs::path run,bool pause,std::atomic<int>& stage,std::atomic<bool>& cancel) {
-    if (!fs::create_directory(run)) throw std::runtime_error("Cannot create result folder");
-    saveProject(*p,run/"input");
+fs::path reconstructProject(Document& job,Images p,fs::path run,int pause,std::atomic<int>& stage,std::atomic<bool>& cancel) {
+    const auto completed=job.runs.back().at("stage").get<int>();
+    if (!completed) {
+        if (!fs::create_directory(run)) throw std::runtime_error("Cannot create result folder");
+        saveProject(*p,run/"input");
+    } else {
+        for (auto group:{"dense","depth","models","sparse"}) job.store.restore(group,utf8(run.filename())+"/");
+    }
     const bool masks=std::ranges::all_of(p->views,[](auto& v){return bool(v.mask);});
     if (!masks && std::ranges::any_of(p->views,[](auto& v){return bool(v.mask);}))
         throw std::runtime_error("Incomplete set of masks");
     const bool table=p->mode==Mode::turntable;
     stage=1;
-    analyzeSeries(*p,{table?2u:5u,table},masks,run/"pairs");
+    if (completed<1) {
+        analyzeSeries(*p,{table?2u:5u,table},masks,run/"pairs");
+        job.checkpoint(1,p,run);
+    }
     if (cancel) return {};
     stage=2;
     AlignOptions options;
     options.guideMasks=masks;
-    alignProject(*p,run/"pairs",run/"poses",options);
+    if (completed<2) {
+        alignProject(*p,run/"pairs",run/"poses",options);
+        job.checkpoint(2,p,run);
+    }
     if (cancel) return {};
+    if (pause==2) return run;
     stage=3;
-    reconstructDense(*p,run/"poses",run/"dense",masks,true,false,false,true,true);
+    if (completed<3) {
+        reconstructDense(*p,run/"poses",run/"dense",masks,true,false,false,true,true);
+        job.checkpoint(3,p,run);
+    }
     if (cancel) return {};
-    if (pause) return run;
-    return surfaceFrom(p,run/"poses",run/"dense",run,{},stage,cancel);
+    if (pause==3) return run;
+    return surfaceFrom(job,p,run/"poses",run/"dense",run,{},stage,cancel);
 }
 template<class T> bool ready(std::future<T>& job) {
     return job.valid() && job.wait_for(0ms)==std::future_status::ready;
@@ -99,13 +119,15 @@ int main(int argc,char** argv) try {
     CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
 #endif
     auto ui=Viewer::create();
-    Document doc;
+    Document doc,job;
     Workspace workspace(*ui);
+    Registration registration;
     Layers layers{*ui};
     Model cloud;
     fs::path pendingFile;
     Images runInput;
-    bool pauseAtCloud=false,fromCloud=false;
+    int pauseAtCloud=0;
+    bool fromCloud=false;
     Model model;
     Images project;
     fs::path directory,snapshot,output;
@@ -154,6 +176,19 @@ int main(int argc,char** argv) try {
         ui->set_has_model(true); ui->set_has_faces(!model->triangles.empty());
         ui->set_mode(model->triangles.empty()?2:0);
         ui->invoke_reset_view(); showModel();
+        if (cloud && layers.active>=0 && layers.items[layers.active].file==registration.poses/"sparse.ply") {
+            double radius=cloud->radius;
+            for (auto& c:registration.cams) {
+                auto r=c.at("R").get<std::array<double,9>>();
+                auto t=c.at("t").get<std::array<double,3>>();
+                double sum=0;
+                for (int k=0;k<3;++k) {
+                    double d=cloud->center[k]+t[0]*r[k]+t[1]*r[k+3]+t[2]*r[k+6];sum+=d*d;
+                }
+                radius=std::max(radius,std::sqrt(sum));
+            }
+            ui->set_zoom(float(std::max(.25,cloud->radius/radius)));
+        }
     };
     auto browse=[&](int dir) {
         if (!dir && model) {showModel();return;}
@@ -177,6 +212,7 @@ int main(int argc,char** argv) try {
         index=0;
         ui->set_has_project(true);ui->set_message("Проект открыт");
         ui->set_name(Text(utf8(doc.location.filename())));
+        registration.restore(*ui,workspace,doc);
         browse(2);
     };
     auto open=[&](fs::path path) {
@@ -206,7 +242,10 @@ int main(int argc,char** argv) try {
         ui->set_name(Text(utf8(doc.location.filename())));
         ui->set_message("Проект сохранён");
     };
-    auto start=[&](bool pause) {
+    auto snapshotJob=[&]{
+        job=doc;job.layers=layers.items;job.photos=project;job.disabled=workspace.excluded();
+    };
+    auto start=[&](int pause) {
         if (!project || build.valid() || loading.valid()) return;
         auto selected=workspace.selected();
         if (selected->views.size()<3 || ui->get_checked()!=int(project->views.size())) {
@@ -222,8 +261,20 @@ int main(int argc,char** argv) try {
         cancel=false; meshQueued=false;
         ui->set_busy(true);
         output=directory/("run-"+std::to_string(Clock::now().time_since_epoch().count()));
-        doc.runs.push_back({{"id",utf8(output.filename())},{"stage",0},{"mode",project->mode==Mode::turntable?"turntable":"object"}});
-        build=std::async(std::launch::async,reconstructProject,selected,output,pause,std::ref(stage),std::ref(cancel));
+        snapshotJob();
+        auto inputs=job.ids(selected);
+        bool resume=false;
+        if (doc.managed() && !job.runs.empty()) {
+            const auto& prev=job.runs.back();
+            if (!prev.contains("source") && prev.at("stage")>0 && prev.at("stage")<(pause?pause:5) &&
+                prev.value("revision",0u)==doc.revision && prev.at("inputs")==inputs) {
+                output=local(directory,prev.at("id"));resume=true;
+            }
+        }
+        if (!resume) job.runs.push_back({{"id",utf8(output.filename())},{"stage",0},{"inputs",inputs},
+            {"revision",doc.revision},{"pairWindow",project->mode==Mode::turntable?2:5},{"masks",count>0},
+            {"detail",true},{"patchmatch",true},{"shadows",true},{"texture",2048}});
+        build=std::async(std::launch::async,reconstructProject,std::ref(job),selected,output,pause,std::ref(stage),std::ref(cancel));
     };
     ui->on_pick_layer([&](int i) {
         if (i<0 || size_t(i)>=layers.items.size() || ui->get_busy()) return;
@@ -298,9 +349,11 @@ int main(int argc,char** argv) try {
         std::error_code ec;
         if (!fs::create_directory(output,ec)) {error(std::runtime_error("Не удалось создать каталог сетки"));return;}
         fromCloud=true;pauseAtCloud=false;openingFile=false;meshQueued=false;cancel=false;stage=4;
-        doc.runs.push_back({{"id",utf8(output.filename())},{"stage",3},{"source",source.id}});
+        snapshotJob();
+        job.runs.push_back({{"id",utf8(output.filename())},{"stage",3},{"source",source.id},
+                            {"inputs",job.ids(source.input)},{"texture",2048}});
         ui->set_busy(true);ui->set_tool(0);
-        build=std::async(std::launch::async,surfaceFrom,source.input,source.poses,source.dense,output,
+        build=std::async(std::launch::async,surfaceFrom,std::ref(job),source.input,source.poses,source.dense,output,
                          source.edits.erased,std::ref(stage),std::ref(cancel));
     });
     int request=-1;
@@ -316,7 +369,8 @@ int main(int argc,char** argv) try {
                 ui->set_dialog(0);ui->set_masks_dir("");ui->set_folder("");
                 auto p=review(*ui,project,paths);
                 auto state=workspace.excluded();
-                project=p;workspace.reset(project,state);browse(2);ui->set_message(ui->get_notice());
+                project=doc.photos=p;++doc.revision;
+                workspace.reset(project,state);registration.restore(*ui,workspace,doc);browse(2);ui->set_message(ui->get_notice());
                 return;
             }
             if (id==10) ui->set_target(Text(utf8(paths.front())));
@@ -339,8 +393,8 @@ int main(int argc,char** argv) try {
                 Document next;next.photos=p;next.save(fs::absolute(dest));
                 Document loaded;loaded.load(next.location);install(std::move(loaded));
             } else {
-                auto state=workspace.excluded();project=p;
-                workspace.reset(project,state);browse(2);ui->set_message("Изменения применены. Сохраните проект.");
+                auto state=workspace.excluded();project=doc.photos=p;++doc.revision;
+                workspace.reset(project,state);registration.restore(*ui,workspace,doc);browse(2);ui->set_message("Изменения применены. Сохраните проект.");
             }
             ui->set_dialog(0);return;
         }
@@ -354,9 +408,17 @@ int main(int argc,char** argv) try {
         if (project && i>=0 && size_t(i)<project->views.size()) {index=i;browse(2);}
     });
     ui->on_select_camera([&](int g,bool fold){workspace.camera(g,fold);});
-    ui->on_toggle([&](int i){workspace.toggle(i);});
-    ui->on_build([&]{start(false);});
-    ui->on_cloud_only([&]{start(true);});
+    ui->on_toggle([&](int i){
+        int before=ui->get_included();
+        workspace.toggle(i);
+        if (before!=ui->get_included() && project && !registration.cams.empty()) {
+            registration.load(*ui,workspace,project,registration.poses,registration.ids,true);
+            last.reset();
+        }
+    });
+    ui->on_build([&]{start(0);});
+    ui->on_cloud_only([&]{start(3);});
+    ui->on_sparse_only([&]{start(2);});
     ui->on_cancel([&]{cancel=true;});
     ui->window().on_close_requested([&] {
         if (build.valid()) cancel=true;
@@ -430,7 +492,7 @@ int main(int argc,char** argv) try {
             if (scanned && project && exclude>=0 && !loading.valid()) {
                 ui->invoke_toggle(exclude);exclude=-1;
             }
-            if (automate && scanned && !loading.valid()) {automate=false;start(stopAtCloud);}
+            if (automate && scanned && !loading.valid()) {automate=false;start(stopAtCloud?3:0);}
             if (overlay!=ui->get_masks()) {
                 overlay=ui->get_masks();
                 if (ui->get_photo()) ++generation;
@@ -440,23 +502,43 @@ int main(int argc,char** argv) try {
                                     "3/5   Карты глубины","4/5   Поверхность","5/5   Текстура и GLB"};
                 const bool done=ready(build);
                 const int current=stage.load();
+                if (!fromCloud && current>=3 && registration.poses!=output/"poses") {
+                    registration.load(*ui,workspace,project,output/"poses",doc.ids(runInput));
+                    layers.add({output/"poses/sparse.ply"});
+                    if (current==3 && !loading.valid()) {
+                        pendingFile=output/"poses/sparse.ply";
+                        loading=std::async(std::launch::async,[file=pendingFile]{return std::make_shared<PreviewMesh>(loadPreview(file,true));});
+                    }
+                }
                 ui->set_cancellable(!cancel && current<5);
                 ui->set_message(cancel && current<5?"Остановка после текущего этапа…":steps[current]);
-                if (current==5 && !meshQueued) {
+                if (current==5 && !meshQueued && (!loading.valid() || done)) {
                     meshQueued=true;
                     pendingFile=output/"mesh/mesh.ply";
                     loading=std::async(std::launch::async,[dir=output]{return std::make_shared<PreviewMesh>(loadPreview(dir/"mesh/mesh.ply"));});
                 }
                 if (done) {
                     ui->set_cancellable(false);
-                    auto dir=build.get();
-                    doc.runs.back()["stage"]=current;
+                    auto applyJob=[&] {
+                        doc.store=job.store;doc.runs=job.runs;
+                        if (doc.managed()) {
+                            auto active=layers.active<0?fs::path{}:layers.items[layers.active].file;
+                            layers.items=std::move(job.layers);layers.active=-1;
+                            for (size_t i=0;i<layers.items.size();++i) if (layers.items[i].file==active) layers.active=int(i);
+                            layers.refresh();
+                        }
+                    };
+                    fs::path dir;
+                    try {dir=build.get();} catch (...) {applyJob();throw;}
+                    applyJob();
+                    if (!fromCloud && current>=2 && fs::exists(output/"poses/cameras.json"))
+                        registration.load(*ui,workspace,project,output/"poses",doc.ids(runInput));
                     ui->set_busy(loading.valid());
                     if (dir.empty()) ui->set_message("Расчёт остановлен");
                     else {
                         if (!fromCloud) layers.results(dir/"poses",dir/"dense",runInput);
-                        if (pauseAtCloud) open(dir/"dense/dense.ply");
-                        else ui->set_message(slint::SharedString("Готово: "+utf8(dir/"export/model.glb")));
+                        if (pauseAtCloud) open(dir/(pauseAtCloud==2?"poses/sparse.ply":"dense/dense.ply"));
+                        else ui->set_message(doc.managed()?Text("Готово. Модель сохранена в проекте"):Text("Готово: "+utf8(dir/"export/model.glb")));
                     }
                 }
             }
@@ -527,6 +609,7 @@ int main(int argc,char** argv) try {
                 ViewState state{uint32_t(w*scale),uint32_t(h*scale),ui->get_yaw(),ui->get_pitch(),
                                  ui->get_zoom(),ui->get_mode(),ui->get_dx()*scale,ui->get_dy()*scale,ui->get_vsync()};
                 if (last!=state) {
+                    if (cloud && layers.active>=0) registration.project(*ui,*cloud,layers.items[layers.active].file);
                     if (!last || last->yaw!=state.yaw || last->pitch!=state.pitch)
                         Projection(state.yaw,state.pitch).cube(*ui);
                     last=state;rendering=generation;pendingPhoto=false;
@@ -541,6 +624,11 @@ int main(int argc,char** argv) try {
                 std::cout<<"layers="<<layers.items.size()<<" marked="<<ui->get_selected_count()
                          <<" removed="<<ui->get_removed()<<" yaw="<<ui->get_yaw()<<'\n';
                 std::cout<<"dialog="<<ui->get_dialog()<<" notice="<<str(ui->get_notice())<<" message="<<str(ui->get_message())<<'\n';
+                std::cout<<"registered="<<registration.cams.size()<<" pairs="<<(ui->get_pairs()?ui->get_pairs()->row_count():0)<<'\n';
+                if (project) for (size_t i=0;i<project->views.size();++i) {
+                    auto row=*ui->get_shots()->row_data(i);
+                    std::cout<<i<<": "<<row.pose<<" "<<str(row.reason)<<" "<<str(row.warning)<<'\n';
+                }
                 auto w=image->width(),h=image->height();
                 writePng(snapshot,{w,h},{reinterpret_cast<const uint8_t*>(image->begin()),size_t(w)*h*4},4);
                 slint::quit_event_loop();

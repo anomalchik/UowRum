@@ -74,6 +74,26 @@ with tempfile.TemporaryDirectory() as temp:
     assert right.getpixel((w//3,h-100))!=raw.getpixel((w//3,h-100))
     shot("ось","--demo",*click(w-92,207),report=b"yaw=1.5708")
     shot("куб","--demo",*drag(w-72,150,w-42,165),report=b"yaw=0.5")
+    shot("профиль",root,report="Нет большинства".encode())
+    for v in views[:3]:
+        v["metadata"].update(model="A",focal_mm=20)
+    views[2]["metadata"]["focal_mm"]=20.04
+    (root/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=views)))
+    shot("большинство",root,report="Отличие: модель камеры".encode())
+    (root/"cameras.json").write_text(json.dumps(dict(cameras=[
+        dict(file="деталь.png",registered=i==0,R=[1,0,0,0,1,0,0,0,1],t=[1,2,3]) for i in range(4)])))
+    shot("привязка",root,report=b"registered=1 pairs=0")
+    shot("устарело",root,"--exclude","1",report=b"0: 2 ")
+    (root/"cameras.json").unlink()
+    image.save(root/"bad.jpg")
+    for name in ("bad.jpg","деталь.png"):
+        bad=root/("cut"+Path(name).suffix)
+        bad.write_bytes((root/name).read_bytes()[:-2])
+        views[-1]["photo"]=bad.name
+        (root/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=views)))
+        shot("обрыв"+bad.suffix,root,report="Повреждён файл".encode())
+    views[-1]["photo"]="деталь.png"
+    (root/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=views)))
     cloud=root/"dense.ply"
     cloud.write_text("ply\nformat ascii 1.0\nelement vertex 5\n"+
                      "".join(f"property double {k}\n" for k in "xyz")+

@@ -1,6 +1,6 @@
 export struct Shot {
     filename: string, thumb: image, masked: image, state: int, reason: string,
-    has-mask: bool, enabled: bool, camera: int,
+    has-mask: bool, enabled: bool, camera: int, pose: int, warning: string,
 }
 export struct Branch { label: string, group: int, shot: int, expanded: bool, count: int }
 export struct Field { label: string, value: string }
@@ -56,6 +56,7 @@ component Entry inherits Rectangle {
     input := TextInput { x: 7px; width: parent.width - 14px; color: #e4e5e7; font-size: 13px;
         single-line: true; vertical-alignment: center; text <=> root.value; }
 }
+global Menus { in-out property <string> opened; }
 component MenuText inherits Rectangle {
     in property <string> label;
     in property <[string]> entries;
@@ -63,15 +64,15 @@ component MenuText inherits Rectangle {
     height: 27px; width: name.preferred-width + 20px;
     background: menu-hit.has-hover ? #404347 : transparent;
     name := Label { x: 10px; text: root.label; overflow: clip; }
-    menu-hit := TouchArea { clicked => { popup.show(); } }
-    popup := PopupWindow {
+    menu-hit := TouchArea { clicked => { Menus.opened=Menus.opened==root.label ? "" : root.label; } }
+    if Menus.opened==root.label: Rectangle {
         x: 0; y: 27px; width: 218px; height: 8px + 28px * root.entries.length;
         Rectangle { background: #323438; border-width: 1px; border-color: #18191b; }
         for item[i] in root.entries: Rectangle {
             x: 4px; width: parent.width - 8px; height: 28px; y: 4px + i*28px;
             background: hit.has-hover ? #405367 : transparent;
             Label { x: 9px; text: item; }
-            hit := TouchArea { clicked => { popup.close(); root.choose(i); } }
+            hit := TouchArea { clicked => { root.choose(i); Menus.opened=""; } }
         }
     }
 }
@@ -114,6 +115,7 @@ component Splitter inherits Rectangle {
 }
 export struct Face { x: float, y: float, ux: float, uy: float, vx: float, vy: float, axis: int, sign: int }
 export struct StrokeEdge { x0: float, y0: float, x1: float, y1: float }
+export struct CameraPin { x: float, y: float, x1: float, y1: float, x2: float, y2: float, index: int }
 export component Viewer inherits Window {
     title: name == "" ? "UowRum" : name + "  —  UowRum";
     preferred-width: 1280px; preferred-height: 820px;
@@ -160,6 +162,10 @@ export component Viewer inherits Window {
     in property <[Field]> layers;
     in property <int> layer: -1;
     in property <[Face]> faces;
+    in property <[CameraPin]> pins;
+    in property <[Field]> pairs;
+    in-out property <bool> show-cameras: true;
+    private property <bool> show-pairs;
     in property <bool> meshable;
     in property <int> selected-count;
     in property <int> removed;
@@ -173,6 +179,7 @@ export component Viewer inherits Window {
     in property <[StrokeEdge]> stroke-edges;
     callback trace(int,float,float);
     callback cloud-only();
+    callback sparse-only();
     callback make-mesh();
     private property <bool> can-run: has-project && checked == shots.length && included >= 3 && !busy;
     private property <bool> populated: has-model || photo;
@@ -219,24 +226,29 @@ export component Viewer inherits Window {
     function shift-strip(delta: length) {
         strip.content-y = clamp(strip.content-y + delta, min(0px,strip.height - strip.content-height), 0px);
     }
+    if Menus.opened!="": TouchArea { z: 10; clicked => {Menus.opened="";} }
     menu := Rectangle {
+        z: 11;
         y: 0; height: 28px; background: #26272a;
         HorizontalLayout {
             x: 3px; alignment: start;
             Rectangle { width: 70px; height: 27px;
                 background: root.project-menu || project-hit.has-hover ? #404347 : transparent;
                 Label { text: "Проект"; horizontal-alignment: center; }
-                project-hit := TouchArea { clicked => { root.project-menu=true; } }
+                project-hit := TouchArea { clicked => { Menus.opened="";root.project-menu=true; } }
             }
-            MenuText { label: "Вид"; entries: ["Панель проекта", "Панель снимков", "Вписать в окно", "Проект слева / справа", "Сбросить панели",root.vsync ? "VSync: вкл." : "VSync: выкл."];
+            MenuText { label: "Вид"; entries: ["Панель проекта", "Панель снимков", "Вписать в окно", "Проект слева / справа", "Сбросить панели",root.vsync ? "VSync: вкл." : "VSync: выкл.","Камеры в облаке","Пары снимков…"];
                 choose(i) => {
                     if i == 0 { root.sidebar = !root.sidebar; } else if i == 1 { root.film = !root.film; }
                     else if i == 2 { root.reset-view(); } else if i == 3 { root.right-side = !root.right-side; }
                     else if i==5 {root.vsync=!root.vsync;}
+                    else if i==6 {root.show-cameras=!root.show-cameras;}
+                    else if i==7 {root.show-pairs=true;}
                     else { root.side-size=264px; root.film-size=246px; root.info-size=236px; root.sidebar=true; root.film=true; root.right-side=false; }
                 } }
-            MenuText { label: "Обработка"; entries: [root.cancellable ? "Стоп после этапа" : "Полный расчёт", "До плотного облака", "Сетка из облака"];
+            MenuText { label: "Обработка"; entries: [root.cancellable ? "Стоп после этапа" : "Полный расчёт", "До плотного облака", "Сетка из облака", "До разреженного облака"];
                 choose(i) => { if root.cancellable { root.cancel(); } else if i == 2 && root.editing && root.meshable { root.make-mesh(); }
+                    else if root.can-run && i == 3 { root.sparse-only(); }
                     else if root.can-run && i < 2 { if i == 1 { root.cloud-only(); } else { root.build(); } }
                     else { root.tip = "Проверьте снимки или выберите плотное облако проекта"; } } }
             MenuText { label: "Модель"; entries: ["Цвет вершин","Рельеф","Точки"]; choose(i) => { root.model-view(i); } }
@@ -424,6 +436,25 @@ export component Viewer inherits Window {
                     commands: "M0 50 A50 50 0 1 0 100 50 A50 50 0 1 0 0 50 Z";
                 }
             }
+            if root.show-cameras && root.has-model && !root.photo && !root.has-faces: Rectangle {
+                for pin in root.pins: Path {
+                    viewbox-width: canvas.width/1px; viewbox-height: canvas.height/1px;
+                    stroke: root.current==pin.index ? #ffba55 : #8ecfff; stroke-width: 1px;
+                    fill: root.current==pin.index ? #ffba5577 : #8ecfff22;
+                    MoveTo { x: pin.x; y: pin.y; }
+                    LineTo { x: pin.x1; y: pin.y1; }
+                    LineTo { x: pin.x2; y: pin.y2; }
+                    Close {}
+                }
+                for pin in root.pins: Rectangle {
+                    x: pin.x*1px - 5px; y: pin.y*1px - 5px; width: 10px; height: 10px;
+                    Rectangle { width: 5px; height: 5px; border-radius: 2px; background: pin-hit.has-hover || root.current==pin.index ? #ffba55 : #a3d6ff; }
+                    pin-hit := TouchArea { enabled: root.tool==0;
+                        clicked => {root.select-shot(pin.index);}
+                        changed has-hover => {root.tip=self.has-hover ? root.shots[pin.index].filename : "";}
+                    }
+                }
+            }
             if root.has-model && !root.photo: Rectangle {
                 width: 100px; height: 114px; x: parent.width - 112px; y: 10px;
                 for f in root.faces: Path {
@@ -500,10 +531,14 @@ export component Viewer inherits Window {
                     border-width: 1px; border-color: root.current == i ? #89b2da : transparent;
                     Image { x: 3px; y: 3px; width: 108px; height: 75px; image-fit: contain;
                         source: root.masks && shot.has-mask ? shot.masked : shot.thumb; opacity: shot.enabled ? 1 : 0.48; }
-                    Label { x: 23px; y: 78px; height: 22px; width: 87px; font-size: 12px; text: shot.filename; }
+                    Image { x: 22px; y: 82px; width: 15px; height: 15px; source: @image-url("icons/camera.svg");
+                        colorize: shot.pose==1 ? #80c99e : shot.pose==-1 ? #f18680 : shot.pose==2 ? #ffc06a : #9a9da2; }
+                    Label { x: 41px; y: 78px; height: 22px; width: 70px; font-size: 12px; text: shot.filename; }
+                    if shot.warning!="": Label { x: 92px; y: 4px; height: 18px; width: 18px; text: "!"; color: #ffc06a; font-weight: 800; horizontal-alignment: center; }
                     tile := TouchArea {
                         clicked => { root.select-shot(i); }
-                        changed has-hover => {root.tip = self.has-hover ? shot.filename + "   ·   " + shot.reason : "";}
+                        changed has-hover => {root.tip = self.has-hover ? shot.filename + "   ·   " + shot.reason + "   ·   " +
+                            (shot.pose==1 ? "Привязана" : shot.pose==-1 ? "Нет позы" : shot.pose==2 ? "Привязка устарела" : "Не рассчитана") + "   " + shot.warning : "";}
                         scroll-event(ev) => {root.shift-strip(ev.delta-y); return accept;}
                     }
                     Mark { x: 5px; y: 82px; shot: shot; }
@@ -527,6 +562,7 @@ export component Viewer inherits Window {
         Label { x: parent.width - 158px; width: 146px; font-size: 12px; color: #b6bac0; horizontal-alignment: right; text: root.performance; }
     }
     if root.project-menu: Rectangle {
+        z: 12;
         TouchArea { clicked => { root.project-menu=false;root.import-menu=false; } }
         Rectangle { x: 3px; y: 28px; width: 228px; height: 176px; background: #323438;
             border-width: 1px; border-color: #18191b;
@@ -550,7 +586,21 @@ export component Viewer inherits Window {
             }
         }
     }
+    if root.show-pairs: Rectangle {
+        z: 13; background: #0007; TouchArea {clicked => {root.show-pairs=false;}}
+        Rectangle { width: 580px; height: 420px; background: #292b2e;
+            Heading { title: root.pairs.length>0 ? "Пары снимков  ·  совпадения / подтверждено" : "Пары ещё не рассчитаны"; }
+            Command { x: 480px; y: 0; width: 100px; label: "Закрыть"; activate => {root.show-pairs=false;} }
+            Flickable { y: 32px; height: 384px; content-width: self.width; content-height: max(self.height,root.pairs.length*25px);
+                for pair[i] in root.pairs: Rectangle { width: 580px; height: 25px; y: i*25px;
+                    Label { x: 12px; width: 410px; text: pair.label; }
+                    Label { x: 430px; width: 136px; text: pair.value; horizontal-alignment: right; }
+                }
+            }
+        }
+    }
     if root.dialog > 0: Rectangle {
+        z: 14;
         background: #0007; TouchArea {}
         Rectangle {
             width: 586px; height: 346px; background: #2a2c30; border-color: #585b60; border-width: 1px;

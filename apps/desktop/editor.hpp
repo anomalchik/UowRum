@@ -155,21 +155,19 @@ struct Layers {
     void reset(const fs::path& dir,Images p) {
         items.clear();active=-1;refresh();
         results(dir,dir,p);
-        fs::path latest,mesh;
+        std::vector<fs::path> folders;
         for (auto& e:fs::directory_iterator(dir)) {
             auto path=e.path();
-            auto file=path/"mesh/mesh.ply";
-            if ((utf8(path.filename()).starts_with("surface-") || utf8(path.filename()).starts_with("run-")) &&
-                fs::is_regular_file(file) && (mesh.empty() || fs::last_write_time(file)>fs::last_write_time(mesh))) mesh=file;
-            if (utf8(path.filename()).starts_with("run-") && fs::exists(path/"dense/dense.ply") &&
-                (latest.empty() || fs::last_write_time(path/"dense/dense.ply")>fs::last_write_time(latest/"dense/dense.ply")))
-                latest=path;
+            if (utf8(path.filename()).starts_with("surface-") || utf8(path.filename()).starts_with("run-"))
+                folders.push_back(path);
         }
-        if (!latest.empty()) {
-            if (fs::exists(latest/"input/project.json")) p=std::make_shared<Project>(loadProject(latest/"input"));
-            results(latest/"poses",latest/"dense",p);
+        std::sort(folders.begin(),folders.end());
+        for (const auto& path:folders) {
+            auto input=p;
+            if (fs::exists(path/"input/project.json")) input=std::make_shared<Project>(loadProject(path/"input"));
+            results(path/"poses",path/"dense",input);
+            add({path/"mesh/mesh.ply"});
         }
-        if (!mesh.empty()) add({mesh});
     }
 };
 inline fs::path settingsPath() {

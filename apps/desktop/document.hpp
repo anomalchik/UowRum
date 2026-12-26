@@ -21,6 +21,32 @@ struct Document {
     std::vector<bool> disabled;
     std::vector<Layer> layers;
     Json runs=Json::array();
+    unsigned revision{};
+    std::vector<size_t> ids(const Images& input) const {
+        std::vector<size_t> values;
+        for (auto& v:input->views) {
+            auto it=std::ranges::find(photos->views,v.photo,&View::photo);
+            if (it==photos->views.end()) throw std::runtime_error("Неизвестный кадр");
+            values.push_back(size_t(it-photos->views.begin()));
+        }
+        return values;
+    }
+    void result(const fs::path& file,Images input={}) {
+        if (!fs::is_regular_file(file) || std::ranges::find(layers,file,&Layer::file)!=layers.end()) return;
+        Layer l{file};
+        if (input) {
+            l.input=input;l.poses=file.parent_path().parent_path()/"poses";l.dense=file.parent_path();
+        }
+        l.id=serial();l.inspectCount();layers.push_back(std::move(l));
+    }
+    void checkpoint(int step,Images input,const fs::path& run) {
+        if (step==2) result(run/"poses/sparse.ply");
+        if (step==3) result(run/"dense/dense.ply",input);
+        if (step==4) result(run/"mesh/mesh.ply");
+        runs.back()["stage"]=step;
+        runs.back()["status"]=step==5?"done":"checkpoint";
+        if (managed()) save(location);
+    }
     fs::path location;
     bool managed() const {return !store.root.empty();}
     fs::path work() const {return managed()?store.work():location;}
@@ -48,6 +74,13 @@ struct Document {
             throw std::runtime_error("В архиве отсутствует снимок или маска");
         disabled=config.at("disabled").get<std::vector<bool>>();
         runs=config.at("runs");
+        revision=config.value("revision",0u);
+        for (const auto& r:runs) {
+            auto key=r.at("id").get<std::string>();
+            if (key.find('/')!=std::string::npos || !(key.starts_with("run-") || key.starts_with("surface-")))
+                throw std::runtime_error("Ошибка идентификатора запуска");
+            local(dir,key);
+        }
         for (const auto& rec:config.at("layers")) {
             Layer l;
             l.id=rec.at("id");
@@ -79,8 +112,9 @@ struct Document {
     void prepare(const Layer& layer,bool forMesh=false) {
         if (!managed()) return;
         if (!fs::exists(layer.file)) {
-            store.restore(category(layer.file));
-            if (!fs::exists(layer.file)) store.restore("imported");
+            auto key=utf8(layer.file.lexically_relative(store.work()));
+            store.restore(category(layer.file),utf8(layer.file.parent_path().lexically_relative(store.work()))+"/");
+            if (!fs::exists(layer.file)) store.restore("imported",key);
         }
         if (forMesh) store.restore("depth");
     }
@@ -102,7 +136,7 @@ struct Document {
             row["photo"]=add("images",view.photo);
             if (view.mask) row["mask"]=add("masks",*view.mask);
         }
-        Json doc{{"input",manifest},{"disabled",disabled},{"runs",runs},{"layers",Json::array()}};
+        Json doc{{"input",manifest},{"disabled",disabled},{"revision",revision},{"runs",runs},{"layers",Json::array()}};
         auto collect=[&](const fs::path& folder,const std::string& key) {
             if (!fs::is_directory(folder)) return;
             for (auto& e:fs::recursive_directory_iterator(folder)) if (!e.is_symlink() && e.is_regular_file()) {

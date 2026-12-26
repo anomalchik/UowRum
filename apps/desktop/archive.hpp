@@ -116,20 +116,27 @@ struct Bundle {
     Json config=Json::object();
     using Files=std::map<std::string,std::map<std::string,fs::path>>;
     fs::path work() const {return scratch->dir;}
-    void restore(const std::string& group) const {
+    void restore(const std::string& group,std::string prefix={}) const {
         if (!config.at("archives").contains(group)) return;
         const auto& info=config.at("archives").at(group);
         auto archive=local(root/"cache",info.at("file"));
         Archive input(archive,false);
         for (const auto& [relative,entry]:info.at("files").items()) {
+            if (!relative.starts_with(prefix)) continue;
             auto target=local(work(),relative);
-            if (!fs::exists(target)) input.extract(entry,target);
+            if (!fs::exists(target)) {
+                input.extract(entry,target);
+                auto stamp=info.at("signatures").at(relative).at(1).get<int64_t>();
+                fs::last_write_time(target,fs::file_time_type(fs::file_time_type::duration(stamp)));
+            }
         }
     }
     void publish(fs::path dest,Json doc,const Files& groups) {
         bool copy=dest!=root;
         if (copy && fs::exists(dest) && !fs::is_empty(dest))
             throw std::runtime_error("Выберите новую или пустую папку проекта");
+        if (!copy && readJson(dest/"project.json")!=config)
+            throw std::runtime_error("Проект изменён извне. Используйте «Сохранить как…»");
         fs::create_directories(dest/"cache");
         auto previous=config.value("archives",Json::object());
         Json archives=previous;

@@ -361,6 +361,7 @@ PreviewMesh loadPreview(const fs::path& ply,bool fullCloud) {
     double radius=0;
     for (auto v:mesh.vertices) radius=std::max(radius,cv::norm(V(v.x,v.y,v.z)-centre));
     if (!(radius>0)) throw std::runtime_error("Empty preview");
+    mesh.center={centre[0],centre[1],centre[2]};mesh.radius=radius;
     for (auto& v:mesh.vertices) {
         const V p=(V(v.x,v.y,v.z)-centre)/radius;
         v.x=float(p[0]);v.y=float(p[1]);v.z=float(p[2]);
