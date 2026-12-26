@@ -16,5 +16,5 @@ struct SeriesReport {
     size_t pairs=0,epipolar=0,planar=0,insufficient=0;
 };
 SeriesReport analyzeSeries(const Project&,PairOptions,bool useMasks,const fs::path& output,
-                           MatchProfile profile=MatchProfile::standard,Progress progress={});
+                           MatchProfile profile=MatchProfile::standard,Progress progress={},size_t maxFeatures=0);
 }

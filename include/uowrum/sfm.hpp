@@ -64,7 +64,7 @@ struct Silhouette {
 SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges,bool refineFocal=false,
                         std::span<const Silhouette> masks={},Progress progress={});
 SparseModel alignProject(const Project&,const fs::path& matches,const fs::path& output,AlignOptions options={});
-void buildSparseCloud(const Project&,const fs::path& alignment,Progress progress={});
+void buildSparseCloud(const Project&,const fs::path& alignment,Progress progress={},size_t maxPoints=0);
 void calibrate(const Project&,const fs::path& alignment,const fs::path& output);
 void subtractBackground(Project,const fs::path& output,const std::optional<fs::path>& empty);
 }

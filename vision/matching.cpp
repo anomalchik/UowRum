@@ -35,7 +35,7 @@ Descriptor rootSift(Descriptor d) {
 }
 
 Features sift(Size size,std::span<const uint8_t> rgb,std::span<const uint8_t> mask,
-              MatchProfile profile) {
+              MatchProfile profile,size_t limit) {
     initVision();
     const auto count=uint64_t(size.width)*size.height;
     if (!count || count>64000000 || size.width>32768 || size.height>32768 ||
@@ -60,7 +60,8 @@ Features sift(Size size,std::span<const uint8_t> rgb,std::span<const uint8_t> ma
     }
     // Limit after masking so textured backgrounds cannot consume the object's quota.
     const bool thorough=profile==MatchProfile::thorough;
-    const size_t maxFeatures=thorough ? 6000 : 3000;
+    // The Vulkan matcher accepts at most 8192 descriptors.
+    const size_t maxFeatures=limit ? std::min<size_t>(limit,8192) : thorough ? 6000 : 3000;
     auto detector=cv::SIFT::create(0,3,thorough ? 0.025 : 0.04,10,1.6,CV_8U,true);
     std::vector<cv::KeyPoint> keys;
     detector->detect(small,keys,region);

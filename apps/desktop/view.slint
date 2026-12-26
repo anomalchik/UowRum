@@ -1,3 +1,6 @@
+import { Strings as S } from "@strings";
+export { S as Strings }
+
 export struct Shot {
     filename: string, thumb: image, masked: image, state: int, reason: string,
     has-mask: bool, enabled: bool, camera: int, pose: int, warning: string,
@@ -57,6 +60,82 @@ component Entry inherits Rectangle {
         vertical-alignment: center; text <=> root.value; }
 }
 global Menus { in-out property <string> opened; }
+global Dropdowns { in-out property <string> opened; }
+component Caret inherits Path {
+    width: 8px; height: 5px; fill: #c8ccd2;
+    viewbox-width: 8; viewbox-height: 5;
+    MoveTo { x: 0; y: 0; } LineTo { x: 8; y: 0; } LineTo { x: 4; y: 5; } Close {}
+}
+component SectionTitle inherits Rectangle {
+    in property <string> text;
+    height: 20px;
+    Caret { x: 2px; y: 8px; }
+    Label { x: 16px; text: root.text; color: #d8dade; font-size: 13px; }
+}
+component CheckOption inherits Rectangle {
+    in property <string> label;
+    in-out property <bool> checked;
+    height: 24px;
+    Rectangle {
+        x: 0; y: 3px; width: 18px; height: 18px; border-radius: 3px;
+        background: #2f3236; border-width: 1px; border-color: hit.has-hover ? #78808a : #4b4f56;
+        if root.checked: Image { x: 2px; y: 2px; width: 14px; height: 14px;
+            source: @image-url("icons/check.svg"); colorize: #55c46a; }
+    }
+    Label { x: 26px; width: parent.width - 26px; text: root.label;
+        color: root.checked ? #66d47d : #d8dade; font-size: 13px; }
+    hit := TouchArea { clicked => { Dropdowns.opened = ""; root.checked = !root.checked; } }
+}
+component DropDown inherits Rectangle {
+    in property <string> id;
+    in property <[string]> items;
+    in-out property <int> current;
+    height: 28px; z: Dropdowns.opened == root.id ? 30 : 1;
+    Rectangle {
+        border-radius: 3px; background: hit.has-hover ? #3b3e43 : #323539;
+        border-width: 1px; border-color: Dropdowns.opened == root.id ? #89b2da : #4a4e54;
+        Label { x: 9px; width: parent.width - 28px; text: root.items[root.current]; font-size: 13px; }
+        Caret { x: parent.width - 17px; y: 12px; }
+        hit := TouchArea { clicked => { Dropdowns.opened = Dropdowns.opened == root.id ? "" : root.id; } }
+    }
+    if Dropdowns.opened == root.id: Rectangle {
+        y: 29px; height: root.items.length * 26px + 4px; width: parent.width;
+        background: #2c2f33; border-width: 1px; border-color: #5a5f66; border-radius: 3px;
+        for opt[i] in root.items: Rectangle {
+            x: 2px; y: 2px + i * 26px; width: parent.width - 4px; height: 26px; border-radius: 2px;
+            background: opt-hit.has-hover ? #405367 : i == root.current ? #354454 : transparent;
+            Label { x: 8px; width: parent.width - 16px; text: opt; font-size: 13px; }
+            opt-hit := TouchArea { clicked => { root.current = i; Dropdowns.opened = ""; } }
+        }
+    }
+}
+component ParamWindow inherits Rectangle {
+    in property <string> title;
+    in property <length> box-height: 260px;
+    callback accept();
+    callback reject();
+    z: 14; background: #0007;
+    TouchArea { clicked => { Dropdowns.opened = ""; } }
+    Rectangle {
+        width: 470px; height: root.box-height; background: #26282b;
+        border-color: #4d5157; border-width: 1px; border-radius: 3px;
+        TouchArea { clicked => { Dropdowns.opened = ""; } }
+        Label { x: 16px; y: 10px; height: 24px; width: parent.width - 52px;
+            text: root.title; font-size: 15px; font-weight: 500; color: #c8ccd2; }
+        Rectangle {
+            x: parent.width - 34px; y: 8px; width: 26px; height: 26px; border-radius: 3px;
+            background: close-hit.has-hover ? #44474d : transparent;
+            Image { x: 6px; y: 6px; width: 14px; height: 14px; source: @image-url("icons/cross.svg"); colorize: #b6bac0; }
+            close-hit := TouchArea { clicked => { Dropdowns.opened = ""; root.reject(); } }
+        }
+        // Above the buttons: an open list may extend over them.
+        Rectangle { z: 1; x: 14px; y: 40px; width: parent.width - 28px; height: parent.height - 88px; @children }
+        Command { x: parent.width / 2 - 86px; y: parent.height - 38px; width: 80px; height: 26px;
+            label: S.ok; activate => { Dropdowns.opened = ""; root.accept(); } }
+        Command { x: parent.width / 2 + 6px; y: parent.height - 38px; width: 80px; height: 26px;
+            label: S.cancel; activate => { Dropdowns.opened = ""; root.reject(); } }
+    }
+}
 component MenuText inherits Rectangle {
     in property <string> label;
     in property <[string]> entries;
@@ -195,8 +274,6 @@ export component Viewer inherits Window {
     in property <[StrokeEdge]> stroke-edges;
     in property <[StrokeEdge]> plane;
     callback trace(int,float,float);
-    callback cloud-only();
-    callback sparse-only();
     callback make-mesh();
     private property <bool> can-run: has-project && checked == shots.length && included >= 3 && !busy;
     private property <bool> populated: has-model || photo;
@@ -206,23 +283,41 @@ export component Viewer inherits Window {
     callback open-file();
     callback command(int);
     in-out property <int> dialog;
+    in property <int> project-mode: 0;
     in-out property <int> quality-step: 1;
     in-out property <int> q-match: 1;
+    in-out property <int> q-pair-mode: 0;
     in-out property <bool> q-refine-focal: false;
     in-out property <int> q-table-solver: 0;
+    in-out property <string> q-max-features: "0";
+    in-out property <string> q-sparse-limit: "0";
     in-out property <int> q-depth: 2;
-    in-out property <int> q-dense: 1;
+    in-out property <string> q-dense-limit: "0";
     in-out property <int> q-mesh: 1;
     in-out property <bool> q-denoise: true;
     in-out property <bool> q-photo-colors: true;
+    in-out property <string> q-min-faces: "500";
     in-out property <int> q-texture: 1;
     in-out property <string> masks-dir;
-    callback quality-changed();
+    callback quality-ok();
+    callback quality-cancel();
     function open-quality(step: int) {
         if !root.busy && root.running-step == 0 && step >= 1 && step <= 6 {
+            Dropdowns.opened = "";
             root.quality-step = step;
             root.dialog = 6;
         }
+    }
+    in property <[string]> languages;
+    in-out property <int> language;
+    private property <int> set-language;
+    private property <int> set-side;
+    private property <bool> set-vsync;
+    callback settings-ok();
+    function open-settings() {
+        Menus.opened = ""; Dropdowns.opened = "";
+        root.set-language = root.language; root.set-side = root.right-side ? 1 : 0; root.set-vsync = root.vsync;
+        root.dialog = 7;
     }
     in-out property <string> pattern: "{stem}_msk.png";
     in-out property <string> notice;
@@ -239,7 +334,7 @@ export component Viewer inherits Window {
     in property <int> running-step;
     in property <float> step-progress;
     in property <int> stopped-step;
-    private property <[string]> stages: ["Сопоставление", "Разреженное облако", "Карты глубины", "Плотное облако", "Сетка", "Текстура и GLB"];
+    private property <[string]> stages: [S.matching, S.sparse_cloud, S.depth_maps, S.dense_cloud, S.mesh, S.texture_glb];
     callback cancel();
     callback browse(int);
     callback select-shot(int);
@@ -271,76 +366,73 @@ export component Viewer inherits Window {
             x: 3px; alignment: start;
             Rectangle { width: 70px; height: 27px;
                 background: root.project-menu || project-hit.has-hover ? #404347 : transparent;
-                Label { text: "Проект"; horizontal-alignment: center; }
+                Label { text: S.project; horizontal-alignment: center; }
                 project-hit := TouchArea { clicked => { Menus.opened="";root.project-menu=true; } }
             }
-            MenuText { label: "Вид"; entries: ["Панель проекта", "Панель снимков", "Вписать в окно", "Проект слева / справа", "Сбросить панели",root.vsync ? "VSync: вкл." : "VSync: выкл.","Камеры в облаке","Пары снимков…"];
+            MenuText { label: S.view; entries: [S.project_panel, S.shots_panel, S.fit_window, S.reset_panels, S.cameras_in_cloud,S.shot_pairs + "…"];
                 choose(i) => {
                     if i == 0 { root.sidebar = !root.sidebar; } else if i == 1 { root.film = !root.film; }
-                    else if i == 2 { root.reset-view(); } else if i == 3 { root.right-side = !root.right-side; }
-                    else if i==5 {root.vsync=!root.vsync;}
-                    else if i==6 {root.show-cameras=!root.show-cameras;}
-                    else if i==7 {root.show-pairs=true;}
+                    else if i == 2 { root.reset-view(); }
+                    else if i==4 {root.show-cameras=!root.show-cameras;}
+                    else if i==5 {root.show-pairs=true;}
                     else { root.side-size=264px; root.film-size=246px; root.info-size=236px; root.sidebar=true; root.film=true; root.right-side=false; }
                 } }
-            MenuText { label: "Обработка"; entries: [
-                    root.cancellable ? (root.running-step==0 ? "Отменить открытие" : "Стоп после этапа") : "Полный расчёт",
-                    "До плотного облака", "Сетка из облака", "До разреженного облака", "Ограничить объём выделением",
-                    "Настройки: Сопоставление…", "Настройки: Разреженное облако…", "Настройки: Карты глубины…",
-                    "Настройки: Плотное облако…", "Настройки: Сетка…", "Настройки: Текстура и GLB…"];
+            MenuText { label: S.processing; entries: [
+                    root.cancellable ? (root.running-step==0 ? S.cancel_opening : S.stop_after_stage) : S.run,
+                    S.limit_volume,
+                    S.params_matching + "…",
+                    S.params_sparse + "…",
+                    S.params_depth + "…",
+                    S.params_dense + "…",
+                    S.params_mesh + "…",
+                    S.params_texture + "…"];
                 choose(i) => {
-                    if i >= 5 { root.open-quality(i - 4); }
+                    if i >= 2 { root.open-quality(i - 1); }
+                    else if i == 1 { if root.editing { root.action(34); } else { root.tip = S.tip_select_points; } }
                     else if root.cancellable { root.cancel(); }
-                    else if i == 2 && root.editing && root.meshable { root.make-mesh(); }
-                    else if root.can-run && i == 3 { root.sparse-only(); }
-                    else if root.editing && i == 4 { root.action(34); }
-                    else if root.can-run && i < 2 { if i == 1 { root.cloud-only(); } else { root.build(6); } }
-                    else { root.tip = "Проверьте снимки или выберите плотное облако проекта"; }
+                    else if root.can-run || (root.goal >= 5 && root.editing && root.meshable) { root.build(root.goal); }
+                    else { root.tip = S.tip_check_shots; }
                 } }
-            MenuText { label: "Модель"; entries: ["Цвет / текстура","Рельеф","Точки","Основание → X = 0","Основание → Y = 0","Основание → Z = 0","Перевернуть опору","Применить выравнивание","Отменить / сбросить","Крупнейшая часть / все","Масштаб × 2","Масштаб ÷ 2","Экспорт GLB в папку проекта"];
+            MenuText { label: S.model; entries: [S.color_texture,S.relief,S.points,S.fmt(S.base_axis,"X",""),S.fmt(S.base_axis,"Y",""),S.fmt(S.base_axis,"Z",""),S.flip_base,S.apply_alignment,S.undo_reset,S.largest_part,S.scale + " × 2",S.scale + " ÷ 2",S.export_glb];
                 choose(i) => { if i<3 {root.model-view(i);} else {root.action(17+i);} } }
-            MenuText { label: "Снимок"; entries: ["Предыдущий","Следующий","Показать / скрыть маски","Включить / исключить","Маска: скрыть область","Маска: вернуть область","Отменить правку маски"];
-                choose(i) => {
-                    if root.shots.length > 0 {
-                        if i < 2 { root.browse(i == 0 ? -1 : 1); }
-                        else if i == 2 && root.has-masks { root.masks = !root.masks; }
-                        else if i == 3 && !root.busy { root.toggle(root.current); }
-                        else if i>=4 && root.photo && !root.busy {root.action(i+27);}
-                    }
-                } }
-            MenuText { label: "Справка"; entries: ["Управление", "О программе"];
-                choose(i) => { root.tip = i == 0 ? "ЛКМ — вращение, средняя кнопка — сдвиг, колесо — масштаб. Ctrl — добавить к выделению, Shift — вычесть." : "UowRum 0.5.0   ·   Vulkan Compute   ·   Made with Slint   ·   https://slint.dev"; } }
+            Rectangle { width: settings-name.preferred-width + 20px; height: 27px;
+                background: settings-hit.has-hover ? #404347 : transparent;
+                settings-name := Label { x: 10px; text: S.settings; overflow: clip; }
+                settings-hit := TouchArea { clicked => { root.open-settings(); } }
+            }
+            MenuText { label: S.help; entries: [S.controls, S.about];
+                choose(i) => { root.tip = i == 0 ? S.controls_text : "UowRum 0.5.0   ·   Vulkan Compute   ·   Made with Slint   ·   https://slint.dev"; } }
         }
     }
     tools := Rectangle {
         y: 29px; height: 38px; background: #303235;
         HorizontalLayout {
             x: 6px; y: 5px; height: 28px; alignment: start; spacing: 3px;
-            Tool { icon: @image-url("icons/folder.svg"); hint: "Открыть проект"; available: !root.busy; hover(t) => {root.tip=t;} activate => {root.action(1);} }
+            Tool { icon: @image-url("icons/folder.svg"); hint: S.open_project; available: !root.busy; hover(t) => {root.tip=t;} activate => {root.action(1);} }
             Rectangle { width: 16px; Divider { x: 7px; y: 5px; } }
             Tool { icon: root.photo ? @image-url("icons/pan.svg") : @image-url("icons/orbit.svg");
-                hint: root.photo ? "Перемещать снимок" : "Левая кнопка — вращение, средняя — перемещение";
+                hint: root.photo ? S.pan_shot : S.orbit_hint;
                 active: root.tool == 0 && root.populated; available: root.populated;
                 hover(t) => {root.tip=t;} activate => {root.tool=0;} }
-            Tool { icon: @image-url("icons/plus.svg"); hint: "Приблизить"; available: root.populated; hover(t) => {root.tip=t;} activate => {root.zoom=min(root.max-zoom,root.zoom*1.2);} }
-            Tool { icon: @image-url("icons/minus.svg"); hint: "Отдалить"; available: root.populated; hover(t) => {root.tip=t;} activate => {root.zoom=max(0.25,root.zoom/1.2);} }
-            Tool { icon: @image-url("icons/fit.svg"); hint: "Вписать в окно"; available: root.populated; hover(t) => {root.tip=t;} activate => {root.reset-view();} }
+            Tool { icon: @image-url("icons/plus.svg"); hint: S.zoom_in; available: root.populated; hover(t) => {root.tip=t;} activate => {root.zoom=min(root.max-zoom,root.zoom*1.2);} }
+            Tool { icon: @image-url("icons/minus.svg"); hint: S.zoom_out; available: root.populated; hover(t) => {root.tip=t;} activate => {root.zoom=max(0.25,root.zoom/1.2);} }
+            Tool { icon: @image-url("icons/fit.svg"); hint: S.fit_window; available: root.populated; hover(t) => {root.tip=t;} activate => {root.reset-view();} }
             Rectangle { width: 16px; Divider { x: 7px; y: 5px; } }
-            Tool { icon: @image-url("icons/cube.svg"); hint: "Цвет вершин"; active: root.has-faces && !root.photo && root.mode == 0; available: root.has-faces; hover(t) => {root.tip=t;} activate => {root.model-view(0);} }
-            Tool { icon: @image-url("icons/shade.svg"); hint: "Рельеф без цвета"; active: !root.photo && root.mode == 1; available: root.has-faces; hover(t) => {root.tip=t;} activate => {root.model-view(1);} }
-            Tool { icon: @image-url("icons/points.svg"); hint: "Точки"; active: !root.photo && root.mode == 2; available: root.has-model; hover(t) => {root.tip=t;} activate => {root.model-view(2);} }
+            Tool { icon: @image-url("icons/cube.svg"); hint: S.vertex_color; active: root.has-faces && !root.photo && root.mode == 0; available: root.has-faces; hover(t) => {root.tip=t;} activate => {root.model-view(0);} }
+            Tool { icon: @image-url("icons/shade.svg"); hint: S.relief_plain; active: !root.photo && root.mode == 1; available: root.has-faces; hover(t) => {root.tip=t;} activate => {root.model-view(1);} }
+            Tool { icon: @image-url("icons/points.svg"); hint: S.points; active: !root.photo && root.mode == 2; available: root.has-model; hover(t) => {root.tip=t;} activate => {root.model-view(2);} }
             Rectangle { width: 16px; Divider { x: 7px; y: 5px; } }
-            Tool { icon: @image-url("icons/rect.svg"); hint: "Выделить прямоугольником насквозь"; active: root.tool == 1; available: root.selecting; hover(t) => {root.tip=t;} activate => {root.tool=1;} }
-            Tool { icon: @image-url("icons/ellipse.svg"); hint: "Выделить эллипсом насквозь"; active: root.tool == 2; available: root.selecting; hover(t) => {root.tip=t;} activate => {root.tool=2;} }
-            Tool { icon: @image-url("icons/lasso.svg"); hint: "Лассо — выделить точки или полигоны насквозь"; active: root.tool == 3; available: root.selecting; hover(t) => {root.tip=t;} activate => {root.tool=3;} }
-            Tool { icon: @image-url("icons/cross.svg"); hint: "Снять выделение"; available: root.selecting && root.selected-count > 0; hover(t) => {root.tip=t;} activate => {root.edit(0);} }
-            Tool { icon: @image-url("icons/trash.svg"); hint: "Удалить выделенные точки"; available: root.editing && root.selected-count > 0; hover(t) => {root.tip=t;} activate => {root.edit(1);} }
-            Tool { icon: @image-url("icons/undo.svg"); hint: "Отменить удаление"; available: root.editing && root.removed > 0; hover(t) => {root.tip=t;} activate => {root.edit(2);} }
+            Tool { icon: @image-url("icons/rect.svg"); hint: S.select_rect; active: root.tool == 1; available: root.selecting; hover(t) => {root.tip=t;} activate => {root.tool=1;} }
+            Tool { icon: @image-url("icons/ellipse.svg"); hint: S.select_ellipse; active: root.tool == 2; available: root.selecting; hover(t) => {root.tip=t;} activate => {root.tool=2;} }
+            Tool { icon: @image-url("icons/lasso.svg"); hint: S.select_lasso; active: root.tool == 3; available: root.selecting; hover(t) => {root.tip=t;} activate => {root.tool=3;} }
+            Tool { icon: @image-url("icons/cross.svg"); hint: S.deselect; available: root.selecting && root.selected-count > 0; hover(t) => {root.tip=t;} activate => {root.edit(0);} }
+            Tool { icon: @image-url("icons/trash.svg"); hint: S.delete_points; available: root.editing && root.selected-count > 0; hover(t) => {root.tip=t;} activate => {root.edit(1);} }
+            Tool { icon: @image-url("icons/undo.svg"); hint: S.undo_delete; available: root.editing && root.removed > 0; hover(t) => {root.tip=t;} activate => {root.edit(2);} }
             Rectangle { width: 16px; Divider { x: 7px; y: 5px; } }
             Tool { width: 185px; icon: root.cancellable ? @image-url("icons/stop.svg") : @image-url("icons/play.svg");
-                label: root.cancellable ? "Остановить" : root.stages[root.goal - 1];
+                label: root.cancellable ? S.stop : root.stages[root.goal - 1];
                 available: root.cancellable || root.can-run || (root.goal>=5 && root.editing && root.meshable);
-                hint: root.cancellable ? (root.running-step==0 ? "Отменить открытие" : "Остановить после этапа") : "Рассчитать до этапа «" + root.stages[root.goal - 1] + "» включительно"; hover(t) => {root.tip=t;}
+                hint: root.cancellable ? (root.running-step==0 ? S.cancel_opening : S.stop_after_stage) : S.fmt(S.calculate_to,root.stages[root.goal - 1],""); hover(t) => {root.tip=t;}
                 activate => { if root.cancellable { root.cancel(); } else { root.build(root.goal); } } }
         }
         Label { x: 730px; width: parent.width - 746px; horizontal-alignment: right; text: root.name; color: #acaeb2; }
@@ -365,7 +457,7 @@ export component Viewer inherits Window {
                 enabled: !root.busy;
                 clicked => { root.goal = i + 1; }
                 double-clicked => { root.open-quality(i + 1); }
-                changed has-hover => { root.tip = self.has-hover ? title + "   ·   двойной щелчок — настройки" : ""; }
+                changed has-hover => { root.tip = self.has-hover ? S.fmt(S.stage_hint,title,"") : ""; }
             }
             if pick.has-hover && !root.busy: Rectangle {
                 y: 11px; height: 24px; width: min(parent.width,caption.preferred-width + 18px);
@@ -379,23 +471,23 @@ export component Viewer inherits Window {
         background: #292b2e; visible: root.sidebar; clip: true;
         Heading {
             Tool { x: 6px; y: 0; icon: @image-url("icons/photo.svg");
-                available: !root.busy; hint: "Добавить фото"; hover(t) => {root.import-hint=t;} activate => {root.action(7);} }
+                available: !root.busy; hint: S.add_photos; hover(t) => {root.import-hint=t;} activate => {root.action(7);} }
             Tool { x: 39px; y: 0; icon: @image-url("icons/mask.svg");
-                available: root.shots.length>0 && !root.busy; hint: "Добавить маски"; hover(t) => {root.import-hint=t;} activate => {root.action(6);} }
+                available: root.shots.length>0 && !root.busy; hint: S.add_masks; hover(t) => {root.import-hint=t;} activate => {root.action(6);} }
         }
         if root.hint-visible && root.import-hint!="" && !root.busy && root.dialog==0: Rectangle {
             z: 5; x: 8px; y: 31px; width: hint-text.preferred-width + 18px; height: 26px;
             border-radius: 3px; background: #1d1f22; border-width: 1px; border-color: #5c626a;
             hint-text := Label { x: 9px; text: root.import-hint; overflow: clip; }
         }
-        if !root.has-project && !root.has-model: Label { x: 12px; y: 41px; height: 22px; text: "Нет открытого проекта"; color: #999ca1; }
+        if !root.has-project && !root.has-model: Label { x: 12px; y: 41px; height: 22px; text: S.no_project; color: #999ca1; }
         treeview := Flickable {
             y: 30px; height: info.y - self.y - 5px; width: parent.width;
             content-width: self.width; content-height: max(self.height,(root.tree.length + root.layers.length)*25px);
             for item[i] in root.layers: Rectangle {
                 y: i*25px; width: treeview.width; height: 25px;
                 background: !root.photo && root.group < 0 && root.layer == i ? #3a5065 : model-hit.has-hover ? #35373b : transparent;
-                Image { x: 24px; y: 5px; width: 16px; height: 16px; source: item.label == "Модель" || item.label=="Модель · GLB" ? @image-url("icons/cube.svg") : @image-url("icons/points.svg"); }
+                Image { x: 24px; y: 5px; width: 16px; height: 16px; source: item.label == S.model || item.label == S.model + " · GLB" ? @image-url("icons/cube.svg") : @image-url("icons/points.svg"); }
                 Label { x: 46px; width: parent.width - 133px; text: item.label; }
                 Label { x: parent.width - 86px; width: 73px; font-size: 12px; horizontal-alignment: right; text: item.value; color: #b2b5ba; }
                 model-hit := TouchArea { enabled: !root.busy; clicked => { root.pick-layer(i); } }
@@ -421,7 +513,7 @@ export component Viewer inherits Window {
         info := Rectangle {
             height: clamp(root.info-size,64px,parent.height - 150px); y: parent.height - self.height;
             background: #292b2e; clip: true;
-            Heading { title: "Свойство"; Label { x: parent.width*0.39; text: "Значение"; font-weight: 600; } }
+            Heading { title: S.property_name; Label { x: parent.width*0.39; text: S.property_value; font-weight: 600; } }
             Flickable {
                 y: 30px; height: parent.height - 30px; content-height: max(self.height,root.fields.length*24px);
                 content-width: self.width;
@@ -441,10 +533,18 @@ export component Viewer inherits Window {
         y: left.y; width: parent.width - left.width - (root.sidebar ? 5px : 0px); height: parent.height - self.y - 25px;
         Rectangle {
             y: 0; height: 30px; background: #292b2e;
-            Tab { x: 0; label: "Модель"; selected: !root.photo && root.has-model; available: root.has-model; activate => { root.browse(0); } }
-            Tab { x: 80px; label: "Снимок"; selected: root.photo; available: root.shots.length>0; activate => { root.browse(2); } }
-            Label { x: 174px; width: parent.width - 250px; color: #b5b8bd; font-size: 12px;
+            Tab { x: 0; label: S.model; selected: !root.photo && root.has-model; available: root.has-model; activate => { root.browse(0); } }
+            Tab { x: 80px; label: S.shot; selected: root.photo; available: root.shots.length>0; activate => { root.browse(2); } }
+            Label { x: 174px; width: parent.width - (root.photo ? 362px : 250px); color: #b5b8bd; font-size: 12px;
                 text: root.photo ? root.shots[root.current].filename : root.model-info; }
+            if root.photo: Rectangle { x: parent.width - 180px; y: 1px; width: 96px; height: 28px;
+                Tool { x: 0; icon: @image-url("icons/mask-hide.svg"); hint: S.mask_hide; active: root.tool == 4; available: !root.busy;
+                    hover(t) => {root.tip=t;} activate => {root.action(31);} }
+                Tool { x: 32px; icon: @image-url("icons/mask-show.svg"); hint: S.mask_show; active: root.tool == 5; available: !root.busy;
+                    hover(t) => {root.tip=t;} activate => {root.action(32);} }
+                Tool { x: 64px; icon: @image-url("icons/undo.svg"); hint: S.mask_undo; available: !root.busy;
+                    hover(t) => {root.tip=t;} activate => {root.action(33);} }
+            }
             Label { width: 60px; x: parent.width - 72px; horizontal-alignment: right; text: root.populated ? round(root.zoom*100) + "%" : ""; color: #b5b8bd; font-size: 12px; }
         }
         canvas := Rectangle {
@@ -458,13 +558,13 @@ export component Viewer inherits Window {
             }
             if !root.populated && root.has-project: Rectangle {
                 width: 210px; height: 84px;
-                Command { y: 6px; label: "Добавить фото…"; primary: true; activate => {root.action(7);} }
-                Command { y: 44px; label: "Добавить папку фото…"; activate => {root.action(8);} }
+                Command { y: 6px; label: S.add_photos + "…"; primary: true; activate => {root.action(7);} }
+                Command { y: 44px; label: S.add_photo_folder + "…"; activate => {root.action(8);} }
             }
             if !root.populated && !root.has-project: Rectangle {
                 width: 210px; height: 84px; x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
-                Command { y: 6px; label: "Создать проект…"; primary: true; activate => {root.action(0);} }
-                Command { y: 44px; label: "Открыть проект…"; activate => {root.action(1);} }
+                Command { y: 6px; label: S.create_project + "…"; primary: true; activate => {root.action(0);} }
+                Command { y: 44px; label: S.open_project + "…"; activate => {root.action(1);} }
             }
             drag := TouchArea {
                 enabled: root.populated;
@@ -544,7 +644,7 @@ export component Viewer inherits Window {
             }
             if root.pending-base && !root.photo: Rectangle {
                 y: parent.height - 44px; height: 38px; width: 366px; background: #292b2e;
-                for title[i] in ["Перевернуть","Применить","Отмена"]: Command {
+                for title[i] in [S.flip,S.apply,S.cancel]: Command {
                     x: 6px + 120px*i; width: 114px; label: title; primary: i==1;
                     activate => { root.action(23+i); }
                 }
@@ -631,7 +731,7 @@ export component Viewer inherits Window {
                         }
                     }
                     clicked => { if !self.rotating {root.cube-click(self.mouse-x/1px,self.mouse-y/1px);} }
-                    changed has-hover => { root.tip = self.has-hover ? "Грань — вид по нормали. X, Y, Z — переключить сторону." : ""; }
+                    changed has-hover => { root.tip = self.has-hover ? S.cube_hint : ""; }
                 }
                 for a[i] in ["X","Y","Z"]: Rectangle {
                     x: 5px + i*30px; y: 86px; height: 24px; width: 30px;
@@ -648,12 +748,12 @@ export component Viewer inherits Window {
             y: parent.height - root.strip-height + 5px; height: max(0px,root.strip-height - 5px); background: #26282b;
             Rectangle {
                 y: 0; height: 32px; background: #303235;
-                Label { x: 12px; text: "Снимки  ·  " + root.shots.length; font-weight: 600; }
-                Tool { x: 127px; y: 2px; width: 84px; icon: @image-url("icons/mask.svg"); label: "Маски";
-                    active: root.masks; available: root.has-masks; hint: "Предпросмотр масок на снимках"; hover(t) => { root.tip=t; }
+                Label { x: 12px; text: S.shots + "  ·  " + root.shots.length; font-weight: 600; }
+                Tool { x: 127px; y: 2px; width: 84px; icon: @image-url("icons/mask.svg"); label: S.masks;
+                    active: root.masks; available: root.has-masks; hint: S.masks_preview; hover(t) => { root.tip=t; }
                     activate => { root.masks = !root.masks; } }
                 Label { x: 226px; width: parent.width - 316px; font-size: 12px; color: #bcbfc4;
-                    text: root.checked < root.shots.length ? "Проверено: " + root.checked + " из " + root.shots.length : "В обработке: " + root.included + " из " + root.shots.length; }
+                    text: root.checked < root.shots.length ? S.fmt(S.checked_of,root.checked,root.shots.length) : S.fmt(S.used_of,root.included,root.shots.length); }
                 for step[i] in [-1,1]: Rectangle {
                     x: parent.width - 68px + i*31px; width: 30px; height: 30px;
                     background: arrow.has-hover ? #424549 : transparent;
@@ -676,7 +776,7 @@ export component Viewer inherits Window {
                     tile := TouchArea {
                         clicked => { root.select-shot(i); }
                         changed has-hover => {root.tip = self.has-hover ? shot.filename + "   ·   " + shot.reason + "   ·   " +
-                            (shot.pose==1 ? "Привязана" : shot.pose==-1 ? "Нет позы" : shot.pose==2 ? "Привязка устарела" : "Не рассчитана") + "   " + shot.warning : "";}
+                            (shot.pose==1 ? S.pose_ok : shot.pose==-1 ? S.pose_none : shot.pose==2 ? S.pose_stale : S.pose_unknown) + "   " + shot.warning : "";}
                         scroll-event(ev) => {root.shift-strip(ev.delta-y); return accept;}
                     }
                     Rectangle {
@@ -714,10 +814,11 @@ export component Viewer inherits Window {
         TouchArea { clicked => { root.project-menu=false;root.import-menu=false; } }
         Rectangle { x: 3px; y: 28px; width: 228px; height: 204px; background: #323438;
             border-width: 1px; border-color: #18191b;
-            for title[i] in ["Создать проект…","Открыть проект…","Сохранить","Сохранить как…","Импортировать                 ›","Открыть модель или PLY…","Очистить временный кэш"]: Rectangle {
+            for title[i] in [S.create_project + "…",S.open_project + "…",S.save,S.save_as + "…",S.import_data,S.open_model + "…",S.clear_cache]: Rectangle {
                 x: 4px; y: 4px + i*28px; height: 28px; width: 220px;
                 background: item.has-hover || (i==4 && root.import-menu) ? #405367 : transparent;
                 Label { x: 10px; text: title; }
+                if i==4: Label { x: parent.width - 22px; width: 12px; text: "›"; }
                 item := TouchArea {
                     changed has-hover => { if self.has-hover {root.import-menu=i==4;} }
                     clicked => { if i==4 {root.import-menu=true;} else {root.action(i==6 ? 35 : i);} }
@@ -726,7 +827,7 @@ export component Viewer inherits Window {
         }
         if root.import-menu: Rectangle { x: 227px; y: 140px; width: 184px; height: 92px; background: #323438;
             border-width: 1px; border-color: #18191b;
-            for title[i] in ["Маски…","Облако точек…","Папка фото…"]: Rectangle {
+            for title[i] in [S.masks + "…",S.point_cloud + "…",S.photo_folder + "…"]: Rectangle {
                 x: 4px; y: 4px + i*28px; height: 28px; width: 176px;
                 background: subitem.has-hover ? #405367 : transparent;
                 Label { x: 10px; text: title; }
@@ -737,8 +838,8 @@ export component Viewer inherits Window {
     if root.show-pairs: Rectangle {
         z: 13; background: #0007; TouchArea {clicked => {root.show-pairs=false;}}
         Rectangle { width: 580px; height: 420px; background: #292b2e;
-            Heading { title: root.pairs.length>0 ? "Пары снимков  ·  совпадения / подтверждено" : "Пары ещё не рассчитаны"; }
-            Command { x: 480px; y: 0; width: 100px; label: "Закрыть"; activate => {root.show-pairs=false;} }
+            Heading { title: root.pairs.length>0 ? S.pairs_title : S.pairs_empty; }
+            Command { x: 480px; y: 0; width: 100px; label: S.close; activate => {root.show-pairs=false;} }
             Flickable { y: 32px; height: 384px; content-width: self.width; content-height: max(self.height,root.pairs.length*25px);
                 for pair[i] in root.pairs: Rectangle { width: 580px; height: 25px; y: i*25px;
                     Label { x: 12px; width: 410px; text: pair.label; }
@@ -751,161 +852,144 @@ export component Viewer inherits Window {
         z: 14; background: #0007; TouchArea {}
         Rectangle {
             width: 554px; height: 280px; background: #2a2c30; border-color: #585b60; border-width: 1px;
-            Label { x: 22px; y: 14px; height: 26px; font-weight: 600; font-size: 16px; text: "Новый проект"; }
-            for title[i] in ["Базовое\nсканирование","Поворотный\nстол","Окружение"]: Rectangle {
+            Label { x: 22px; y: 14px; height: 26px; font-weight: 600; font-size: 16px; text: S.new_project; }
+            for title[i] in [S.mode_object,S.mode_table,S.mode_scene]: Rectangle {
                 x: 22px + i*174px; width: 162px; height: 162px; y: 52px;
                 background: choose-mode.pressed ? #374e64 : choose-mode.has-hover ? #394858 : #34373c;
                 border-radius: 6px; border-width: 1px; border-color: choose-mode.has-hover ? #98c8f5 : #51565d;
                 Image { y: 16px; width: 84px; height: 84px;
                     source: [@image-url("icons/scan-object.svg"),@image-url("icons/scan-table.svg"),@image-url("icons/scan-scene.svg")][i]; }
-                Text { y: 103px; height: 42px; width: parent.width; text: title; font-size: 14px;
+                Text { y: 103px; height: 42px; width: 116px; text: title; wrap: word-wrap; font-size: 14px;
                     horizontal-alignment: center; vertical-alignment: center; color: #edf0f4; }
                 choose-mode := TouchArea { clicked => {root.action(40+i);} }
             }
-            Command { x: 432px; width: 100px; y: 232px; label: "Отмена"; activate => {root.dialog=0;} }
+            Command { x: 432px; width: 100px; y: 232px; label: S.cancel; activate => {root.dialog=0;} }
         }
     }
     if root.dialog==5: Rectangle {
         z: 14; background: #0007; TouchArea {}
         Rectangle {
             width: 460px; height: 126px; background: #2a2c30; border-color: #585b60; border-width: 1px;
-            Label { x: 20px; y: 15px; height: 26px; font-size: 16px; font-weight: 600; text: "Проект ещё не сохранён"; }
-            Label { x: 20px; y: 41px; height: 24px; text: "При закрытии правки и результаты расчёта будут потеряны."; }
-            Command { x: 20px; y: 78px; width: 152px; label: "Не сохранять"; activate => {root.action(44);} }
-            Command { x: 196px; y: 78px; width: 100px; label: "Отмена"; activate => {root.dialog=0;} }
-            Command { x: 304px; y: 78px; width: 136px; primary: true; label: "Сохранить…"; activate => {root.action(2);} }
+            Label { x: 20px; y: 15px; height: 26px; font-size: 16px; font-weight: 600; text: S.unsaved_title; }
+            Label { x: 20px; y: 41px; height: 24px; text: S.unsaved_text; }
+            Command { x: 20px; y: 78px; width: 152px; label: S.dont_save; activate => {root.action(44);} }
+            Command { x: 196px; y: 78px; width: 100px; label: S.cancel; activate => {root.dialog=0;} }
+            Command { x: 304px; y: 78px; width: 136px; primary: true; label: S.save + "…"; activate => {root.action(2);} }
         }
     }
-    if root.dialog==6: Rectangle {
-        z: 14;
-        background: #0007; TouchArea {}
+    if root.dialog==6 && root.quality-step==1: ParamWindow {
+        title: S.params_matching; box-height: 304px;
+        accept => { root.dialog = 0; root.quality-ok(); }
+        reject => { root.dialog = 0; root.quality-cancel(); }
+        SectionTitle { y: 0; text: S.general; }
         Rectangle {
-            width: 560px; height: 320px; background: #2a2c30; border-color: #585b60; border-width: 1px;
-            Label { x: 22px; y: 14px; height: 26px; font-weight: 600; font-size: 16px;
-                text: "Настройки качества · " + root.stages[root.quality-step - 1]; }
-            HorizontalLayout {
-                x: 22px; y: 48px; width: 516px; height: 26px; spacing: 4px;
-                for n[i] in ["1 · Пары","2 · Разреж.","3 · Глубина","4 · Плотное","5 · Сетка","6 · Текстура"]: Rectangle {
-                    border-radius: 3px;
-                    background: root.quality-step==i+1 ? #395571 : st.has-hover ? #414448 : #232528;
-                    border-width: 1px; border-color: root.quality-step==i+1 ? #89b2da : #3e4146;
-                    Label { text: n; font-size: 11px; horizontal-alignment: center; }
-                    st := TouchArea { clicked => { root.quality-step = i + 1; } }
-                }
-            }
-            if root.quality-step==1 || root.quality-step==2: Rectangle {
-                x: 22px; y: 88px; width: 516px; height: 170px;
-                Label { y: 0; height: 24px; text: "Профиль признаков и поиска пар"; color: #c3ccda; }
-                HorizontalLayout {
-                    y: 28px; height: 30px; spacing: 8px;
-                    for t[i] in ["Быстрый","Стандартный (авто)","Высокий (RootSIFT)"]: Command {
-                        label: t; primary: root.q-match==i;
-                        activate => { root.q-match = i; root.quality-changed(); }
-                    }
-                }
-                if root.quality-step==1: Rectangle {
-                    y: 72px; height: 96px;
-                    Command { x: 0; y: 0; width: 254px;
-                        label: root.q-refine-focal ? "✓ Уточнять фокусное расстояние" : "Уточнять фокусное расстояние";
-                        primary: root.q-refine-focal;
-                        activate => { root.q-refine-focal = !root.q-refine-focal; root.quality-changed(); }
-                    }
-                    Label { y: 40px; height: 22px; text: "Решатель поворотного стола"; color: #c3ccda; }
-                    HorizontalLayout {
-                        y: 66px; height: 29px; spacing: 8px;
-                        for t[i] in ["Авто (гибрид)","Свободный","Жёсткий"]: Command {
-                            label: t; primary: root.q-table-solver==i;
-                            activate => { root.q-table-solver = i; root.quality-changed(); }
-                        }
-                    }
-                }
-                if root.quality-step==2: Text {
-                    y: 72px; width: 516px; height: 64px; color: #b5b8bd; font-size: 13px; wrap: word-wrap;
-                    text: "Разреженное облако формируется из опорных точек этапа сопоставления. Изменение профиля признаков пересчитает привязку и увеличит или уменьшит плотность облака.";
-                }
-            }
-            if root.quality-step==3: Rectangle {
-                x: 22px; y: 88px; width: 516px; height: 170px;
-                Label { y: 0; height: 24px; text: "Качество карт глубины"; color: #c3ccda; }
-                HorizontalLayout {
-                    y: 28px; height: 30px; spacing: 8px;
-                    for t[i] in ["Быстрое (640 px)","Среднее (PatchMatch)","Высокое (1600 px + тени)"]: Command {
-                        label: t; primary: root.q-depth==i;
-                        activate => { root.q-depth = i; root.quality-changed(); }
-                    }
-                }
-                Text {
-                    y: 74px; width: 516px; height: 64px; color: #b5b8bd; font-size: 13px; wrap: word-wrap;
-                    text: root.q-depth==0 ? "Быстрый проход до 640 px без PatchMatch. Подходит для черновой проверки сцены." :
-                          root.q-depth==1 ? "PatchMatch с учётом теней до 640 px. Сбалансировано по скорости и памяти." :
-                          "Подробный PatchMatch с учётом теней до 1600 px по длинной стороне. Максимальная детализация.";
-                }
-            }
-            if root.quality-step==4: Rectangle {
-                x: 22px; y: 88px; width: 516px; height: 170px;
-                Label { y: 0; height: 24px; text: "Слияние плотного облака"; color: #c3ccda; }
-                HorizontalLayout {
-                    y: 28px; height: 30px; spacing: 8px;
-                    for t[i] in ["Быстрое (640 px)","Подробное (до 1600 px)"]: Command {
-                        label: t; primary: root.q-dense==i;
-                        activate => { root.q-dense = i; root.quality-changed(); }
-                    }
-                }
-                Text {
-                    y: 74px; width: 516px; height: 64px; color: #b5b8bd; font-size: 13px; wrap: word-wrap;
-                    text: "Определяет детализацию объединения сохранённых карт глубины в плотное облако точек.";
-                }
-            }
-            if root.quality-step==5: Rectangle {
-                x: 22px; y: 88px; width: 516px; height: 170px;
-                Label { y: 0; height: 24px; text: "Построение поверхности"; color: #c3ccda; }
-                HorizontalLayout {
-                    y: 28px; height: 30px; spacing: 8px;
-                    for t[i] in ["Быстрая","Стандартная","Рельеф","TSDF"]: Command {
-                        label: t; primary: root.q-mesh==i;
-                        activate => { root.q-mesh = i; root.quality-changed(); }
-                    }
-                }
-                HorizontalLayout {
-                    y: 74px; height: 30px; spacing: 8px;
-                    Command { label: root.q-denoise ? "✓ Сглаживание" : "Сглаживание"; primary: root.q-denoise;
-                        activate => { root.q-denoise = !root.q-denoise; root.quality-changed(); } }
-                    Command { label: root.q-photo-colors ? "✓ Цвет вершин по фото" : "Цвет вершин по фото"; primary: root.q-photo-colors;
-                        activate => { root.q-photo-colors = !root.q-photo-colors; root.quality-changed(); } }
-                }
-                Text {
-                    y: 116px; width: 516px; height: 48px; color: #b5b8bd; font-size: 13px; wrap: word-wrap;
-                    text: root.q-mesh==0 ? "Равномерный шаг без адаптивного уточнения." :
-                          root.q-mesh==1 ? "Адаптивные локальные плоскости — рекомендуемый баланс качества и чистоты." :
-                          root.q-mesh==2 ? "Экспериментальный профиль рельефа: сохраняет мелкие выступы, возможен дополнительный шум." :
-                          "Объёмное слияние карт глубины TSDF.";
-                }
-            }
-            if root.quality-step==6: Rectangle {
-                x: 22px; y: 88px; width: 516px; height: 170px;
-                Label { y: 0; height: 24px; text: "Разрешение текстуры GLB"; color: #c3ccda; }
-                HorizontalLayout {
-                    y: 28px; height: 30px; spacing: 8px;
-                    for t[i] in ["1024 × 1024","2048 × 2048","4096 × 4096"]: Command {
-                        label: t; primary: root.q-texture==i;
-                        activate => { root.q-texture = i; root.quality-changed(); }
-                    }
-                }
-                Text {
-                    y: 74px; width: 516px; height: 64px; color: #b5b8bd; font-size: 13px; wrap: word-wrap;
-                    text: "Более высокое разрешение сохраняет мелкие детали текстуры, но увеличивает размер GLB и время запекания.";
-                }
-            }
-            Command { x: 22px; y: 274px; width: 130px; label: "По умолчанию";
-                activate => {
-                    if root.quality-step<=2 { root.q-match=1; root.q-refine-focal=false; root.q-table-solver=0; }
-                    else if root.quality-step==3 { root.q-depth=2; }
-                    else if root.quality-step==4 { root.q-dense=1; }
-                    else if root.quality-step==5 { root.q-mesh=1; root.q-denoise=true; root.q-photo-colors=true; }
-                    else { root.q-texture=1; }
-                    root.quality-changed();
-                } }
-            Command { x: 418px; y: 274px; width: 120px; primary: true; label: "Готово"; activate => { root.dialog = 0; } }
+            y: 22px; height: 112px; border-width: 1px; border-color: #36393e; border-radius: 3px; z: 2;
+            Label { x: 12px; y: 12px; height: 28px; text: S.accuracy + ":"; }
+            if root.project-mode==1: Label { x: 12px; y: 46px; height: 28px; text: S.table_solver + ":"; }
+            if root.project-mode==0: Label { x: 12px; y: 46px; height: 28px; text: S.pair_selection + ":"; }
+            if root.project-mode==2: Label { x: 12px; y: 46px; height: 28px; text: S.pair_window + ":"; }
+            CheckOption { x: 12px; y: 80px; width: 416px; label: S.refine_focal; checked <=> root.q-refine-focal; }
+            if root.project-mode==1: DropDown { id: "m-tbl"; x: 206px; y: 46px; width: 224px;
+                items: [S.solver_auto,S.solver_free,S.solver_fixed]; current <=> root.q-table-solver; }
+            if root.project-mode==0: DropDown { id: "m-obj"; x: 206px; y: 46px; width: 224px;
+                items: [S.pairs_auto,S.pairs_sequential,S.pairs_all]; current <=> root.q-pair-mode; }
+            if root.project-mode==2: DropDown { id: "m-env"; x: 206px; y: 46px; width: 224px;
+                items: [S.window_auto,S.window_wide,S.pairs_all]; current <=> root.q-pair-mode; }
+            DropDown { id: "m-acc"; x: 206px; y: 12px; width: 224px;
+                items: [S.fast,S.fmt(S.default_option,S.standard,""),S.high_rootsift]; current <=> root.q-match; }
+        }
+        SectionTitle { y: 144px; text: S.advanced; }
+        Rectangle {
+            y: 166px; height: 48px; border-width: 1px; border-color: #36393e; border-radius: 3px; z: 1;
+            Label { x: 12px; y: 10px; height: 28px; text: S.max_features + ":"; }
+            Entry { x: 266px; y: 10px; width: 164px; value <=> root.q-max-features; }
+        }
+    }
+    if root.dialog==6 && root.quality-step==2: ParamWindow {
+        title: S.params_sparse; box-height: 178px;
+        accept => { root.dialog = 0; root.quality-ok(); }
+        reject => { root.dialog = 0; root.quality-cancel(); }
+        SectionTitle { y: 0; text: S.general; }
+        Rectangle {
+            y: 22px; height: 56px; border-width: 1px; border-color: #36393e; border-radius: 3px;
+            Label { x: 12px; y: 14px; height: 28px; text: S.max_points + ":"; }
+            Entry { x: 266px; y: 14px; width: 164px; value <=> root.q-sparse-limit; }
+        }
+    }
+    if root.dialog==6 && root.quality-step==3: ParamWindow {
+        title: S.params_depth; box-height: 178px;
+        accept => { root.dialog = 0; root.quality-ok(); }
+        reject => { root.dialog = 0; root.quality-cancel(); }
+        SectionTitle { y: 0; text: S.general; }
+        Rectangle {
+            y: 22px; height: 56px; border-width: 1px; border-color: #36393e; border-radius: 3px;
+            Label { x: 12px; y: 14px; height: 28px; text: S.quality + ":"; }
+            DropDown { id: "d-qual"; x: 176px; y: 14px; width: 254px;
+                items: [S.depth_low,S.depth_medium,S.depth_high]; current <=> root.q-depth; }
+        }
+    }
+    if root.dialog==6 && root.quality-step==4: ParamWindow {
+        title: S.params_dense; box-height: 178px;
+        accept => { root.dialog = 0; root.quality-ok(); }
+        reject => { root.dialog = 0; root.quality-cancel(); }
+        SectionTitle { y: 0; text: S.general; }
+        Rectangle {
+            y: 22px; height: 56px; border-width: 1px; border-color: #36393e; border-radius: 3px;
+            Label { x: 12px; y: 14px; height: 28px; text: S.max_points + ":"; }
+            Entry { x: 266px; y: 14px; width: 164px; value <=> root.q-dense-limit; }
+        }
+    }
+    if root.dialog==6 && root.quality-step==5: ParamWindow {
+        title: S.params_mesh; box-height: 284px;
+        accept => { root.dialog = 0; root.quality-ok(); }
+        reject => { root.dialog = 0; root.quality-cancel(); }
+        SectionTitle { y: 0; text: S.general; }
+        Rectangle {
+            y: 22px; height: 52px; border-width: 1px; border-color: #36393e; border-radius: 3px; z: 2;
+            Label { x: 12px; y: 12px; height: 28px; text: S.mesh_method + ":"; }
+            DropDown { id: "g-meth"; x: 176px; y: 12px; width: 254px;
+                items: [S.fast,S.mesh_adaptive,S.mesh_relief,S.mesh_tsdf]; current <=> root.q-mesh; }
+        }
+        SectionTitle { y: 84px; text: S.advanced; }
+        Rectangle {
+            y: 106px; height: 90px; border-width: 1px; border-color: #36393e; border-radius: 3px; z: 1;
+            CheckOption { x: 12px; y: 8px; width: 416px; label: S.smooth_surface; checked <=> root.q-denoise; }
+            CheckOption { x: 12px; y: 34px; width: 416px; label: S.photo_colors; checked <=> root.q-photo-colors; }
+            Label { x: 12px; y: 60px; height: 24px; text: S.min_faces + ":"; }
+            Entry { x: 266px; y: 58px; width: 164px; height: 24px; value <=> root.q-min-faces; }
+        }
+    }
+    if root.dialog==6 && root.quality-step==6: ParamWindow {
+        title: S.params_texture; box-height: 178px;
+        accept => { root.dialog = 0; root.quality-ok(); }
+        reject => { root.dialog = 0; root.quality-cancel(); }
+        SectionTitle { y: 0; text: S.general; }
+        Rectangle {
+            y: 22px; height: 56px; border-width: 1px; border-color: #36393e; border-radius: 3px;
+            Label { x: 12px; y: 14px; height: 28px; text: S.texture_size + ":"; }
+            DropDown { id: "t-res"; x: 196px; y: 14px; width: 234px;
+                items: ["1024 × 1024",S.fmt(S.default_option,"2048 × 2048",""),"4096 × 4096"]; current <=> root.q-texture; }
+        }
+    }
+    if root.dialog==7: ParamWindow {
+        title: S.settings; box-height: 270px;
+        accept => {
+            root.language = root.set-language; root.right-side = root.set-side == 1; root.vsync = root.set-vsync;
+            root.dialog = 0; root.settings-ok();
+        }
+        reject => { root.dialog = 0; }
+        SectionTitle { y: 0; text: S.ui_section; }
+        Rectangle {
+            y: 22px; height: 80px; border-width: 1px; border-color: #36393e; border-radius: 3px; z: 2;
+            Label { x: 12px; y: 12px; height: 28px; width: 220px; text: S.panel_side + ":"; }
+            CheckOption { x: 12px; y: 48px; width: 416px; label: S.vsync; checked <=> root.set-vsync; }
+            DropDown { id: "u-side"; x: 236px; y: 12px; width: 194px; items: [S.side_left,S.side_right]; current <=> root.set-side; }
+        }
+        SectionTitle { y: 112px; text: S.localization; }
+        Rectangle {
+            y: 134px; height: 48px; border-width: 1px; border-color: #36393e; border-radius: 3px; z: 1;
+            Label { x: 12px; y: 10px; height: 28px; text: S.language + ":"; }
+            DropDown { id: "u-lang"; x: 236px; y: 10px; width: 194px; items: root.languages; current <=> root.set-language; }
         }
     }
     if root.dialog==3: Rectangle {
@@ -913,18 +997,18 @@ export component Viewer inherits Window {
         background: #0007; TouchArea {}
         Rectangle {
             width: 586px; height: 268px; background: #2a2c30; border-color: #585b60; border-width: 1px;
-            Label { x: 22px; y: 14px; height: 26px; font-weight: 600; font-size: 16px; text: "Импорт масок"; }
+            Label { x: 22px; y: 14px; height: 26px; font-weight: 600; font-size: 16px; text: S.import_masks; }
             Rectangle { y: 64px; height: 68px;
-                Label { x: 22px; y: 0; height: 29px; text: "Папка масок"; }
+                Label { x: 22px; y: 0; height: 29px; text: S.mask_folder; }
                 Entry { y: 0; x: 144px; width: 362px; value <=> root.masks-dir; }
                 Command { y: 0; x: 514px; width: 50px; label: "…"; activate => {root.action(12);} }
-                Label { x: 22px; y: 38px; height: 29px; text: "Шаблон маски"; }
+                Label { x: 22px; y: 38px; height: 29px; text: S.mask_pattern; }
                 Entry { y: 38px; x: 144px; width: 420px; value <=> root.pattern; }
             }
             Text { x: 22px; y: 152px; width: 542px; height: 46px; color: #c3ccda; font-size: 13px; text: root.notice; wrap: word-wrap; overflow: elide; }
-            Command { x: 310px; y: 220px; width: 110px; label: "Отмена"; activate => {root.dialog=0;} }
+            Command { x: 310px; y: 220px; width: 110px; label: S.cancel; activate => {root.dialog=0;} }
             Command { x: 430px; y: 220px; width: 134px; primary: true;
-                label: root.reviewed ? "Применить" : "Проверить";
+                label: root.reviewed ? S.apply : S.verify;
                 activate => {root.action(13);} }
         }
     }

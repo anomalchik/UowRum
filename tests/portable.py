@@ -82,9 +82,8 @@ with tempfile.TemporaryDirectory() as td:
     for archive in info["archives"].values():
         (root/"cache"/archive["file"]).unlink()
     assert b"checked=4" in shot(copy)
-    photo=click(302,13)
-    hide=photo+click(345,157)+["--drag","735","300","800","360"]
-    undo=photo+click(345,214)
+    hide=click(1115,92)+["--drag","735","300","800","360"]
+    undo=click(1179,92)
     shot(copy,*hide,*undo,*save)
     assert read_uow(copy)["input"]["views"][0]["mask"].endswith("0_msk.png")
     shot(copy,*hide,*save)

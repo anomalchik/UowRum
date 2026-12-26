@@ -67,13 +67,25 @@ with tempfile.TemporaryDirectory() as temp:
     shot("подпись",root,*click(306,680),report=b"checked=4 included=3")
     shot("размеры",root,"--settings",layout,*drag(266,400,326,400),
          *drag(640,h-269,640,h-319),*drag(120,h-264,120,h-304))
-    assert layout.read_text().split()==["1","1","0","324","276","296"],layout.read_text()
+    assert layout.read_text().split()==["1","1","0","324","276","296","1","ru"],layout.read_text()
     restored=shot("восстановлено",root,"--settings",layout)
     assert restored.getpixel((326,300))==(31,32,34)
     layout.write_text("1 0 1 324 276 296")
     right=shot("справа",root,"--settings",layout)
     assert right.getpixel((w-326,300))==(31,32,34)
     assert right.getpixel((w//3,h-100))!=raw.getpixel((w//3,h-100))
+    # Old layout files have no language. Change it live, then reopen; Cancel changes nothing.
+    settings=click(315,13)
+    english=click(751,473)+click(690,529)
+    shot("отмена-настроек",root,"--settings",layout,*settings,*english,*click(690,520),report=b"language=ru vsync=1")
+    shot("язык",root,"--settings",layout,*settings,*english,*click(440,397),*click(594,520),
+         report=b"language=en vsync=0")
+    assert layout.read_text().split()==["1","0","1","324","276","296","0","en"],layout.read_text()
+    shot("english",root,"--settings",layout,report=b"message=Project opened")
+    shot("english-status",root,"--settings",layout,report=b"Accepted No majority")
+    shot("сторона",root,"--settings",layout,*settings,*click(751,363),*click(751,393),*click(594,520),
+         report=b"message=Settings applied")
+    assert layout.read_text().split()[2]=="0"
     shot("ось","--demo",*click(w-92,225),report=b"yaw=1.5708")
     shot("куб","--demo",*drag(w-72,168,w-42,183),report=b"yaw=0.5")
     shot("профиль",root,report="Нет большинства".encode())
@@ -81,7 +93,7 @@ with tempfile.TemporaryDirectory() as temp:
         v["metadata"].update(model="A",focal_mm=20)
     views[2]["metadata"]["focal_mm"]=20.04
     (root/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=views)))
-    shot("большинство",root,report="Отличие: модель камеры".encode())
+    shot("большинство",root,report="Отличие: Модель камеры".encode())
     (root/"cameras.json").write_text(json.dumps(dict(cameras=[
         dict(file="деталь.png",registered=i==0,R=[1,0,0,0,1,0,0,0,1],t=[1,2,3]) for i in range(4)])))
     shot("привязка",root,report=b"registered=1 pairs=0")
@@ -121,8 +133,8 @@ with tempfile.TemporaryDirectory() as temp:
     shot("масштаб-сдвиг",cloud,*drag(266,400,326,400),*click(106,48),*drag(cx,cy,cx+35,cy+20),
          "--middle",*drag(cx,cy,cx+50,cy+60),*click(342,48),*drag(cx+65,cy+45,cx+95,cy+75),
          scale="1.5",report=b"marked=1 removed=0")
-    shot("объём",cloud,*select,*click(145,13),*click(200,157),report=b"layers=1 marked=0 removed=4")
-    shot("настройки-меню",cloud,*click(145,13),*click(200,241),report=b"dialog=6 quality_step=3")
+    shot("объём",cloud,*select,*click(145,13),*click(200,73),report=b"layers=1 marked=0 removed=4")
+    shot("настройки-меню",cloud,*click(145,13),*click(200,157),report=b"dialog=6 quality_step=3")
     shot("настройки-двойной",cloud,*click(950,72),*click(950,72),report=b"dialog=6 quality_step=5")
     # A concave outline captures the two neighbours but leaves the centre out.
     radius=int((h-142)*.47*.75)

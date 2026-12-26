@@ -27,7 +27,7 @@ struct Document {
         std::vector<size_t> values;
         for (auto& v:input->views) {
             auto it=std::ranges::find(photos->views,v.photo,&View::photo);
-            if (it==photos->views.end()) throw std::runtime_error("Неизвестный кадр");
+            if (it==photos->views.end()) throw std::runtime_error(tr(S::err_unknown_shot));
             values.push_back(size_t(it-photos->views.begin()));
         }
         return values;
@@ -53,6 +53,38 @@ struct Document {
         runs.back()["status"]=step==6?"done":"checkpoint";
         if (isProjectFile(store.manifest)) save(store.manifest);
     }
+    // A run with changed parameters links the unaffected stages of its parent.
+    void inherit(const fs::path& run) {
+        auto& cfg=runs.back();
+        if (!cfg.contains("parent")) return;
+        const auto parent=cfg.at("parent").get<std::string>();
+        const auto from=local(work(),parent);
+        const int kept=cfg.at("stage");
+        const bool surface=cfg.contains("source");
+        if (managed()) {
+            if (!surface && kept>=2) store.restore("sparse",parent+"/poses/");
+            if (!surface && kept>=3) store.restore("depth",parent+"/dense/");
+            if (kept>=5) store.restore("models",parent+"/mesh/");
+        }
+        for (auto& e:fs::recursive_directory_iterator(from)) if (e.is_regular_file()) {
+            const auto rel=e.path().lexically_relative(from);
+            const auto top=*rel.begin(),name=rel.filename();
+            const int step=top=="pairs"?1:top=="poses"?(name=="sparse.ply"?2:1):
+                top=="dense"?(name=="dense.ply" || name=="dense.json"?4:3):top=="mesh"?5:7;
+            if (step>kept || (surface && step<5) || fs::exists(run/rel)) continue;
+            fs::create_directories((run/rel).parent_path());
+            std::error_code ec;
+            fs::create_hard_link(e.path(),run/rel,ec);
+            if (ec) {
+                auto temp=run/rel;temp+=".tmp";
+                fs::copy_file(e.path(),temp,fs::copy_options::overwrite_existing);
+                fs::rename(temp,run/rel);
+            }
+        }
+        if (!surface && kept>=2) result(run/"poses/sparse.ply");
+        if (kept>=5) result(run/"mesh/mesh.ply");
+        cfg.erase("parent");
+    }
     fs::path location;
     bool managed() const {return !store.manifest.empty();}
     fs::path name() const {return isProjectFile(store.manifest)?store.manifest.stem():location.filename();}
@@ -71,7 +103,7 @@ struct Document {
         store.manifest=source;
         auto dir=store.work();
         const auto& manifest=config.at("input");
-        if (manifest.at("schema")!=2 || !manifest.at("views").is_array()) throw std::runtime_error("Ошибка списка снимков");
+        if (manifest.at("schema")!=2 || !manifest.at("views").is_array()) throw std::runtime_error(tr(S::err_shot_list));
         for (const auto& v:manifest.at("views")) {
             local(dir,v.at("photo"));
             if (v.contains("mask")) local(dir,v.at("mask"));
@@ -83,7 +115,7 @@ struct Document {
         const auto free=fs::space(dir).available;
         for (auto group:groups) {
             auto bytes=store.unpackedSize(group);
-            if (bytes>free-total) throw std::runtime_error("Не хватает места для распаковки проекта во временную папку");
+            if (bytes>free-total) throw std::runtime_error(tr(S::err_unpack_space));
             total+=bytes;
         }
         progress(.01);
@@ -96,7 +128,7 @@ struct Document {
         writeJson(dir/"project.json",manifest);
         photos=std::make_shared<Project>(loadProject(dir,true));
         for (auto& v:photos->views) if (!fs::is_regular_file(v.photo) || (v.mask && !fs::is_regular_file(*v.mask)))
-            throw std::runtime_error("В архиве отсутствует снимок или маска");
+            throw std::runtime_error(tr(S::err_archive_shot));
         disabled=config.at("disabled").get<std::vector<bool>>();
         runs=config.at("runs");
         quality=config.value("quality",Json::object());
@@ -104,7 +136,7 @@ struct Document {
         for (auto& r:runs) {
             auto key=r.at("id").get<std::string>();
             if (key.find('/')!=std::string::npos || !(key.starts_with("run-") || key.starts_with("surface-")))
-                throw std::runtime_error("Ошибка идентификатора запуска");
+                throw std::runtime_error(tr(S::err_run_id));
             local(dir,key);
             if (!r.contains("pipeline")) {
                 int old=r.at("stage");
@@ -113,15 +145,15 @@ struct Document {
                 r["pipeline"]=2;
             }
             if (r.at("pipeline")!=2 || r.at("stage")<0 || r.at("stage")>6 || !r.at("inputs").is_array())
-                throw std::runtime_error("Повреждена контрольная точка");
+                throw std::runtime_error(tr(S::err_checkpoint));
             for (auto& i:r.at("inputs")) if (!i.is_number_unsigned() || i>=photos->views.size())
-                throw std::runtime_error("Повреждена связь снимков с расчётом");
+                throw std::runtime_error(tr(S::err_run_inputs));
         }
         for (const auto& rec:config.at("layers")) {
             Layer l;
             l.id=rec.at("id");
             if (l.id.empty() || l.id.find_first_not_of("0123456789")!=std::string::npos)
-                throw std::runtime_error("Некорректный ID слоя");
+                throw std::runtime_error(tr(S::err_layer_id));
             l.file=local(dir,rec.at("file"));
             l.count=rec.at("count");
             l.placement=rec.value("placement",Placement{});
@@ -139,9 +171,9 @@ struct Document {
                         auto& files=info.at("files");
                         if (files.contains(file) && files.at(file).at("crc")==rec.at("cloud_crc")) match=true;
                     }
-                    if (!match) throw std::runtime_error("Правки относятся к другой версии облака");
+                    if (!match) throw std::runtime_error(tr(S::err_edit_version));
                 }
-                if (!l.count || l.count>100000000) throw std::runtime_error("Ошибка размера облака");
+                if (!l.count || l.count>100000000) throw std::runtime_error(tr(S::err_cloud_size));
                 auto& e=l.edits;
                 e.revision=rec.value("editRevision","legacy");
                 e.erased.resize(l.count);e.selected.resize(l.count);
@@ -151,7 +183,7 @@ struct Document {
                 for (size_t i=0;i<l.count;++i) if (f.get()) {
                     batch.push_back(unsigned(i));e.erased[i]=true;++e.removed;
                 }
-                if (size_t(e.removed)>=l.count) throw std::runtime_error("Пустое облако");
+                if (size_t(e.removed)>=l.count) throw std::runtime_error(tr(S::err_cloud_empty));
             }
             layers.push_back(std::move(l));
         }
@@ -169,7 +201,7 @@ struct Document {
         return managed()?store.trimScratch(keepFile):0;
     }
     void save(fs::path dest,Progress progress={}) {
-        if (!photos) throw std::runtime_error("Сначала создайте проект");
+        if (!photos) throw std::runtime_error(tr(S::err_need_project));
         auto dir=store.work();
         TempFolder staging;
         auto input=staging.dir/"manifest";
@@ -234,7 +266,7 @@ struct Document {
                 rec["poses"]=utf8(poses);rec["dense"]=utf8(dense);
                 for (auto& view:layer.input->views) {
                     auto it=std::ranges::find(photos->views,view.photo,&View::photo);
-                    if (it==photos->views.end()) throw std::runtime_error("Не найден исходный снимок облака");
+                    if (it==photos->views.end()) throw std::runtime_error(tr(S::err_cloud_source));
                     rec["inputs"].push_back(it-photos->views.begin());
                 }
             }

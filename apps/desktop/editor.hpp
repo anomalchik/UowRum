@@ -95,7 +95,7 @@ struct Edits {
     std::shared_ptr<PreviewMesh> preview(const PreviewMesh& cloud) {
         size_t n=cloud.vertices.size();
         if (erased.size()!=n) {
-            if (removed) throw std::runtime_error("Количество точек изменилось после правки");
+            if (removed) throw std::runtime_error(tr(S::err_point_count));
             *this={};erased.resize(n);selected.resize(n);
         }
         auto result=std::make_shared<PreviewMesh>();
@@ -135,10 +135,10 @@ struct Layer {
     bool textured() const {return file.extension()==".glb";}
     bool mesh() const {return file.filename()=="mesh.ply" || textured();}
     std::string label() const {
-        if (textured()) return "Модель · GLB";
-        if (mesh()) return "Модель";
-        if (file.filename()=="sparse.ply") return "Разреженное облако";
-        if (file.filename()=="dense.ply") return "Плотное облако";
+        if (textured()) return tr(S::model)+std::string(" · GLB");
+        if (mesh()) return tr(S::model);
+        if (file.filename()=="sparse.ply") return tr(S::sparse_cloud);
+        if (file.filename()=="dense.ply") return tr(S::dense_cloud);
         return utf8(file.filename());
     }
 };
@@ -217,14 +217,19 @@ inline void panels(Viewer& ui,const fs::path& path,bool save) {
         std::error_code ec;
         fs::create_directories(path.parent_path(),ec);
         std::ofstream(path)<<ui.get_sidebar()<<' '<<ui.get_film()<<' '<<ui.get_right_side()<<' '
-                           <<ui.get_side_size()<<' '<<ui.get_info_size()<<' '<<ui.get_film_size()<<'\n';
+                           <<ui.get_side_size()<<' '<<ui.get_info_size()<<' '<<ui.get_film_size()<<' '
+                           <<ui.get_vsync()<<' '<<languages[activeLanguage].code<<'\n';
     } else {
         bool side,film,right;
         float width,info,height;
-        if (std::ifstream(path)>>side>>film>>right>>width>>info>>height &&
+        std::ifstream in(path);
+        if (in>>side>>film>>right>>width>>info>>height &&
             width>=220 && info>=64 && height>=148 && std::max({width,info,height})<20000) {
             ui.set_sidebar(side);ui.set_film(film);ui.set_right_side(right);
             ui.set_side_size(width);ui.set_info_size(info);ui.set_film_size(height);
+            // Files written before 0.6 end here.
+            bool vsync;std::string language;
+            if (in>>vsync>>language) {ui.set_vsync(vsync);activeLanguage=findLanguage(language);}
         }
     }
 }

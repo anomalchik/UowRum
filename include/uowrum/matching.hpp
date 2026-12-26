@@ -32,7 +32,7 @@ struct Verification {
 enum class MatchProfile { standard, thorough };
 Descriptor rootSift(Descriptor);
 Features sift(Size size, std::span<const uint8_t> rgb, std::span<const uint8_t> mask={},
-              MatchProfile profile=MatchProfile::standard);
+              MatchProfile profile=MatchProfile::standard, size_t limit=0);
 std::vector<Match> mutualMatches(const Neighbors&, double ratio=0.78);
 Verification verify(const Features& a, const Features& b, std::vector<Match> matches);
 }

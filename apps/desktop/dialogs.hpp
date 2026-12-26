@@ -6,6 +6,12 @@
 #include <shobjidl.h>
 #endif
 namespace desktop {
+#ifdef _WIN32
+inline std::wstring wide(S key) {return pathFromUtf8(tr(key)).wstring();}
+inline std::wstring fileFilter(const std::wstring& name,const std::wstring& pattern) {
+    return name+L'\0'+pattern+L'\0';
+}
+#endif
 inline fs::path saveDialog(const Document& doc) {
 #ifdef _WIN32
     std::vector<wchar_t> name(32768);
@@ -14,24 +20,25 @@ inline fs::path saveDialog(const Document& doc) {
     if (suggested.size()<name.size()) std::copy(suggested.begin(),suggested.end(),name.begin());
     OPENFILENAMEW d{};
     d.lStructSize=sizeof(d);d.hwndOwner=GetActiveWindow();
-    d.lpstrTitle=L"Сохранить проект как";
-    d.lpstrFilter=L"Проект UowRum (*.uow)\0*.uow\0\0";
+    const auto title=wide(S::save_as),filter=fileFilter(L"UowRum (*.uow)",L"*.uow");
+    d.lpstrTitle=title.c_str();
+    d.lpstrFilter=filter.c_str();
     d.lpstrDefExt=L"uow";
     d.lpstrInitialDir=doc.location.empty()?nullptr:doc.location.c_str();
     d.lpstrFile=name.data();d.nMaxFile=DWORD(name.size());
     d.Flags=OFN_EXPLORER|OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
     if (GetSaveFileNameW(&d)) return name.data();
-    if (CommDlgExtendedError()) throw std::runtime_error("Ошибка диалога сохранения");
+    if (CommDlgExtendedError()) throw std::runtime_error(tr(S::err_save_dialog));
     return {};
 #else
     auto dialog=popen("zenity --file-selection --save --confirm-overwrite --file-filter='*.uow'","r");
-    if (!dialog) throw std::runtime_error("Не удалось открыть диалог сохранения");
+    if (!dialog) throw std::runtime_error(tr(S::err_save_dialog));
     std::string result;
     char buf[1024];
     while (fgets(buf,sizeof(buf),dialog)) result+=buf;
     int status=pclose(dialog);
     if (status==256) return {};
-    if (status!=0) throw std::runtime_error("Для сохранения установите Zenity");
+    if (status!=0) throw std::runtime_error(tr(S::err_zenity));
     if (!result.empty() && result.back()=='\n') result.pop_back();
     return pathFromUtf8(result);
 #endif
@@ -41,9 +48,9 @@ inline std::vector<fs::path> choose(int command) {
     if (command==8 || command>=10) {
         IFileOpenDialog* dlg=nullptr;
         auto hr=CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dlg));
-        if (FAILED(hr)) throw std::runtime_error("Диалог папки недоступен");
+        if (FAILED(hr)) throw std::runtime_error(tr(S::err_folder_dialog));
         dlg->SetOptions(FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST|FOS_NOCHANGEDIR);
-        dlg->SetTitle(command==8?L"Папка фотографий":L"Папка масок");
+        dlg->SetTitle(wide(command==8?S::photo_folder:S::mask_folder).c_str());
         IShellItem* item=nullptr;
         fs::path result;
         if (SUCCEEDED(dlg->Show(GetActiveWindow())) && SUCCEEDED(dlg->GetResult(&item))) {
@@ -60,8 +67,9 @@ inline std::vector<fs::path> choose(int command) {
         OPENFILENAMEW d{};
         d.lStructSize=sizeof(d);d.hwndOwner=GetActiveWindow();
         d.lpstrFile=buf.data();d.nMaxFile=DWORD(buf.size());
-        d.lpstrFilter=command==1?L"Проекты UowRum (*.uow; project.json)\0*.uow;project.json\0\0":
-                        command==7?L"Фотографии\0*.jpg;*.jpeg;*.png\0\0":L"Модель или облако\0*.ply;*.glb\0\0";
+        const auto filter=command==1?fileFilter(L"UowRum (*.uow; project.json)",L"*.uow;project.json"):
+            command==7?fileFilter(wide(S::shots),L"*.jpg;*.jpeg;*.png"):fileFilter(wide(S::model_or_cloud),L"*.ply;*.glb");
+        d.lpstrFilter=filter.c_str();
         d.Flags=OFN_EXPLORER|OFN_FILEMUSTEXIST|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST;
         if (command==7) d.Flags|=OFN_ALLOWMULTISELECT;
         if (GetOpenFileNameW(&d)) {
@@ -72,18 +80,18 @@ inline std::vector<fs::path> choose(int command) {
             for (;*next;next+=wcslen(next)+1) files.push_back(dir/next);
             return files;
         }
-        if (auto code=CommDlgExtendedError()) throw std::runtime_error("Ошибка выбора файла: "+std::to_string(code));
+        if (auto code=CommDlgExtendedError()) throw std::runtime_error(tr(S::err_file_dialog,code));
     }
 #else
     if (command==8 || command>=10) {
         auto dialog=popen("zenity --file-selection --directory","r");
-        if (!dialog) throw std::runtime_error("Диалог папки недоступен");
+        if (!dialog) throw std::runtime_error(tr(S::err_folder_dialog));
         std::string result;
         char buf[1024];
         while (fgets(buf,sizeof(buf),dialog)) result+=buf;
         int status=pclose(dialog);
         if (status==256) return {};
-        if (status!=0) throw std::runtime_error("Для выбора папки установите Zenity");
+        if (status!=0) throw std::runtime_error(tr(S::err_zenity));
         if (!result.empty() && result.back()=='\n') result.pop_back();
         if (!result.empty()) return {pathFromUtf8(result)};
     }
@@ -99,7 +107,7 @@ inline Images review(Viewer& ui,Images original,const std::vector<fs::path>& sel
     if (!str(ui.get_masks_dir()).empty()) options.masks=pathOf(ui.get_masks_dir());
     size_t added=0,matched=0,missing=0,replacing=0;
     if (action==3) {
-        if (!options.masks) throw std::runtime_error("Выберите папку масок");
+        if (!options.masks) throw std::runtime_error(tr(S::err_mask_folder));
         std::vector<fs::path> photos,masks;
         for (auto& v:p->views) photos.push_back(v.photo);
         for (auto& e:fs::directory_iterator(*options.masks)) if (e.is_regular_file()) masks.push_back(e.path());
@@ -111,9 +119,9 @@ inline Images review(Viewer& ui,Images original,const std::vector<fs::path>& sel
             v.mask=it->mask;
             loadMask(v);++matched;
         }
-        if (!matched) throw std::runtime_error("По шаблону не найдено ни одной маски");
+        if (!matched) throw std::runtime_error(tr(S::err_no_masks));
     } else {
-        if (selected.empty() && options.photos.empty()) throw std::runtime_error("Выберите папку фотографий");
+        if (selected.empty() && options.photos.empty()) throw std::runtime_error(tr(S::err_photo_folder));
         auto scan=selected.empty()?scanDirectory(options):scanPhotos(options,selected);
         for (auto& view:scan.views) {
             if (std::ranges::find(p->views,view.photo,&View::photo)!=p->views.end()) continue;
@@ -121,11 +129,10 @@ inline Images review(Viewer& ui,Images original,const std::vector<fs::path>& sel
             if (view.mask) ++matched; else if (options.masks) ++missing;
             p->views.push_back(view);++added;
         }
-        if (!added) throw std::runtime_error("Новых снимков нет");
+        if (!added) throw std::runtime_error(tr(S::err_no_new_shots));
         if (options.masks && !scan.warnings.empty()) throw std::runtime_error(scan.warnings.front());
     }
-    ui.set_notice(Text("Новых фото: "+std::to_string(added)+"  ·  Масок: "+std::to_string(matched)+
-        "  ·  Пропущено: "+std::to_string(missing)+"  ·  Заменить: "+std::to_string(replacing)));
+    ui.set_notice(Text(tr(S::import_report,added,matched,missing,replacing)));
     return p;
 }
 }

@@ -13,7 +13,7 @@ inline double dot(Vec a,Vec b){return std::inner_product(a.begin(),a.end(),b.beg
 inline Vec cross(Vec a,Vec b){return {a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]};}
 inline Vec unit(Vec v){
     auto n=std::sqrt(dot(v,v));
-    if (!(n>1e-12)) throw std::runtime_error("Вырожденное основание");
+    if (!(n>1e-12)) throw std::runtime_error(tr(S::err_base_degenerate));
     return mul(v,1/n);
 }
 inline Vec xyz(PreviewVertex p){return {p.x,p.y,p.z};}
@@ -93,7 +93,7 @@ struct Glb {
     std::vector<unsigned char> bin;
     uint32_t vertices{},indices{},imageBytes{};
     explicit Glb(const fs::path& path) {
-        auto check=[](bool ok){if(!ok) throw std::runtime_error("Ожидается GLB формата UowRum");};
+        auto check=[](bool ok){if(!ok) throw std::runtime_error(tr(S::err_glb_format));};
         std::ifstream in(path,std::ios::binary);in.exceptions(std::ios::failbit|std::ios::badbit);
         auto word=[&](){uint32_t x;in.read(reinterpret_cast<char*>(&x),4);return x;};
         check(word()==0x46546c67 && word()==2 && word()==fs::file_size(path));
@@ -114,14 +114,14 @@ struct Glb {
         auto png=bin.data()+vertices*32+indices*4;
         int w,h,c;
         if (!stbi_info_from_memory(png,imageBytes,&w,&h,&c) || w!=h || w<=0 || w>4096)
-            throw std::runtime_error("Недопустимая текстура");
+            throw std::runtime_error(tr(S::err_glb_texture));
         std::unique_ptr<unsigned char,decltype(&stbi_image_free)> rgba(stbi_load_from_memory(png,imageBytes,&w,&h,&c,4),stbi_image_free);
-        if (!rgba) throw std::runtime_error("Повреждённая текстура");
+        if (!rgba) throw std::runtime_error(tr(S::err_glb_texture_damaged));
         m.side=w;m.texture.resize(w*h);std::memcpy(m.texture.data(),rgba.get(),w*h*4);
         Vec lo{INFINITY,INFINITY,INFINITY},hi=mul(lo,-1);
         for (uint32_t i=0;i<vertices;++i) {
             float v[8];std::memcpy(v,bin.data()+32*i,32);
-            for (auto x:v) if (!std::isfinite(x) || std::abs(x)>1e12) throw std::runtime_error("Ошибка данных GLB");
+            for (auto x:v) if (!std::isfinite(x) || std::abs(x)>1e12) throw std::runtime_error(tr(S::err_glb_data));
             for (int k=0;k<3;++k) {lo[k]=std::min(lo[k],double(v[k]));hi[k]=std::max(hi[k],double(v[k]));}
             m.uv.push_back({v[6],v[7]});
             auto texel=[&](float a){return int(std::clamp(a,0.f,1.f)*(w-1));};
@@ -129,16 +129,16 @@ struct Glb {
         }
         m.center=mul(sub(hi,mul(lo,-1)),.5);m.radius=0;
         for (auto p:m.vertices) {auto d=sub(xyz(p),m.center);m.radius=std::max(m.radius,std::sqrt(dot(d,d)));}
-        if (!(m.radius>0)) throw std::runtime_error("Пустая модель");
+        if (!(m.radius>0)) throw std::runtime_error(tr(S::err_glb_empty));
         for (auto& p:m.vertices) {
             auto v=mul(sub(xyz(p),m.center),1/m.radius);p={float(v[0]),float(v[1]),float(v[2]),p.rgb};
         }
         m.triangles.resize(indices/3);std::memcpy(m.triangles.data(),bin.data()+32*vertices,indices*4);
-        for (auto f:m.triangles) for (auto i:f) if (i>=vertices) throw std::runtime_error("Ошибка индекса GLB");
+        for (auto f:m.triangles) for (auto i:f) if (i>=vertices) throw std::runtime_error(tr(S::err_glb_index));
         return m;
     }
     void save(const fs::path& path,const Placement& placement,const PreviewMesh& preview) {
-        if (fs::exists(path) || vertices!=preview.vertices.size()) throw std::runtime_error("Нужен новый файл GLB");
+        if (fs::exists(path) || vertices!=preview.vertices.size()) throw std::runtime_error(tr(S::err_glb_new_file));
         Vec low{INFINITY,INFINITY,INFINITY},high=mul(low,-1);
         for (uint32_t i=0;i<vertices;++i) {
             float v[8];std::memcpy(v,bin.data()+32*i,32);
@@ -151,7 +151,7 @@ struct Glb {
         }
         doc["accessors"][0]["min"]=low;doc["accessors"][0]["max"]=high;
         auto count=preview.triangles.size()*3;
-        if (count>indices || !count) throw std::runtime_error("Ошибка граней");
+        if (count>indices || !count) throw std::runtime_error(tr(S::err_glb_faces));
         std::memcpy(bin.data()+32*vertices,preview.triangles.data(),count*4);
         doc["accessors"][3]["count"]=count;
         std::string text=doc.dump();while(text.size()%4) text+=' ';

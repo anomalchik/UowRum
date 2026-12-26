@@ -71,6 +71,7 @@ struct StageProgress {
 };
 fs::path surfaceFrom(Document& job,Images p,fs::path poses,fs::path dense,fs::path run,std::vector<bool> excluded,int goal,
                      StageProgress& stage,std::atomic<bool>& cancel) {
+    job.inherit(run);
     if (job.managed() && job.runs.back().contains("source")) {
         job.store.restore("depth",utf8(dense.lexically_relative(job.work()))+"/");
         if (job.runs.back().at("stage")==5) job.store.restore("models",utf8(run.filename())+"/");
@@ -86,6 +87,7 @@ fs::path surfaceFrom(Document& job,Images p,fs::path poses,fs::path dense,fs::pa
     surface.tsdf=mq==3;
     surface.denoise=cfg.value("denoise",true);
     surface.photoColors=cfg.value("photoColors",true);
+    surface.minFaces=std::max<size_t>(1,cfg.value("minFaces",500u));
     surface.progress=stage.work(5);
     if (cfg.at("stage")<5) {
         reconstructMesh(*p,poses,dense,run/"mesh",surface);
@@ -107,6 +109,7 @@ fs::path reconstructProject(Document& job,Images p,fs::path run,int pause,StageP
         if (!fs::create_directory(run)) throw std::runtime_error("Cannot create result folder");
         saveProject(*p,run/"input");
     } else {
+        job.inherit(run);
         if (job.managed()) {
             auto prefix=utf8(run.filename())+"/";
             if (completed==2 || completed==3) job.store.restore("sparse",prefix);
@@ -126,8 +129,9 @@ fs::path reconstructProject(Document& job,Images p,fs::path run,int pause,StageP
         const bool exhaustive=cfg.value("pairWindow",5)==0;
         if (exhaustive) pairs.window.reset();
         const bool thorough=cfg.value("thorough",exhaustive);
+        const size_t maxFeatures=cfg.value("maxFeatures",0u);
         analyzeSeries(*p,pairs,masks,run/"pairs",thorough?MatchProfile::thorough:MatchProfile::standard,
-                      stage.work(1).range(0,.65));
+                      stage.work(1).range(0,.65),maxFeatures);
         AlignOptions options;
         options.progress=stage.work(1).range(.65,1);
         options.guideMasks=masks;
@@ -143,7 +147,7 @@ fs::path reconstructProject(Document& job,Images p,fs::path run,int pause,StageP
     if (pause==1) return run;
     if (completed<2) {
         stage=2;
-        buildSparseCloud(*p,run/"poses",stage.work(2));
+        buildSparseCloud(*p,run/"poses",stage.work(2),cfg.value("sparseLimit",0u));
         job.checkpoint(2,p,run);
     }
     if (cancel) return {};
@@ -151,7 +155,6 @@ fs::path reconstructProject(Document& job,Images p,fs::path run,int pause,StageP
     const bool detail=cfg.value("detail",true);
     const bool patchmatch=cfg.value("patchmatch",true);
     const bool shadows=cfg.value("shadows",true);
-    const bool denseDetail=cfg.value("denseDetail",detail);
     if (completed<3) {
         stage=3;
         reconstructDense(*p,run/"poses",run/"dense",masks,detail,false,false,patchmatch,shadows,DensePass::maps,stage.work(3));
@@ -161,7 +164,8 @@ fs::path reconstructProject(Document& job,Images p,fs::path run,int pause,StageP
     if (pause==3) return run;
     if (completed<4) {
         stage=4;
-        reconstructDense(*p,run/"poses",run/"dense",masks,denseDetail,false,false,patchmatch,shadows,DensePass::fusion,stage.work(4));
+        reconstructDense(*p,run/"poses",run/"dense",masks,detail,false,false,patchmatch,shadows,
+                         DensePass::fusion,stage.work(4),cfg.value("denseLimit",0u));
         job.checkpoint(4,p,run);
     }
     if (cancel) return {};
@@ -222,7 +226,7 @@ int main(int argc,char** argv) try {
         if (ui->get_photo()) ui->invoke_reset_view();
         ui->set_photo(false);ui->set_group(-1);last.reset();++generation;
         if (ui->get_camera_scene()) {
-            ui->set_model_info(Text("Камеры: "+std::to_string(registration.cams.size())));
+            ui->set_model_info(Text(tr(S::cameras_info,registration.cams.size())));
             ui->set_selected_count(0);ui->set_removed(0);ui->set_meshable(false);
             return;
         }
@@ -232,16 +236,16 @@ int main(int argc,char** argv) try {
             ui->set_selected_count(e.marked);ui->set_removed(e.removed);
             ui->set_meshable(bool(layer.input));
             auto n=std::to_string(cloud->vertices.size()-e.removed),s=std::to_string(e.marked),r=std::to_string(e.removed);
-            ui->set_model_info(Text(n+" точек   ·   Выделено: "+s+"   ·   Удалено: "+r));
+            ui->set_model_info(Text(tr(S::cloud_info,n,s,r)));
             ui->set_fields(std::make_shared<Rows<Field>>(std::vector<Field>{
-                {"Облако",Text(layer.label())},{"Точки",Text(n)},{"Выделено",Text(s)},{"Удалено",Text(r)}}));
+                {tr(S::cloud),Text(layer.label())},{tr(S::points),Text(n)},{tr(S::selected),Text(s)},{tr(S::removed),Text(r)}}));
             return;
         }
         ui->set_selected_count(int(selectedFaces.size()));ui->set_removed(0);ui->set_meshable(false);
         const auto n=std::to_string(model->vertices.size()),m=std::to_string(model->triangles.size());
-        ui->set_model_info(Text(n+" вершин   ·   "+m+" треугольников   ·   Выбрано: "+std::to_string(selectedFaces.size())));
+        ui->set_model_info(Text(tr(S::mesh_info,n,m,selectedFaces.size())));
         ui->set_fields(std::make_shared<Rows<Field>>(std::vector<Field>{
-            {"Вершины",Text(n)},{"Грани",Text(m)},{"Масштаб","Условный"}}));
+            {tr(S::vertices),Text(n)},{tr(S::faces),Text(m)},{tr(S::scale),tr(S::scale_relative)}}));
     };
     auto refreshMesh=[&]{
         auto& layer=layers.items.at(layers.active);
@@ -314,37 +318,96 @@ int main(int argc,char** argv) try {
         ui->set_frame({});
         ui->set_performance("");
     };
+    auto parseLimit=[](const Text& raw,size_t fallback=0) -> size_t {
+        std::string digits;
+        for (char c:str(raw)) if (c>='0' && c<='9') digits.push_back(c);
+        if (digits.empty()) return fallback;
+        try {return size_t(std::stoull(digits));} catch (...) {return fallback;}
+    };
     auto readQuality=[&]() -> Json {
         const int tex[]{1024,2048,4096};
-        return {{"match",ui->get_q_match()},{"refineFocal",ui->get_q_refine_focal()},
-                {"tableSolver",ui->get_q_table_solver()},{"depth",ui->get_q_depth()},
-                {"dense",ui->get_q_dense()},{"mesh",ui->get_q_mesh()},
-                {"denoise",ui->get_q_denoise()},{"photoColors",ui->get_q_photo_colors()},
+        return {{"match",ui->get_q_match()},{"pairMode",ui->get_q_pair_mode()},
+                {"refineFocal",ui->get_q_refine_focal()},{"tableSolver",ui->get_q_table_solver()},
+                {"maxFeatures",parseLimit(ui->get_q_max_features(),0)},
+                {"sparseLimit",parseLimit(ui->get_q_sparse_limit(),0)},
+                {"depth",ui->get_q_depth()},
+                {"denseLimit",parseLimit(ui->get_q_dense_limit(),0)},
+                {"mesh",ui->get_q_mesh()},{"denoise",ui->get_q_denoise()},
+                {"photoColors",ui->get_q_photo_colors()},
+                {"minFaces",std::max<size_t>(1,parseLimit(ui->get_q_min_faces(),500))},
                 {"texture",tex[std::clamp(ui->get_q_texture(),0,2)]}};
     };
     auto applyQuality=[&](const Json& q) {
         ui->set_q_match(q.value("match",1));
+        ui->set_q_pair_mode(q.value("pairMode",0));
         ui->set_q_refine_focal(q.value("refineFocal",false));
         ui->set_q_table_solver(q.value("tableSolver",0));
+        ui->set_q_max_features(Text(std::to_string(q.value("maxFeatures",size_t(0)))));
+        ui->set_q_sparse_limit(Text(std::to_string(q.value("sparseLimit",size_t(0)))));
         ui->set_q_depth(q.value("depth",2));
-        ui->set_q_dense(q.value("dense",1));
+        ui->set_q_dense_limit(Text(std::to_string(q.value("denseLimit",size_t(0)))));
         ui->set_q_mesh(q.value("mesh",1));
         ui->set_q_denoise(q.value("denoise",true));
         ui->set_q_photo_colors(q.value("photoColors",true));
+        ui->set_q_min_faces(Text(std::to_string(q.value("minFaces",size_t(500)))));
         int tex=q.value("texture",2048);
         ui->set_q_texture(tex<=1024?0:tex>=4096?2:1);
     };
+    auto runParameters=[&](const Json& q,size_t count) -> Json {
+        const int match=q.at("match"),pairs=q.at("pairMode"),depth=q.at("depth");
+        int window=2;
+        if (project->mode==Mode::object) window=pairs==2?0:pairs==1?5:count<=24?0:5;
+        else if (project->mode==Mode::environment) window=pairs==2?0:pairs==1?20:count<=24?0:10;
+        return {{"pairWindow",window},{"thorough",match==2 || (match==1 && !window)},
+                {"refineFocal",q.at("refineFocal")},{"tableSolver",q.at("tableSolver")},
+                {"maxFeatures",q.at("maxFeatures")},{"sparseLimit",q.at("sparseLimit")},
+                {"detail",depth>=2},{"patchmatch",depth>=1},{"shadows",depth>=1},{"denseLimit",q.at("denseLimit")},
+                {"meshQuality",q.at("mesh")},{"denoise",q.at("denoise")},{"photoColors",q.at("photoColors")},
+                {"minFaces",q.at("minFaces")},{"texture",q.at("texture")}};
+    };
+    static const std::vector<std::pair<int,const char*>> parameterStages{
+        {1,"pairWindow"},{1,"thorough"},{1,"refineFocal"},{1,"tableSolver"},{1,"maxFeatures"},{2,"sparseLimit"},
+        {3,"detail"},{3,"patchmatch"},{3,"shadows"},{4,"denseLimit"},
+        {5,"meshQuality"},{5,"denoise"},{5,"photoColors"},{5,"minFaces"},{6,"texture"}};
+    // Completed stages of a run that still match the chosen parameters.
+    auto usable=[&](const Json& run) -> int {
+        const int completed=run.value("stage",0);
+        if (doc.quality.empty()) return completed;
+        const auto wanted=runParameters(readQuality(),run.at("inputs").size());
+        // Values used before each parameter was recorded.
+        const Json old{{"pairWindow",5},{"thorough",run.value("pairWindow",5)==0},{"refineFocal",false},{"tableSolver",0},
+            {"maxFeatures",0},{"sparseLimit",0},{"detail",true},{"patchmatch",true},{"shadows",true},{"denseLimit",0},
+            {"meshQuality",1},{"denoise",true},{"photoColors",true},{"minFaces",500},{"texture",2048}};
+        for (auto [step,key]:parameterStages) {
+            if (step>completed) break;
+            if (run.contains("source") && step<5) continue;
+            if ((run.contains(key)?run.at(key):old.at(key))!=wanted.at(key)) return step-1;
+        }
+        return completed;
+    };
+    auto updateRun=[&](Json& run,const Json& wanted) {
+        for (auto [step,key]:parameterStages)
+            if (step>run.at("stage").get<int>() && !(run.contains("source") && step<5)) run[key]=wanted.at(key);
+    };
     bool refreshSteps=false;
-    ui->on_quality_changed([&]{
+    ui->on_quality_ok([&]{
         doc.quality=readQuality();
+        applyQuality(doc.quality);
         refreshSteps=true;
     });
+    ui->on_quality_cancel([&]{
+        applyQuality(doc.quality);
+    });
+    auto modeTitle=[&]{
+        return project->mode==Mode::turntable?S::mode_table:project->mode==Mode::environment?S::mode_scene:S::mode_object;
+    };
     auto install=[&](Document next,Registration poses) {
         shown=0;
         ui->set_goal(1);ui->set_completed(0);ui->set_stopped_step(0);refreshSteps=true;
         maskHistory.clear();
         ui->set_camera_scene(false);
         doc=std::move(next);project=doc.photos;
+        ui->set_project_mode(project->mode==Mode::turntable?1:project->mode==Mode::environment?2:0);
         applyQuality(doc.quality);
         ++generation;ui->set_frame({});ui->set_photo(false);ui->set_tool(0);ui->set_performance("");
         ui->set_pending_base(false);preview.reset();selectedFaces.clear();
@@ -354,12 +417,11 @@ int main(int argc,char** argv) try {
         layers.items=std::move(doc.layers);layers.active=-1;layers.refresh();
         ui->set_model_info("");
         index=0;
-        ui->set_has_project(true);ui->set_message("Проект открыт");
-        ui->set_name(doc.draft()?Text("Без названия"):Text(utf8(doc.name())));
+        ui->set_has_project(true);ui->set_message(tr(S::project_opened));
+        ui->set_name(doc.draft()?Text(tr(S::untitled)):Text(utf8(doc.name())));
         if (project->views.empty()) {
-            ui->set_model_info(project->mode==Mode::turntable?"Поворотный стол":
-                project->mode==Mode::environment?"Окружение":"Базовое сканирование");
-            ui->set_message("Добавьте снимки или импортируйте облако точек");
+            ui->set_model_info(tr(modeTitle()));
+            ui->set_message(tr(S::add_data_hint));
         }
         registration=std::move(poses);
         registration.apply(*ui,workspace);
@@ -376,7 +438,7 @@ int main(int argc,char** argv) try {
                 opening=std::async(std::launch::async,[path,&openedPercent,&cancel] {
                     Document next;
                     next.load(path,{[&](double fraction) {
-                        if (cancel) throw std::runtime_error("Открытие отменено");
+                        if (cancel) throw std::runtime_error(tr(S::opening_cancelled));
                         openedPercent=int(fraction*98);
                     }});
                     if (!next.managed()) next.layers=Layers::discover(next.location,next.photos);
@@ -385,11 +447,11 @@ int main(int argc,char** argv) try {
                     return std::pair{std::move(next),std::move(poses)};
                 });
                 ui->set_busy(true);ui->set_cancellable(true);
-                ui->set_message("Открытие проекта…");
+                ui->set_message(tr(S::opening_project));
                 return;
             } else {
-                if (path.extension()==".json") throw std::runtime_error("Выберите .uow или project.json");
-                ui->set_message("Чтение модели…"); ui->set_busy(true);
+                if (path.extension()==".json") throw std::runtime_error(tr(S::err_choose_project));
+                ui->set_message(tr(S::reading_model)); ui->set_busy(true);
                 openingFile=true;
                 pendingFile=path;
                 loading=std::async(std::launch::async,[path,restoreLayer,&doc]{
@@ -404,9 +466,8 @@ int main(int argc,char** argv) try {
         }
     };
     auto save=[&](fs::path dest) {
-        if (!project) throw std::runtime_error("Сначала создайте проект");
+        if (!project) throw std::runtime_error(tr(S::err_need_project));
         Document next=doc;
-        next.quality=readQuality();
         next.photos=project;next.disabled=workspace.excluded();
         // Selection and undo stacks belong to the viewer and can be very large.
         for (const auto& layer:layers.items) {
@@ -423,7 +484,7 @@ int main(int argc,char** argv) try {
             next.layers.clear();
             return std::move(next);
         });
-        ui->set_busy(true);ui->set_message("Подготовка проекта к сохранению…");
+        ui->set_busy(true);ui->set_message(tr(S::save_preparing));
     };
     auto snapshotJob=[&]{
         job=doc;job.layers=layers.items;job.photos=project;job.disabled=workspace.excluded();
@@ -432,12 +493,12 @@ int main(int argc,char** argv) try {
         if (!project || build.valid() || loading.valid() || saving.valid() || opening.valid()) return;
         auto selected=workspace.selected();
         if (selected->views.size()<3 || ui->get_checked()!=int(project->views.size())) {
-            error(std::runtime_error("Нужно минимум три проверенных снимка"));return;
+            error(std::runtime_error(tr(S::err_three_shots)));return;
         }
         const auto count=std::ranges::count_if(selected->views,[](const View& v){return bool(v.mask);});
         if (count && size_t(count)!=selected->views.size()) {
             ui->set_stopped_step(1);
-            error(std::runtime_error("Маски есть только у части выбранных снимков"));return;
+            error(std::runtime_error(tr(S::err_partial_masks)));return;
         }
         stage=1;
         targetStep=pause;fromCloud=false;runInput=selected;
@@ -447,51 +508,39 @@ int main(int argc,char** argv) try {
         output=directory/("run-"+std::to_string(Clock::now().time_since_epoch().count()));
         snapshotJob();
         auto inputs=job.ids(selected);
+        const auto q=readQuality();
+        const auto wanted=runParameters(q,inputs.size());
         bool resume=false;
+        int parent=-1,kept=0;
         if ((doc.managed() || doc.draft()) && !job.runs.empty()) {
-            int best=-1;
             for (int i=int(job.runs.size())-1;i>=0;--i) {
                 const auto& prev=job.runs[i];
-                if (!prev.contains("source") && prev.at("stage")>0 && prev.at("stage")<pause &&
-                    prev.value("revision",0u)==doc.revision && prev.at("inputs")==inputs) {
-                    if (best<0 || prev.at("stage")>job.runs[best].at("stage")) best=i;
-                }
-            }
-            if (best>=0) {
-                auto found=job.runs[best];
-                job.runs.erase(job.runs.begin()+best);
-                job.runs.push_back(std::move(found));
-                output=local(directory,job.runs.back().at("id"));resume=true;
+                if (prev.contains("source") || prev.value("revision",0u)!=doc.revision || prev.at("inputs")!=inputs) continue;
+                const int steps=usable(prev);
+                const bool whole=steps==prev.at("stage").get<int>();
+                // A fork repeats fusion: its cloud layer stays with the parent.
+                const int value=whole?steps:std::min(steps,3);
+                if (value<=0 || value>=pause || (!whole && prev.contains("parent"))) continue;
+                if (value>kept || (value==kept && whole && !resume)) {parent=i;kept=value;resume=whole;}
             }
         }
-        const auto q=readQuality();
-        doc.quality=q;
-        const int qMatch=q.at("match"),qDepth=q.at("depth");
-        int baseWin=project->mode==Mode::turntable?2:project->mode==Mode::environment?10:5;
-        int window=project->mode==Mode::turntable?2:
-            qMatch==0?baseWin:
-            qMatch==2?(inputs.size()<=40?0:baseWin*2):
-            (inputs.size()<=24?0:baseWin);
-        bool thorough=qMatch==2 || (qMatch==1 && window==0);
-        bool depthDetail=qDepth>=2,depthPm=qDepth>=1,depthShadows=qDepth>=1;
-        bool denseDetail=q.at("dense").get<int>()>=1;
-        if (!resume) job.runs.push_back({{"id",utf8(output.filename())},{"pipeline",2},{"stage",0},{"inputs",inputs},
-            {"revision",doc.revision},{"pairWindow",window},{"thorough",thorough},
-            {"refineFocal",q.at("refineFocal")},{"tableSolver",q.at("tableSolver")},{"masks",count>0},
-            {"detail",depthDetail},{"patchmatch",depthPm},{"shadows",depthShadows},{"denseDetail",denseDetail},
-            {"meshQuality",q.at("mesh")},{"denoise",q.at("denoise")},{"photoColors",q.at("photoColors")},
-            {"texture",q.at("texture")}});
-        else {
-            auto& cur=job.runs.back();
-            int st=cur.value("stage",0);
-            if (st<3) {cur["detail"]=depthDetail;cur["patchmatch"]=depthPm;cur["shadows"]=depthShadows;}
-            if (st<4) cur["denseDetail"]=denseDetail;
-            if (st<5) {cur["meshQuality"]=q.at("mesh");cur["denoise"]=q.at("denoise");cur["photoColors"]=q.at("photoColors");}
-            if (st<6) cur["texture"]=q.at("texture");
+        if (resume) {
+            auto found=job.runs[parent];
+            job.runs.erase(job.runs.begin()+parent);
+            job.runs.push_back(std::move(found));
+            output=local(directory,job.runs.back().at("id"));
+        } else {
+            Json run{{"id",utf8(output.filename())},{"pipeline",2},{"stage",0},{"inputs",inputs},
+                {"revision",doc.revision},{"masks",count>0}};
+            updateRun(run,wanted);
+            if (parent>=0) {run["stage"]=kept;run["parent"]=job.runs[parent].at("id");}
+            job.runs.push_back(std::move(run));
+            doc.quality=q;
         }
+        updateRun(job.runs.back(),wanted);
         const int completed=job.runs.back().value("stage",0);
         // Negative while restoring: do not preview files still being extracted.
-        stage=resume?-(completed+1):1;
+        stage=completed?-(completed+1):1;
         ui->set_completed(completed);ui->set_stopped_step(0);
         build=std::async(std::launch::async,reconstructProject,std::ref(job),selected,output,pause,std::ref(stage),std::ref(cancel));
     };
@@ -537,7 +586,7 @@ int main(int argc,char** argv) try {
         project=doc.photos=updated;++doc.revision;refreshSteps=true;
         workspace.reset(project,state);workspace.select(int(index));registration.restore(*ui,workspace,doc);
         ui->set_masks(true);++generation;
-        ui->set_message("Маска изменена. Сохраните проект.");
+        ui->set_message(tr(S::mask_changed));
     };
     auto selectRegion=[&](float x,float y,float a,float b,const Lasso* polygon){
         if (saving.valid() || opening.valid()) return;
@@ -620,15 +669,15 @@ int main(int argc,char** argv) try {
         }
         change([&](Edits& e){
             e.change(action);
-            if (action==1 && e.marked) ui->set_message("Нельзя удалить все точки");
+            if (action==1 && e.marked) ui->set_message(tr(S::err_all_points));
         });
     });
-    auto meshFrom=[&](Layer& source,int goal,int resumeIndex){
+    auto meshFrom=[&](Layer& source,int goal,int resumeIndex,int parent=-1){
         if (ui->get_busy()) return;
         if (!source.input) return;
         if (doc.managed() || doc.draft()) for (const auto& run:doc.runs)
             if (run.at("id")==utf8(source.dense.parent_path().filename()) && run.value("revision",0u)!=doc.revision) {
-                error(std::runtime_error("Изменились входные данные. Перестройте плотное облако"));return;
+                error(std::runtime_error(tr(S::err_inputs_changed)));return;
             }
         const bool resume=resumeIndex>=0;
         if (resume) {
@@ -636,22 +685,23 @@ int main(int argc,char** argv) try {
         } else {
             output=directory/("surface-"+std::to_string(Clock::now().time_since_epoch().count()));
             std::error_code ec;
-            if (!fs::create_directory(output,ec)) {error(std::runtime_error("Не удалось создать каталог сетки"));return;}
+            if (!fs::create_directory(output,ec)) {error(std::runtime_error(tr(S::err_mesh_folder)));return;}
         }
-        fromCloud=true;targetStep=goal;openingFile=false;meshQueued=false;cancel=false;stage=resume?-6:-5;
-        ui->set_completed(resume?5:4);ui->set_stopped_step(0);
+        fromCloud=true;targetStep=goal;openingFile=false;meshQueued=false;cancel=false;stage=resume || parent>=0?-6:-5;
+        ui->set_completed(resume || parent>=0?5:4);ui->set_stopped_step(0);
         snapshotJob();
-        const auto q=readQuality();
-        doc.quality=q;
         if (resume) {
             auto found=job.runs[resumeIndex];
-            found["texture"]=q.at("texture");
             job.runs.erase(job.runs.begin()+resumeIndex);
             job.runs.push_back(std::move(found));
-        } else job.runs.push_back({{"id",utf8(output.filename())},{"pipeline",2},{"stage",4},{"source",source.id},{"revision",doc.revision},
-                            {"inputs",job.ids(source.input)},{"editRevision",source.edits.revision},
-                            {"meshQuality",q.at("mesh")},{"denoise",q.at("denoise")},{"photoColors",q.at("photoColors")},
-                            {"texture",q.at("texture")}});
+        } else {
+            Json run{{"id",utf8(output.filename())},{"pipeline",2},{"stage",4},{"source",source.id},{"revision",doc.revision},
+                     {"inputs",job.ids(source.input)},{"editRevision",source.edits.revision}};
+            if (parent>=0) run["parent"]=job.runs[parent].at("id");
+            job.runs.push_back(std::move(run));
+        }
+        updateRun(job.runs.back(),runParameters(readQuality(),source.input->views.size()));
+        if (parent>=0) job.runs.back()["stage"]=5;
         ui->set_busy(true);ui->set_tool(0);
         build=std::async(std::launch::async,surfaceFrom,std::ref(job),source.input,source.poses,source.dense,output,
                          source.edits.erased,goal,std::ref(stage),std::ref(cancel));
@@ -678,7 +728,7 @@ int main(int argc,char** argv) try {
         } else if ((id==1 || (id>=40 && id<=42)) && protectDraft(id)) return;
         if (id==31 || id==32) {
             ui->set_tool(id-27);ui->set_masks(true);
-            ui->set_message("Выделите область маски. Для выхода нажмите «Перемещать»");return;
+            ui->set_message(tr(S::mask_select));return;
         }
         if (id==33) {
             auto& history=maskHistory[index];
@@ -686,16 +736,16 @@ int main(int argc,char** argv) try {
             return;
         }
         if (id==35) {
-            if (!doc.managed()) {ui->set_message("Временный кэш очищается только для сохранённых проектов .uow");return;}
+            if (!doc.managed()) {ui->set_message(tr(S::cache_managed_only));return;}
             auto keep=layers.active>=0?layers.items[layers.active].file:fs::path{};
             auto freed=doc.trimScratch(keep);
             auto mb=int((freed+524288)/1048576);
-            ui->set_message(freed?Text("Временный кэш очищен: освобождено "+std::to_string(mb)+" МиБ"):Text("Временный кэш уже пуст"));
+            ui->set_message(freed?Text(tr(S::cache_cleared,mb)):Text(tr(S::cache_empty)));
             return;
         }
         if (id==34) {
             change([&](Edits& e){
-                if (!e.marked) throw std::runtime_error("Выделите точки внутри нужного объёма");
+                if (!e.marked) throw std::runtime_error(tr(S::err_select_volume));
                 Vec lo{INFINITY,INFINITY,INFINITY},hi=mul(lo,-1);
                 for(size_t i=0;i<e.selected.size();++i) if (e.selected[i]) {
                     auto p=xyz(cloud->vertices[i]);
@@ -710,13 +760,13 @@ int main(int argc,char** argv) try {
                 }
                 e.change(1);
             });
-            ui->set_message("Объём ограничен по XYZ. Отмена вернёт точки.");return;
+            ui->set_message(tr(S::volume_limited));return;
         }
         if (id>=20 && id<=30) {
-            if (!original || layers.active<0 || ui->get_photo()) throw std::runtime_error("Откройте слой модели");
+            if (!original || layers.active<0 || ui->get_photo()) throw std::runtime_error(tr(S::err_open_model));
             auto& layer=layers.items[layers.active];
             if (id<=23) {
-                if (selectedFaces.empty()) throw std::runtime_error("Сначала выделите основание прямоугольником, эллипсом или лассо");
+                if (selectedFaces.empty()) throw std::runtime_error(tr(S::err_select_base));
                 if (id==23) flipped=!flipped;
                 else {baseAxis=id-20;flipped=false;}
                 auto placement=layer.placement;
@@ -728,19 +778,19 @@ int main(int argc,char** argv) try {
                 for (auto& p:source.vertices)
                     if (offset+placement.rotate(xyz(p))[baseAxis]*source.radius*placement.scale < -1e-6*source.radius*placement.scale) crosses=true;
                 preview=placement;ui->set_pending_base(true);ui->set_tool(0);
-                ui->set_message(Text("Разброс: "+std::to_string(deviation)+(crosses?"  ·  Часть модели за плоскостью":"  ·  Контакт с нулём")));
+                ui->set_message(Text(tr(crosses?S::base_crosses:S::base_touches,deviation)));
             } else if (id==25) {
                 if (!preview && !layer.history.empty()) {layer.placement=layer.history.back();layer.history.pop_back();}
                 else if (!preview) layer.placement={};
                 preview.reset();ui->set_pending_base(false);selectedFaces.clear();
             } else if (id==29) {
-                if (!layer.textured()) throw std::runtime_error("Выберите текстурированный слой GLB");
-                if (preview) throw std::runtime_error("Сначала примените выравнивание");
-                if (doc.draft()) throw std::runtime_error("Перед экспортом сохраните проект");
+                if (!layer.textured()) throw std::runtime_error(tr(S::err_textured_layer));
+                if (preview) throw std::runtime_error(tr(S::err_apply_first));
+                if (doc.draft()) throw std::runtime_error(tr(S::err_save_first));
                 auto dir=project?doc.location:layer.file.parent_path();
                 auto dest=dir/("model-"+serial()+".glb");
                 Glb(layer.file).save(dest,layer.placement,*model);
-                ui->set_message(Text("Экспорт: "+utf8(dest)));return;
+                ui->set_message(Text(tr(S::exported,utf8(dest))));return;
             } else {
                 if (id==24 && !preview) return;
                 auto p=preview.value_or(layer.placement);
@@ -748,7 +798,7 @@ int main(int argc,char** argv) try {
                 if (id==27 || id==28) p.scale=std::clamp(p.scale*(id==27?2.:.5),1e-6,1e6);
                 layer.history.push_back(layer.placement);layer.placement=p;
                 preview.reset();ui->set_pending_base(false);selectedFaces.clear();
-                ui->set_message(Text("Масштаб × "+std::to_string(p.scale)+"  ·  Сохраните проект"));
+                ui->set_message(Text(tr(S::scale_changed,p.scale)));
             }
             refreshMesh();return;
         }
@@ -768,7 +818,7 @@ int main(int argc,char** argv) try {
             ui->set_reviewed(false);return;
         }
         if (id==8) {
-            if (!project) throw std::runtime_error("Сначала создайте или откройте проект");
+            if (!project) throw std::runtime_error(tr(S::err_need_project));
             fs::path folder;
             if (!snapshot.empty() && !form.empty()) folder=pathFromUtf8(readJson(form).value("photos",""));
             else if (auto paths=choose(8); !paths.empty()) folder=paths.front();
@@ -786,7 +836,7 @@ int main(int argc,char** argv) try {
             next.photos->mode=id==40?Mode::object:id==41?Mode::turntable:Mode::environment;
             install(std::move(next),{});ui->set_dialog(0);return;
         }
-        if (!project && (id==2 || id==3 || id==6)) throw std::runtime_error("Сначала создайте или откройте проект");
+        if (!project && (id==2 || id==3 || id==6)) throw std::runtime_error(tr(S::err_need_project));
         if (id==2 || id==3) {
             fs::path dest;
             if (id==2 && isProjectFile(doc.store.manifest)) dest=doc.store.manifest;
@@ -806,12 +856,12 @@ int main(int argc,char** argv) try {
                 confirmed=key;ui->set_reviewed(true);return;
             }
             auto state=workspace.excluded();project=doc.photos=p;++doc.revision;refreshSteps=true;
-            workspace.reset(project,state);registration.restore(*ui,workspace,doc);browse(2);ui->set_message("Изменения применены. Сохраните проект.");
+            workspace.reset(project,state);registration.restore(*ui,workspace,doc);browse(2);ui->set_message(tr(S::changes_applied));
             ui->set_dialog(0);return;
         }
         ui->set_dialog(id==6?3:1);
         ui->set_masks_dir("");ui->set_reviewed(false);
-        ui->set_notice("Выберите папку масок и укажите шаблон с {stem}.");
+        ui->set_notice(tr(S::mask_instructions));
     };
     ui->on_browse(browse);
     ui->on_select_shot([&](int i) {
@@ -832,7 +882,7 @@ int main(int argc,char** argv) try {
         for (int i=int(doc.runs.size())-1;i>=0;--i) {
             const auto& r=doc.runs[i];
             if (!r.contains("source") && r.value("revision",0u)==doc.revision && r.at("inputs")==inputs)
-                if (best<0 || r.value("stage",0)>doc.runs[best].value("stage",0)) best=i;
+                if (best<0 || usable(r)>usable(doc.runs[best])) best=i;
         }
         return best;
     };
@@ -848,7 +898,7 @@ int main(int argc,char** argv) try {
             const auto& r=doc.runs[i];
             if (r.contains("source") && r.value("revision",0u)==doc.revision && r.at("inputs")==inputs &&
                 r.at("source")==source.id && r.value("editRevision","legacy")==source.edits.revision)
-                if (best<0 || r.value("stage",0)>doc.runs[best].value("stage",0)) best=i;
+                if (best<0 || usable(r)>usable(doc.runs[best])) best=i;
         }
         return best;
     };
@@ -857,49 +907,56 @@ int main(int argc,char** argv) try {
         auto inputs=doc.ids(workspace.selected());
         int base=findBaseRun(inputs);
         if (base<0) return 0;
-        int completed=doc.runs[base].value("stage",0);
-        if (auto source=denseLayerFor(base)) {
+        int completed=usable(doc.runs[base]);
+        if (completed>=4) if (auto source=denseLayerFor(base)) {
             int surface=findSurfaceRun(*source,inputs);
             if (surface>=0) return std::max(completed>=5 && source->edits.revision.empty()?completed:4,
-                                            doc.runs[surface].value("stage",4));
+                                            usable(doc.runs[surface]));
             if (completed>=5 && !source->edits.revision.empty()) return 4;
         }
         return completed;
+    };
+    // Continue the texture stage, reuse a mesh whose texture settings changed, or rebuild the surface.
+    auto surfaceRun=[&](Layer& source,const std::vector<size_t>& inputs,int base,int goal){
+        int run=findSurfaceRun(source,inputs);
+        if (run<0 || usable(doc.runs[run])<5) run=source.edits.revision.empty()?base:-1;
+        if (goal<6 || run<0 || usable(doc.runs[run])!=5) return meshFrom(source,goal,-1);
+        const bool resume=doc.runs[run].at("stage")==5 && doc.runs[run].contains("source");
+        meshFrom(source,goal,resume?run:-1,resume?-1:run);
     };
     ui->on_build([&](int goal){
         try {
             auto inputs=doc.ids(workspace.selected());
             if (goal>=5 && ui->get_meshable() && cloud && !ui->get_photo() && layers.active>=0) {
                 auto& source=layers.items[layers.active];
-                if (doc.ids(source.input)==inputs || ui->get_included()<3) {
-                    int surface=findSurfaceRun(source,doc.ids(source.input));
-                    if (surface>=0 && doc.runs[surface].value("stage",0)==5 && goal==6)
-                        return meshFrom(source,goal,surface);
-                    return meshFrom(source,goal,-1);
-                }
+                int base=-1;
+                for (size_t i=0;i<doc.runs.size();++i)
+                    if (source.input && doc.runs[i].at("id")==utf8(source.dense.parent_path().filename())) base=int(i);
+                // An unedited cloud with outdated parameters is rebuilt together with its surface.
+                const bool outdated=base>=0 && usable(doc.runs[base])<4 && source.edits.revision.empty();
+                const bool same=doc.ids(source.input)==inputs;
+                if ((same && !outdated) || ui->get_included()<3)
+                    return surfaceRun(source,doc.ids(source.input),base,goal);
             }
             if (goal>=5) {
-                int base=findBaseRun(inputs);
-                if (base>=0 && doc.runs[base].value("stage",0)>=4) if (auto source=denseLayerFor(base)) {
-                    int surface=findSurfaceRun(*source,inputs);
-                    if (surface>=0 && doc.runs[surface].value("stage",0)==5 && goal==6)
-                        return meshFrom(*source,goal,surface);
-                    if (source->edits.removed || !source->edits.revision.empty())
-                        return meshFrom(*source,goal,-1);
+                const int base=findBaseRun(inputs);
+                const int completed=base<0?0:usable(doc.runs[base]);
+                if (completed>=4) if (auto source=denseLayerFor(base)) {
+                    const int surface=findSurfaceRun(*source,inputs);
+                    if ((surface>=0 && usable(doc.runs[surface])==5 && goal==6) || !source->edits.revision.empty() ||
+                        source->edits.removed || completed<doc.runs[base].at("stage").get<int>())
+                        return surfaceRun(*source,inputs,base,goal);
                 }
             }
             start(goal);
         } catch (const std::exception& e) {ui->set_busy(false);ui->set_stopped_step(goal);error(e);}
     });
-    ui->on_cloud_only([&]{start(4);});
-    ui->on_sparse_only([&]{start(2);});
     ui->on_cancel([&]{cancel=true;});
     ui->window().on_close_requested([&] {
         if (build.valid() || opening.valid()) cancel=true;
         return build.valid() || loading.valid() || saving.valid() || opening.valid() || protectDraft(43)?
             slint::CloseRequestResponse::KeepWindowShown:slint::CloseRequestResponse::HideWindow;
     });
-    ui->set_message("Готово");
     fs::path initial,extra,dense,settings;
     bool stopAtCloud=false,exercise=false,meshAfterEdit=false;
     bool timing=false;
@@ -947,7 +1004,7 @@ int main(int argc,char** argv) try {
         else if (arg=="--masks") requestedMasks=true;
         else if (arg=="--shot" && i+1<argc) selectedShot=std::stoi(fs::path(argv[++i]).string())-1;
         else if (arg=="--exclude" && i+1<argc) exclude=std::stoi(fs::path(argv[++i]).string())-1;
-        else if (arg=="--demo") {setModel(demo());ui->set_pitch(-.72f);ui->set_name("Тестовая сетка");}
+        else if (arg=="--demo") {setModel(demo());ui->set_pitch(-.72f);ui->set_name(tr(S::demo_mesh));}
         else if (!initial.empty()) extra=arg;
         else initial=arg;
     }
@@ -966,6 +1023,24 @@ int main(int argc,char** argv) try {
         if (unavailable) std::cout<<"Slint rendering notifier unavailable\n";
     }
     panels(*ui,settings,false);
+    const auto& strings=ui->global<Strings>();
+    strings.on_fmt([](Text text,Text a,Text b){return Text(format(str(text),{str(a),str(b)}));});
+    std::vector<Text> names;
+    for (const auto& language:languages) names.push_back(language.name);
+    ui->set_languages(std::make_shared<Rows<Text>>(std::move(names)));
+    ui->set_language(int(activeLanguage));
+    fillStrings(strings);
+    ui->set_message(tr(S::ready));
+    ui->on_settings_ok([&]{
+        activeLanguage=std::clamp<size_t>(ui->get_language(),0,std::size(languages)-1);
+        fillStrings(ui->global<Strings>());
+        workspace.retranslate();layers.refresh();
+        if (project && doc.draft()) ui->set_name(tr(S::untitled));
+        if (project && project->views.empty() && !model) ui->set_model_info(tr(modeTitle()));
+        if (model && !ui->get_photo() && ui->get_group()<0) showModel();
+        ui->set_message(tr(S::settings_applied));
+        panels(*ui,settings,true);
+    });
     bool pendingPhoto=false;
     slint::Timer tick(16ms,[&] {
         try {
@@ -975,19 +1050,19 @@ int main(int argc,char** argv) try {
                     int action=std::exchange(afterSave,-1);
                     try {doc=saving.get();}
                     catch (const std::exception& e) {
-                        ui->set_message(Text("Не удалось сохранить проект: "+std::string(e.what())));
+                        ui->set_message(Text(tr(S::save_failed,std::string(e.what()))));
                         std::cerr<<e.what()<<'\n';
                         return;
                     }
                     directory=doc.work();
                     ui->set_name(Text(utf8(doc.name())));
-                    ui->set_message("Проект сохранён");
+                    ui->set_message(tr(S::project_saved));
                     if (action==43) {slint::quit_event_loop();return;}
                     if (action>=0) request=action;
                 } else {
                     int percent=savedPercent.load();
-                    ui->set_message(percent>=97?Text("Проверка файла проекта…"):
-                        Text("Сохранение проекта   "+std::to_string(percent)+"%"));
+                    ui->set_message(percent>=97?Text(tr(S::save_verifying)):
+                        Text(tr(S::save_percent,percent)));
                     if (!snapshot.empty()) std::cout<<"saving="<<percent<<'\n';
                 }
             }
@@ -1010,13 +1085,13 @@ int main(int argc,char** argv) try {
             if (opening.valid()) {
                 if (!ready(opening)) {
                     int percent=openedPercent.load();
-                    ui->set_message(cancel?Text("Отмена открытия…"):Text("Открытие проекта   "+std::to_string(percent)+"%"));
+                    ui->set_message(cancel?Text(tr(S::opening_cancelling)):Text(tr(S::opening_percent,percent)));
                     if (!snapshot.empty()) std::cout<<"opening="<<percent<<'\n';
                 } else {
                     ui->set_busy(false);ui->set_cancellable(false);
                     try {
                         auto [next,poses]=opening.get();
-                        if (cancel) throw std::runtime_error("Открытие отменено");
+                        if (cancel) throw std::runtime_error(tr(S::opening_cancelled));
                         install(std::move(next),std::move(poses));
                     } catch (const std::exception& e) {
                         if (!interactiveOpen && !cancel) error(e);
@@ -1033,6 +1108,16 @@ int main(int argc,char** argv) try {
                 }
             }
             workspace.tick();
+#ifdef _WIN32
+            // Scripted runs replay their own gestures; the real mouse must not interfere.
+            if (!snapshot.empty()) EnumThreadWindows(GetCurrentThreadId(),[](HWND window,LPARAM)->BOOL {
+                wchar_t name[16]{};
+                GetClassNameW(window,name,16);
+                if (std::wstring_view(name)!=L"#32770" && IsWindowVisible(window) && IsWindowEnabled(window))
+                    EnableWindow(window,FALSE);
+                return TRUE;
+            },0);
+#endif
             const bool scanned=!opening.valid() && (!project || ui->get_checked()==int(project->views.size()));
             if (scanned && project && exclude>=0 && !loading.valid()) {
                 ui->invoke_toggle(exclude);exclude=-1;
@@ -1048,8 +1133,7 @@ int main(int argc,char** argv) try {
                 if (ui->get_photo()) ++generation;
             }
             if (build.valid()) {
-                const char* steps[]{"","Сопоставление и привязка камер","Разреженное облако",
-                                    "Карты глубины","Плотное облако","Сетка","Текстура и GLB"};
+                constexpr S steps[]{S::ready,S::matching,S::sparse_cloud,S::depth_maps,S::dense_cloud,S::mesh,S::texture_glb};
                 const bool done=ready(build);
                 const auto [progress,permille]=stage.state.load();
                 const int current=std::abs(progress);
@@ -1064,8 +1148,8 @@ int main(int argc,char** argv) try {
                     loading=std::async(std::launch::async,[file=pendingFile]{return std::make_shared<PreviewMesh>(loadPreview(file,true));});
                 }
                 ui->set_cancellable(!cancel && current<6);
-                ui->set_message(cancel && current<6?Text("Остановка после текущего этапа…"):
-                    Text(std::string(steps[current])+"   "+std::to_string(permille/10)+"%"));
+                ui->set_message(cancel && current<6?Text(tr(S::stopping)):
+                    Text(tr(S::stage_percent,std::string(tr(steps[current])),permille/10)));
                 if (!done && !snapshot.empty() && !progressSnapshot.empty() && permille>=300 && permille<=800) {
                     auto image=ui->window().take_snapshot();
                     if (image) {
@@ -1102,10 +1186,10 @@ int main(int argc,char** argv) try {
                     ui->set_busy(loading.valid());
                     if (dir.empty()) {
                         if (!fromCloud && current==1) showCameras();
-                        ui->set_message("Расчёт остановлен");
+                        ui->set_message(tr(S::stopped));
                     }
-                    else if (targetStep==1) {showCameras();ui->set_message("Сопоставление завершено");}
-                    else if (targetStep==3) ui->set_message("Карты глубины готовы");
+                    else if (targetStep==1) {showCameras();ui->set_message(tr(S::matching_done));}
+                    else if (targetStep==3) ui->set_message(tr(S::depth_done));
                     else {
                         if (!fromCloud) layers.results(dir/"poses",dir/"dense",runInput);
                         if (targetStep<6) open(dir/(targetStep==2?"poses/sparse.ply":targetStep==4?"dense/dense.ply":"mesh/mesh.ply"));
@@ -1113,8 +1197,8 @@ int main(int argc,char** argv) try {
                             pendingFile=dir/"export/model.glb";
                             loading=std::async(std::launch::async,[file=pendingFile]{return std::make_shared<PreviewMesh>(Glb(file).load());});
                             ui->set_busy(true);
-                            ui->set_message((doc.draft() || (doc.managed() && !isProjectFile(doc.store.manifest)))?Text("Модель готова. Сохраните проект"):
-                                doc.managed()?Text("Готово. Модель сохранена в проекте"):Text("Готово: "+utf8(dir/"export/model.glb")));
+                            ui->set_message((doc.draft() || (doc.managed() && !isProjectFile(doc.store.manifest)))?Text(tr(S::model_done_unsaved)):
+                                doc.managed()?Text(tr(S::model_done_saved)):Text(tr(S::model_done_file,utf8(dir/"export/model.glb"))));
                         }
                     }
                 }
@@ -1128,10 +1212,10 @@ int main(int argc,char** argv) try {
                     Layer layer{pendingFile};layer.count=data->triangles.empty()?data->vertices.size():data->triangles.size();
                     layers.active=layers.add(std::move(layer));
                 }
-                if (layers.active<0) throw std::runtime_error("Файл модели недоступен");
+                if (layers.active<0) throw std::runtime_error(tr(S::err_model_missing));
                 layers.refresh();
                 setModel(data); ui->set_busy(build.valid());
-                if (openingFile) ui->set_message("Модель открыта");
+                if (openingFile) ui->set_message(tr(S::model_opened));
                 if (exercise && cloud) {
                     exercise=false;
                     float w=ui->get_view_width(),h=ui->get_view_height();
@@ -1168,7 +1252,7 @@ int main(int argc,char** argv) try {
                     }
                     if (!snapshot.empty()) std::cout<<"frame_ms="<<result.ms<<" copy_us="
                         <<std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-copyStart).count()<<'\n';
-                    if (!pendingPhoto) ui->set_performance(slint::SharedString("Vulkan   ·   "+std::to_string(result.ms)+" мс"));
+                    if (!pendingPhoto) ui->set_performance(slint::SharedString("Vulkan   ·   "+tr(S::milliseconds,result.ms)));
                     shown=1;
                 }
             }
@@ -1264,6 +1348,7 @@ int main(int argc,char** argv) try {
                 std::cout<<"pan="<<ui->get_dx()<<","<<ui->get_dy()<<'\n';
                 std::cout<<"goal="<<ui->get_goal()<<" completed="<<ui->get_completed()<<" stopped="<<ui->get_stopped_step()<<'\n';
                 std::cout<<"camera_scene="<<ui->get_camera_scene()<<" pins="<<(ui->get_pins()?ui->get_pins()->row_count():0)<<'\n';
+                std::cout<<"language="<<languages[activeLanguage].code<<" vsync="<<ui->get_vsync()<<'\n';
                 std::cout<<"dialog="<<ui->get_dialog()<<" quality_step="<<ui->get_quality_step()
                          <<" notice="<<str(ui->get_notice())<<" message="<<str(ui->get_message())<<'\n';
                 std::cout<<"registered="<<registration.cams.size()<<" pairs="<<(ui->get_pairs()?ui->get_pairs()->row_count():0)<<'\n';

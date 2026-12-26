@@ -108,7 +108,7 @@ PairReport analyzePair(const Project& project,size_t first,size_t second,bool us
 }
 
 SeriesReport analyzeSeries(const Project& project,PairOptions options,bool useMasks,
-                           const fs::path& output,MatchProfile profile,Progress progress) {
+                           const fs::path& output,MatchProfile profile,Progress progress,size_t maxFeatures) {
     const auto count=project.views.size();
     if (count<2 || count>500) throw std::invalid_argument("Expected 2 to 500 frames");
     if (options.closedLoop && !options.window)
@@ -118,7 +118,7 @@ SeriesReport analyzeSeries(const Project& project,PairOptions options,bool useMa
     views.reserve(count);
     for (const auto& view : project.views) {
         auto input=loadImage(view,useMasks);
-        views.push_back(sift(view.size,input.rgb,input.mask,profile));
+        views.push_back(sift(view.size,input.rgb,input.mask,profile,maxFeatures));
         progress(.4*views.size()/count);
     }
     if (!fs::create_directories(output)) throw std::runtime_error("Output directory exists");

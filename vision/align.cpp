@@ -222,7 +222,7 @@ void writeModel(const Project& project,const std::vector<Pinhole>& cameras,
     camerasFile.close();
 }
 }
-void buildSparseCloud(const Project& project,const fs::path& output,Progress progress) {
+void buildSparseCloud(const Project& project,const fs::path& output,Progress progress,size_t maxPoints) {
     Csv landmarks(output/"landmarks.csv","x,y,z");
     std::vector<Point3> points;
     while (landmarks.next()) {
@@ -252,12 +252,15 @@ void buildSparseCloud(const Project& project,const fs::path& output,Progress pro
         }
         progress(.05+.85*(i+1)/samples.size());
     }
+    const size_t total=points.size();
+    const size_t keep=(maxPoints && total>maxPoints)?maxPoints:total;
     auto cloud=create(output/"sparse.ply");
-    cloud<<"ply\nformat ascii 1.0\nelement vertex "<<points.size()
+    cloud<<"ply\nformat ascii 1.0\nelement vertex "<<keep
          <<"\nproperty double x\nproperty double y\nproperty double z\n"
          <<"property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n";
-    for (size_t i=0;i<points.size();++i) {
-        if (i%4096==0) progress(.9+.1*i/points.size());
+    for (size_t k=0;k<keep;++k) {
+        const size_t i=keep==total?k:size_t(double(k)*total/keep);
+        if (k%4096==0) progress(.9+.1*k/keep);
         auto& p=points[i];
         if (!colors[i][3]) throw std::runtime_error("Missing landmark observations");
         cloud<<p.x<<' '<<p.y<<' '<<p.z;

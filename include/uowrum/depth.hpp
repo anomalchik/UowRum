@@ -44,7 +44,7 @@ struct DenseReport { size_t maps{},points{}; };
 enum class DensePass { all, maps, fusion };
 DenseReport reconstructDense(const Project&,const fs::path& alignment,const fs::path& output,bool useMasks,
                              bool detail=false,bool slanted=false,bool guideDepth=false,bool patchmatch=false,
-                             bool shadows=false,DensePass pass=DensePass::all,Progress progress={});
+                             bool shadows=false,DensePass pass=DensePass::all,Progress progress={},size_t maxPoints=0);
 struct HullReport { size_t input{}, kept{}, untested{}; };
 HullReport filterHull(const Project&,const fs::path& alignment,const fs::path& dense,
                       const fs::path& output);

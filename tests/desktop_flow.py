@@ -12,7 +12,7 @@ import numpy as np
 from PIL import Image
 from turntable_cli import create
 from texture_cli import validate
-from uow_file import read_uow
+from uow_file import read_uow,write_uow
 
 def click(x,y):
     return (x,y,x,y)
@@ -30,7 +30,7 @@ def window(*actions,new=False,progress=None):
     for a in actions:
         args+=["--drag",*map(str,a)]
     result=subprocess.run(args,timeout=210,capture_output=True,env=dict(os.environ,SLINT_SCALE_FACTOR="1"))
-    print(result.stdout.splitlines()[:4],result.stderr[-500:])
+    print(result.returncode,[l.decode() for l in result.stdout.splitlines() if l.startswith((b"dialog",b"goal"))],result.stderr[-500:])
     assert result.returncode==0 and b"dialog=0" in result.stdout
     if progress:
         match=re.search(rb"progress=(\d+):(\d+)",result.stdout)
@@ -167,6 +167,50 @@ with tempfile.TemporaryDirectory() as td:
     # Clearing temporary cache keeps the active layer usable and restores others on demand.
     cleaned=window(glb,menu,click(70,214),click(85,154))
     assert b"layers=4" in cleaned and b"completed=6" in cleaned
-    # Double-clicking stage 6 opens its quality dialog and persists changes into .uow.
-    window(click(1150,72),click(1150,72),click(462,381),click(838,538),menu,save)
-    assert config()["quality"]["texture"]==1024
+    # Double-clicking stage 6 opens its individual dialog; choosing 1024 and clicking OK persists into .uow.
+    assert b"completed=5" in window(click(1150,72),click(1150,72),click(720,411),click(720,441),click(594,474),menu,save)
+    changed=config()
+    assert changed["quality"]["texture"]==1024
+    # A new texture size reuses the mesh.
+    def crc(run,name):
+        return next(a["files"][run["id"]+"/"+name]["crc"] for a in config()["archives"].values()
+                    if run["id"]+"/"+name in a["files"])
+    old=changed["runs"][-1]
+    assert b"goal=6 completed=6" in window(click(1150,72),play)
+    changed=config()
+    textured=changed["runs"][-1]
+    assert textured["id"]!=old["id"] and textured["texture"]==1024 and "parent" not in textured
+    assert crc(textured,"mesh/mesh.ply")==crc(old,"mesh/mesh.ply")
+    # New matching parameters invalidate every stage.
+    changed["quality"].update(maxFeatures=1500,sparseLimit=300,depth=0,denseLimit=5000)
+    write_uow(project/filename,changed)
+    assert b"goal=4 completed=4" in window(click(740,72),play)
+    limited=config()
+    run=limited["runs"][-1]
+    assert run["stage"]==4 and not run["detail"] and "denseDetail" not in run
+    def member(group,name):
+        archive=limited["archives"][group]
+        entry=archive["files"][run["id"]+"/"+name]
+        with zipfile.ZipFile(project/"cache"/archive["file"]) as z:
+            blocks=sum(n.startswith(entry["key"]+"/") for n in z.namelist())
+            return b"".join(z.read(f"{entry['key']}/{i}") for i in range(blocks))
+    for group,name,count in (("sparse","poses/sparse.ply",300),("dense","dense/dense.ply",5000)):
+        header,body=member(group,name).split(b"end_header\n",1)
+        assert f"element vertex {count}\n".encode() in header and body.count(b"\n")==count
+    pairs=member("matches","pairs/pairs.csv").decode().splitlines()[1:]
+    assert max(int(n) for line in pairs for n in line.split(",")[2:4])==1500
+    # A new fusion limit reuses poses and maps; a new sparse limit reuses poses only.
+    parent=run
+    for goal,x,key,count,kept in ((4,740,"denseLimit",4000,"depth.pfm"),(2,320,"sparseLimit",200,"landmarks.csv")):
+        limited["quality"][key]=count
+        write_uow(project/filename,limited)
+        assert f"completed={goal-1}".encode() in window()
+        assert f"goal={goal} completed={goal}".encode() in window(click(x,72),play)
+        limited=config()
+        run=limited["runs"][-1]
+        assert run["id"]!=parent["id"] and run["stage"]==goal and run[key]==count and "parent" not in run
+        names=[n.partition("/")[2] for a in limited["archives"].values() for n in a["files"]
+               if n.startswith(run["id"]+"/") and n.endswith(kept)]
+        assert names and all(crc(run,n)==crc(parent,n) for n in names)
+        name=("dense","dense/dense.ply") if goal==4 else ("sparse","poses/sparse.ply")
+        assert f"element vertex {count}\n".encode() in member(*name)

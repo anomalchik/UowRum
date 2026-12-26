@@ -57,17 +57,22 @@ struct Support {
 
 // Both files are written in landmark order. Accumulate all camera scores in one pass.
 std::vector<Support> readSupport(const fs::path& dir,const std::vector<Camera>& cams,size_t count) {
-    std::ifstream cloud(dir/"sparse.ply"),tracks(dir/"tracks.csv");
+    // The displayed cloud can be thinned. The full landmark list is authoritative.
+    const bool full=fs::exists(dir/"landmarks.csv");
+    std::ifstream cloud(dir/(full?"landmarks.csv":"sparse.ply")),tracks(dir/"tracks.csv");
     std::string line;
     auto expect=[&](std::istream& f,const std::string& text) {
         if (!std::getline(f,line) || line!=text) throw std::runtime_error("Invalid sparse model header");
     };
-    expect(cloud,"ply");
-    expect(cloud,"format ascii 1.0");
-    expect(cloud,"element vertex "+std::to_string(count));
-    for (auto name : {"x","y","z"}) expect(cloud,std::string("property double ")+name);
-    for (auto name : {"red","green","blue"}) expect(cloud,std::string("property uchar ")+name);
-    expect(cloud,"end_header");
+    if (full) expect(cloud,"x,y,z");
+    else {
+        expect(cloud,"ply");
+        expect(cloud,"format ascii 1.0");
+        expect(cloud,"element vertex "+std::to_string(count));
+        for (auto name : {"x","y","z"}) expect(cloud,std::string("property double ")+name);
+        for (auto name : {"red","green","blue"}) expect(cloud,std::string("property uchar ")+name);
+        expect(cloud,"end_header");
+    }
     expect(tracks,"point,frame,feature,x,y");
     std::vector<Support> support(cams.size());
     for (auto& s : support) {
@@ -78,8 +83,9 @@ std::vector<Support> readSupport(const fs::path& dir,const std::vector<Camera>& 
     std::vector<V> rays(cams.size());
     auto finish=[&] {
         V point;
-        if (frames.size()<2 || !std::getline(cloud,line) ||
-            !(std::istringstream(line)>>point[0]>>point[1]>>point[2]))
+        if (frames.size()<2 || !std::getline(cloud,line)) throw std::runtime_error("Incomplete sparse point or track");
+        std::ranges::replace(line,',',' ');
+        if (!(std::istringstream(line)>>point[0]>>point[1]>>point[2]))
             throw std::runtime_error("Incomplete sparse point or track");
         for (auto i : frames) {
             const auto& a=cams[i];
@@ -537,7 +543,7 @@ struct MapList {
 MapList checkMaps(const fs::path&,const Json&,const std::vector<Camera>&);
 }
 DenseReport reconstructDense(const Project& project,const fs::path& alignment,const fs::path& out,bool masks,
-                             bool detail,bool slanted,bool guideDepth,bool patchmatch,bool shadows,DensePass pass,Progress progress) {
+                             bool detail,bool slanted,bool guideDepth,bool patchmatch,bool shadows,DensePass pass,Progress progress,size_t maxPoints) {
     if (pass!=DensePass::fusion && fs::exists(out)) throw std::runtime_error("Choose a new dense directory");
     std::ifstream f(alignment/"cameras.json");
     const auto doc=Json::parse(f);
@@ -637,6 +643,28 @@ DenseReport reconstructDense(const Project& project,const fs::path& alignment,co
     cloud<<result.points;
     cloud.close();
     if (!result.points) throw std::runtime_error("No mutually consistent depth pixels");
+    if (maxPoints && result.points>maxPoints) {
+        const size_t total=result.points;
+        std::ifstream in(out/"dense.ply",std::ios::binary);
+        auto tmp=outputFile(out/"dense.ply.tmp");
+        std::string line;
+        while (std::getline(in,line)) {
+            if (line.starts_with("element vertex ")) tmp<<"element vertex "<<maxPoints<<'\n';
+            else tmp<<line<<'\n';
+            if (line=="end_header") break;
+        }
+        size_t kept=0,nextIdx=0;
+        for (size_t i=0;i<total && std::getline(in,line);++i) {
+            if (i==nextIdx && kept<maxPoints) {
+                tmp<<line<<'\n';
+                ++kept;
+                nextIdx=size_t(double(kept)*total/maxPoints);
+            }
+        }
+        in.close();tmp.close();
+        fs::rename(out/"dense.ply.tmp",out/"dense.ply");
+        result.points=kept;
+    }
     auto summary=outputFile(out/"dense.json");
     summary<<Json{{"schema",1},{"maps",result.maps},{"points",result.points},
                    {"skipped",skipped},{"use_masks",masks},{"detail",detail},{"slanted",slanted},{"shadows",shadows},

@@ -1,4 +1,5 @@
 #pragma once
+#include "locale.hpp"
 #include <uowrum/io.hpp>
 #include <uowrum/progress.hpp>
 #include <nlohmann/json.hpp>
@@ -18,7 +19,7 @@ inline std::string serial() {
 }
 inline Json readJson(const fs::path& path) {
     std::ifstream f(path,std::ios::binary);
-    if (!f) throw std::runtime_error("Не удалось открыть "+utf8(path));
+    if (!f) throw std::runtime_error(tr(S::err_open_file,utf8(path)));
     return Json::parse(f);
 }
 inline bool isProjectFile(const fs::path& path) {
@@ -31,17 +32,17 @@ inline Json readUow(const fs::path& path) {
     std::ifstream f(path,std::ios::binary);
     std::array<unsigned char,8> h{};
     if (!f.read(reinterpret_cast<char*>(h.data()),h.size()) || h[0]!='U' || h[1]!='O' || h[2]!='W')
-        throw std::runtime_error("Неверный заголовок проекта UowRum");
-    if (h[3]!=1) throw std::runtime_error("Неподдерживаемая версия файла .uow");
+        throw std::runtime_error(tr(S::err_uow_header));
+    if (h[3]!=1) throw std::runtime_error(tr(S::err_uow_version));
     auto size=fs::file_size(path);
-    if (size<=8 || size>256*1024*1024) throw std::runtime_error("Некорректный размер файла .uow");
+    if (size<=8 || size>256*1024*1024) throw std::runtime_error(tr(S::err_uow_size));
     std::vector<uint8_t> data(size-8);
     uint32_t crc=0;
     for (int i=0;i<4;++i) crc|=uint32_t(h[4+i])<<(8*i);
     if (!f.read(reinterpret_cast<char*>(data.data()),data.size()) || mz_crc32(0,data.data(),data.size())!=crc)
-        throw std::runtime_error("Повреждён файл проекта .uow");
+        throw std::runtime_error(tr(S::err_uow_damaged));
     auto doc=Json::from_msgpack(data);
-    if (doc.at("schema")!=3) throw std::runtime_error("Неподдерживаемая схема проекта");
+    if (doc.at("schema")!=3) throw std::runtime_error(tr(S::err_schema));
     return doc;
 }
 inline void writeUow(const fs::path& path,const Json& doc) {
@@ -55,7 +56,7 @@ inline void writeUow(const fs::path& path,const Json& doc) {
         for (int i=0;i<4;++i) f.put(char(crc>>(8*i)));
         f.write(reinterpret_cast<const char*>(data.data()),data.size());
         f.close();
-        if (readUow(temp)!=doc) throw std::runtime_error("Ошибка проверки проекта");
+        if (readUow(temp)!=doc) throw std::runtime_error(tr(S::err_project_check));
         fs::rename(temp,path);
     } catch (...) {std::error_code ec;fs::remove(temp,ec);throw;}
 }
@@ -70,15 +71,15 @@ inline void writeJson(const fs::path& path,const Json& value) {
 inline fs::path local(const fs::path& dir,const std::string& key) {
     auto name=pathFromUtf8(key);
     if (key.empty() || name.has_root_path() || key.find_first_of(":\\")!=std::string::npos ||
-        key.find('\0')!=std::string::npos) throw std::runtime_error("Некорректный путь проекта");
+        key.find('\0')!=std::string::npos) throw std::runtime_error(tr(S::err_project_path));
     for (const auto& part:name) if (part.empty() || part=="." || part==".." || part.native().back()==' ' ||
-        part.native().back()=='.') throw std::runtime_error("Некорректный путь проекта");
+        part.native().back()=='.') throw std::runtime_error(tr(S::err_project_path));
     return dir/name;
 }
 struct TempFolder {
     fs::path dir=fs::temp_directory_path()/("UowRum-"+serial());
     TempFolder() {
-        if (!fs::create_directory(dir)) throw std::runtime_error("Нет временного каталога");
+        if (!fs::create_directory(dir)) throw std::runtime_error(tr(S::err_temp_folder));
     }
     ~TempFolder() { std::error_code ec; fs::remove_all(dir,ec); }
     TempFolder(const TempFolder&)=delete;
@@ -89,7 +90,7 @@ class Archive {
     static constexpr size_t chunk=8*1024*1024;
     fs::path path;
     void check(bool ok) const {
-        if (!ok) throw std::runtime_error("Ошибка архива: "+utf8(path.filename()));
+        if (!ok) throw std::runtime_error(tr(S::err_archive,utf8(path.filename())));
     }
 public:
     Archive(fs::path p,bool writing):path(std::move(p)) {
@@ -180,7 +181,7 @@ struct Bundle {
         uint64_t bytes=0;
         for (const auto& entry:config.at("archives").at(group).at("files")) {
             auto size=entry.at("size").get<uint64_t>();
-            if (size>UINT64_MAX-bytes) throw std::runtime_error("Неверный суммарный размер архива");
+            if (size>UINT64_MAX-bytes) throw std::runtime_error(tr(S::err_archive_size));
             bytes+=size;
         }
         return bytes;
@@ -189,7 +190,7 @@ struct Bundle {
         if (!config.at("archives").contains(group)) return;
         const auto& info=config.at("archives").at(group);
         auto archive=local(manifest.parent_path()/"cache",info.at("file"));
-        if (!fs::is_regular_file(archive)) throw std::runtime_error("Нет архива "+group+": "+utf8(archive.filename()));
+        if (!fs::is_regular_file(archive)) throw std::runtime_error(tr(S::err_archive_missing,group,utf8(archive.filename())));
         Archive input(archive,false);
         const uint64_t total=progress.notify?unpackedSize(group):0;
         uint64_t done=0;
@@ -228,7 +229,7 @@ struct Bundle {
         return freed;
     }
     void publish(fs::path file,Json doc,const Files& groups,Progress progress={}) {
-        if (!isProjectFile(file)) throw std::runtime_error("Выберите файл .uow");
+        if (!isProjectFile(file)) throw std::runtime_error(tr(S::err_choose_uow));
         const auto dest=file.parent_path();
         const bool copy=file!=manifest;
         auto journal=dest/"cache"/file.filename();journal+=".pending.json";
@@ -236,7 +237,7 @@ struct Bundle {
         const bool retry=importing && fs::is_regular_file(journal) && !fs::exists(file);
         auto checkCurrent=[&] {
             if (!copy && readUow(file)!=config)
-                throw std::runtime_error("Проект изменён извне. Используйте «Сохранить как…»");
+                throw std::runtime_error(tr(S::err_project_changed));
         };
         checkCurrent();
         fs::create_directories(dest/"cache");
@@ -246,7 +247,7 @@ struct Bundle {
             if (retry) {
                 auto old=readJson(journal);
                 if (old.at("input")!=pending.at("input"))
-                    throw std::runtime_error("Здесь начат другой импорт. Выберите пустую папку");
+                    throw std::runtime_error(tr(S::err_other_import));
                 pending=std::move(old);
             } else writeJson(journal,pending);
         }
@@ -292,11 +293,11 @@ struct Bundle {
             for (const auto& signature:signatures) bytes+=signature.at(0).get<uintmax_t>();
             const auto budget=1024*1024+bytes+4096*files.size();
             if (budget>fs::space(dest/"cache").available)
-                throw std::runtime_error("Недостаточно места для архива "+group);
+                throw std::runtime_error(tr(S::err_archive_space,group));
             auto name=group+"-"+stamp+".zip";
             auto final=dest/"cache"/name;
             auto tmp=final;tmp+=".tmp";
-            if (fs::exists(tmp) || fs::exists(final)) throw std::runtime_error("Имя архива уже занято");
+            if (fs::exists(tmp) || fs::exists(final)) throw std::runtime_error(tr(S::err_archive_name));
             pendingFiles.paths.push_back(tmp);
             Archive output(tmp,true);
             Json entries=Json::object();
@@ -335,10 +336,10 @@ struct Bundle {
                 if (!files.contains(key)) continue;
                 auto crc=files.at(key).at("crc");
                 if (layer.contains("cloud_crc") && layer["cloud_crc"]!=crc)
-                    throw std::runtime_error("Облако изменено после выделения");
+                    throw std::runtime_error(tr(S::err_cloud_changed));
                 layer["cloud_crc"]=crc;found=true;break;
             }
-            if (!found) throw std::runtime_error("Нет облака для сохранения правок");
+            if (!found) throw std::runtime_error(tr(S::err_cloud_missing));
         }
         doc["archives"]=archives;
         doc["schema"]=3;
