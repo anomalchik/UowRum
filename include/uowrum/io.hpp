@@ -5,8 +5,8 @@
 namespace ur {
 Scan scanDirectory(ScanOptions options);
 Scan scanPhotos(ScanOptions options,const std::vector<fs::path>& photos);
-void saveProject(const Project&, const fs::path& newDirectory);
-Project loadProject(const fs::path& directory);
+void saveProject(const Project&, const fs::path& newDirectory,bool allowEmpty=false);
+Project loadProject(const fs::path& directory,bool allowEmpty=false);
 struct ImageData {
     std::vector<uint8_t> rgb,mask;
 };

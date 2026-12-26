@@ -13,7 +13,7 @@ inline std::vector<fs::path> choose(int command) {
         auto hr=CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dlg));
         if (FAILED(hr)) throw std::runtime_error("Диалог папки недоступен");
         dlg->SetOptions(FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST|FOS_NOCHANGEDIR);
-        dlg->SetTitle(command==10?L"Выберите пустую папку проекта":command==11?L"Папка фотографий":L"Папка масок");
+        dlg->SetTitle(command==10?L"Где создать папку проекта":command==11?L"Папка фотографий":L"Папка масок");
         IShellItem* item=nullptr;
         fs::path result;
         if (SUCCEEDED(dlg->Show(GetActiveWindow())) && SUCCEEDED(dlg->GetResult(&item))) {
@@ -49,9 +49,7 @@ inline std::vector<fs::path> choose(int command) {
 }
 inline Images review(Viewer& ui,Images original,const std::vector<fs::path>& selected={}) {
     auto action=ui.get_dialog();
-    bool creating=action==1;
-    auto p=creating?std::make_shared<Project>():std::make_shared<Project>(*original);
-    if (creating) p->mode=ui.get_table_mode()?Mode::turntable:Mode::object;
+    auto p=std::make_shared<Project>(*original);
     ScanOptions options;
     options.photos=pathOf(ui.get_folder());
     options.pattern=str(ui.get_pattern());

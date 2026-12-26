@@ -24,15 +24,27 @@ with tempfile.TemporaryDirectory() as td:
     photos=root/"Исходники"
     photos.mkdir()
     for i in range(4):
-        im=Image.new("RGB",(32,32),"orange")
-        im.putpixel((0,0),(0,0,0))
+        im=Image.new("RGB",(32,32),["white","black","orange","orange"][i])
+        im.putpixel((0,0),(90,90,90))
         im.save(photos/f"{i}.png")
         Image.new("L",(32,32),255).save(photos/f"{i}_msk.png")
     menu=click(24,12)
     apply=click(840,549)
+    create=menu+click(70,46)
+    save=menu+click(70,102)
+    empty=root/"Улица"
+    assert b"checked=0" in shot(*create,*click(640,444),*save,*click(700,549),fields=dict(target=empty))
+    assert not empty.exists()
+    shot(*create,*click(640,444),*save,*apply,fields=dict(target=empty))
+    assert json.loads((empty/"project.json").read_bytes())["input"]["mode"]=="environment"
+    assert b"checked=0" in shot(empty)
+    draft=create+click(640,444)+click(775,345)+apply+apply
+    assert b"checked=4" in shot(*draft,*create,*click(640,356),*click(655,440),fields=dict(photos=photos,masks=photos))
+    assert b"checked=0" in shot(*draft,*create,*click(640,356),*click(501,440),fields=dict(photos=photos,masks=photos))
     for table in (True,False):
         dest=root/str(table)
-        result=shot(*menu,*click(70,46),*apply,*apply,fields=dict(target=dest,photos=photos,masks=photos,table=table))
+        result=shot(*create,*click(640,400 if table else 356),*click(775,345),*apply,*apply,
+                    *save,*apply,fields=dict(target=dest,photos=photos,masks=photos))
         assert b"checked=4" in result,result
         info=json.loads((dest/"project.json").read_bytes())
         assert info["schema"]==3 and info["input"]["mode"]==("turntable" if table else "object")
@@ -42,6 +54,13 @@ with tempfile.TemporaryDirectory() as td:
                 assert len(z.namelist())==4 and z.testzip() is None
                 for path,record in archive["files"].items():
                     assert z.read(record["key"]+"/0")== (photos/Path(path).name).read_bytes()
+    with Image.open(root/"view.png") as image:
+        for x in (297,415):
+            badge=image.crop((x,647,x+38,665)).convert("RGB")
+            assert badge.getpixel((2,2))==(23,26,30)
+            # No EXIF focal length: the red validation cross and grey camera must both remain visible.
+            assert any(r>180 and r>g+40 for _,(r,g,b) in badge.crop((0,0,18,18)).getcolors())
+            assert any(b>160 for _,(r,g,b) in badge.crop((22,3,35,15)).getcolors())
     shutil.rmtree(photos)
     copy=root/"Копия 1"
     shot(dest,*menu,*click(65,130),*apply,fields=dict(target=copy))
@@ -50,7 +69,6 @@ with tempfile.TemporaryDirectory() as td:
     photo=click(302,13)
     hide=photo+click(345,157)+["--drag","735","300","800","360"]
     undo=photo+click(345,214)
-    save=menu+click(70,102)
     shot(copy,*hide,*undo,*save)
     assert json.loads((copy/"project.json").read_bytes())["input"]["views"][0]["mask"].endswith("0_msk.png")
     shot(copy,*hide,*save)

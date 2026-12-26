@@ -7,7 +7,7 @@
 
 namespace ur {
 namespace fs = std::filesystem;
-enum class Mode { object, turntable };
+enum class Mode { object, turntable, environment };
 struct View {
     fs::path photo;
     std::optional<fs::path> mask;

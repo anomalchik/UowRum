@@ -35,7 +35,7 @@ def window(*actions,new=False,progress=None):
         with Image.open(partial) as frame:
             x=8+round((progress-1)*(frame.width-12)/6)
             width=round((frame.width-12)/6)-4
-            row=[frame.getpixel((x+i,77))[:3] for i in range(width)]
+            row=[frame.getpixel((x+i,72))[:3] for i in range(width)]
             filled=row.count((243,162,65))
             assert abs(filled-width*int(match[2])/1000)<3
             assert row[3]==(243,162,65) and row[-4]==(133,139,147)
@@ -57,14 +57,14 @@ def check_pyramids(image):
     depth=np.clip(.55*np.sort(np.sort(spacing)[:,1])[len(centres)//2],.06*radius,.14*radius)
     c,s=np.cos(.25),np.sin(.25)
     a,b=np.cos(-.84),np.sin(-.84)
-    projection=np.array([[c,0,s],[b*s,a,-b*c]])*(.47*432/radius)
+    projection=np.array([[c,0,s],[b*s,a,-b*c]])*(.47*441/radius)
     pixels=np.asarray(image)
     hits=0
     for cam,r,centre in zip(cameras,rotations,centres):
         for x in (-.5,cam["width"]-.5):
             for y in (-.5,cam["height"]-.5):
                 ray=np.array([(x-cam["cx"])/cam["fx"],(y-cam["cy"])/cam["fy"],1])
-                u,v=np.rint([774.5,333]+projection@(centre-origin+depth*(r.T@ray))).astype(int)
+                u,v=np.rint([774.5,328.5]+projection@(centre-origin+depth*(r.T@ray))).astype(int)
                 hits+=bool((pixels[v-2:v+3,u-2:u+3,:3]>135).any())
     assert hits>=.95*4*len(cameras),hits
 
@@ -74,30 +74,31 @@ with tempfile.TemporaryDirectory() as td:
     create(photos)
     project=root/"Обход"
     form=root/"form.json"
-    form.write_text(json.dumps(dict(photos=photos,masks=photos,target=project,table=True),default=str))
+    form.write_text(json.dumps(dict(photos=photos,masks=photos,target=project),default=str))
     menu=click(20,12)
     model=click(234,13)
     save=click(70,101)
     apply=click(840,549)
-    window(menu,click(70,46),apply,apply,new=True)
-    shutil.rmtree(photos)
     play=click(612,48)
-    matched=window(play,progress=1)
+    matched=window(menu,click(70,46),click(640,400),click(775,345),apply,apply,
+                   play,menu,save,apply,new=True,progress=1)
+    shutil.rmtree(photos)
     assert b"goal=1 completed=1" in matched and b"camera_scene=1 pins=24" in matched
     assert b"registered=24 pairs=48" in matched and b"camera_scene=1 pins=24" in window()
     with Image.open(root/"frame.png") as image:
-        assert image.getpixel((110,77))[:3]==(87,199,137)
-        assert image.getpixel((320,77))[:3]==(133,139,147)
+        assert image.getpixel((110,72))[:3]==(87,199,137)
+        assert image.getpixel((320,72))[:3]==(133,139,147)
+        assert sum(image.getpixel((320,y))[:3]==(133,139,147) for y in range(68,77))==5
         check_pyramids(image)
     assert config()["runs"][0]["stage"]==1 and not config()["layers"]
     assert "sparse" not in config()["archives"]
-    assert b"camera_scene=0 pins=24" in window(click(320,77),play)
+    assert b"camera_scene=0 pins=24" in window(click(320,72),play)
     before=config()
     assert before["runs"][0]["stage"]==2
-    assert b"goal=3 completed=3" in window(click(530,77),play,progress=3)
+    assert b"goal=3 completed=3" in window(click(530,72),play,progress=3)
     maps=config()
     assert len(maps["layers"])==1 and "depth" in maps["archives"] and "dense" not in maps["archives"]
-    assert b"goal=4 completed=4" in window(click(740,77),play)
+    assert b"goal=4 completed=4" in window(click(740,72),play)
     dense=config()
     assert len(dense["runs"])==1 and dense["runs"][0]["stage"]==4
     assert maps["archives"]["depth"]==dense["archives"]["depth"]
@@ -105,14 +106,14 @@ with tempfile.TemporaryDirectory() as td:
     window(click(85,154),click(375,48),(745,314,795,364),click(474,48),menu,save)
     assert config()["layers"][1]["erased"]
     project=project.rename(root/"Перенос")
-    assert b"goal=5 completed=5" in window(click(85,154),click(950,77),play,progress=5)
+    assert b"goal=5 completed=5" in window(click(85,154),click(950,72),play,progress=5)
     surface=config()["runs"][-1]
     assert surface["stage"]==5 and len(config()["layers"])==3
     assert b"goal=1 completed=5" in window()
     assert b"completed=4" in window(click(85,154),click(507,48))
-    assert b"goal=6 completed=6" in window(click(1150,77),play,progress=6)
+    assert b"goal=6 completed=6" in window(click(1150,72),play,progress=6)
     with Image.open(root/"frame.png") as image:
-        assert all(image.getpixel((x,77))[:3]==(87,199,137) for x in (110,320,530,740,950,1150))
+        assert all(image.getpixel((x,72))[:3]==(87,199,137) for x in (110,320,530,740,950,1150))
     data=config()
     assert data["runs"][-1]["id"]==surface["id"]
     assert data["runs"][-1]["status"]=="done" and data["runs"][-1]["source"]==dense["layers"][1]["id"]

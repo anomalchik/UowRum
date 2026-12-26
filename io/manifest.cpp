@@ -39,8 +39,8 @@ Metadata decodeMetadata(const Json& data) {
     return m;
 }
 }
-void saveProject(const Project& project, const fs::path& directory) {
-    if (project.views.empty()) throw std::runtime_error("Empty project");
+void saveProject(const Project& project, const fs::path& directory,bool allowEmpty) {
+    if (!allowEmpty && project.views.empty()) throw std::runtime_error("Empty project");
     const auto root = fs::absolute(directory).lexically_normal();
     auto link = [&](const fs::path& source) {
         auto relative = source.lexically_relative(root);
@@ -53,7 +53,7 @@ void saveProject(const Project& project, const fs::path& directory) {
         item["metadata"]=encodeMetadata(v.metadata);
         frames.push_back(std::move(item));
     }
-    Json doc{{"schema",2},{"mode",project.mode==Mode::object ? "object" : "turntable"},
+    Json doc{{"schema",2},{"mode",project.mode==Mode::object ? "object" : project.mode==Mode::environment ? "environment" : "turntable"},
              {"views",std::move(frames)}};
     if (!fs::create_directories(root)) throw std::runtime_error("Choose a new project directory");
     auto temp = root/"project.json.tmp";
@@ -70,17 +70,18 @@ void saveProject(const Project& project, const fs::path& directory) {
         throw;
     }
 }
-Project loadProject(const fs::path& directory) {
+Project loadProject(const fs::path& directory,bool allowEmpty) {
     auto root=fs::absolute(directory);
     std::ifstream stream(root/"project.json",std::ios::binary);
     if (!stream) throw std::runtime_error("Cannot open project.json");
     const auto doc=Json::parse(stream);
     const auto& views=doc.at("views");
     const auto schema=positiveInteger(doc.at("schema"),2);
-    if (!views.is_array() || views.empty())
+    if (!views.is_array() || (!allowEmpty && views.empty()))
         throw std::runtime_error("Invalid or unsupported project");
     Project p;
     if (doc.at("mode")=="turntable") p.mode=Mode::turntable;
+    else if (doc.at("mode")=="environment") p.mode=Mode::environment;
     else if (doc.at("mode")!="object") throw std::runtime_error("Unknown mode");
     for (const auto& item : views) {
         auto path = [&](const char* key){

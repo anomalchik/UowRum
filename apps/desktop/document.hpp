@@ -54,7 +54,8 @@ struct Document {
     }
     fs::path location;
     bool managed() const {return !store.root.empty();}
-    fs::path work() const {return managed()?store.work():location;}
+    bool draft() const {return location.empty() && photos!=nullptr;}
+    fs::path work() const {return managed() || draft()?store.work():location;}
     void load(fs::path source) {
         location=source;
         auto config=readJson(source/"project.json");
@@ -74,7 +75,7 @@ struct Document {
         // are materialized on first use by the file-based reconstruction APIs.
         for (auto group:{"images","masks","edits","cameras","matches"}) store.restore(group);
         writeJson(dir/"project.json",manifest);
-        photos=std::make_shared<Project>(loadProject(dir));
+        photos=std::make_shared<Project>(loadProject(dir,true));
         for (auto& v:photos->views) if (!fs::is_regular_file(v.photo) || (v.mask && !fs::is_regular_file(*v.mask)))
             throw std::runtime_error("В архиве отсутствует снимок или маска");
         disabled=config.at("disabled").get<std::vector<bool>>();
@@ -145,10 +146,10 @@ struct Document {
         if (forMesh) store.restore("depth");
     }
     void save(fs::path dest) {
-        if (!photos || photos->views.empty()) throw std::runtime_error("Добавьте снимки");
+        if (!photos) throw std::runtime_error("Сначала создайте проект");
         auto dir=store.work();
         auto input=dir/("manifest-"+serial());
-        saveProject(*photos,input);
+        saveProject(*photos,input,true);
         auto manifest=readJson(input/"project.json");
         Bundle::Files files;
         for (size_t i=0;i<photos->views.size();++i) {

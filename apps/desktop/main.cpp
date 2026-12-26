@@ -93,7 +93,7 @@ fs::path reconstructProject(Document& job,Images p,fs::path run,int pause,StageP
         if (!fs::create_directory(run)) throw std::runtime_error("Cannot create result folder");
         saveProject(*p,run/"input");
     } else {
-        for (auto group:{"dense","depth","models","sparse"}) job.store.restore(group,utf8(run.filename())+"/");
+        if (job.managed()) for (auto group:{"dense","depth","models","sparse"}) job.store.restore(group,utf8(run.filename())+"/");
         stage=completed+1;
     }
     const bool masks=std::ranges::all_of(p->views,[](auto& v){return bool(v.mask);});
@@ -102,7 +102,7 @@ fs::path reconstructProject(Document& job,Images p,fs::path run,int pause,StageP
     const bool table=p->mode==Mode::turntable;
     if (completed<1) {
         stage=1;
-        PairOptions pairs{table?2u:5u,table};
+        PairOptions pairs{job.runs.back().value("pairWindow",5u),table};
         const bool exhaustive=job.runs.back().value("pairWindow",5)==0;
         if (exhaustive) pairs.window.reset();
         analyzeSeries(*p,pairs,masks,run/"pairs",exhaustive?MatchProfile::thorough:MatchProfile::standard,
@@ -273,7 +273,7 @@ int main(int argc,char** argv) try {
     };
     auto browse=[&](int dir) {
         if (!dir && model) {showModel();return;}
-        if (!project) return;
+        if (!project || project->views.empty()) return;
         auto n=project->views.size();
         if (dir==1 || dir==-1) index=(index+(dir==1?1:n-1))%n;
         ui->set_tool(0);ui->set_photo(true); ++generation;ui->invoke_reset_view();
@@ -287,16 +287,23 @@ int main(int argc,char** argv) try {
         maskHistory.clear();
         ui->set_camera_scene(false);
         doc=std::move(next);project=doc.photos;
+        ++generation;ui->set_frame({});ui->set_photo(false);ui->set_tool(0);ui->set_performance("");
+        ui->set_pending_base(false);preview.reset();selectedFaces.clear();
         workspace.reset(project,doc.disabled);
         directory=doc.work();
         original.reset();cloud.reset();model.reset();ui->set_has_model(false);ui->set_has_faces(false);
-        if (doc.managed()) {
+        if (doc.managed() || doc.draft()) {
             layers.items=std::move(doc.layers);layers.active=-1;layers.refresh();
         } else layers.reset(directory,project);
         ui->set_model_info("");
         index=0;
         ui->set_has_project(true);ui->set_message("Проект открыт");
-        ui->set_name(Text(utf8(doc.location.filename())));
+        ui->set_name(doc.draft()?Text("Без названия"):Text(utf8(doc.location.filename())));
+        if (project->views.empty()) {
+            ui->set_model_info(project->mode==Mode::turntable?"Поворотный стол":
+                project->mode==Mode::environment?"Окружение":"Базовое сканирование");
+            ui->set_message("Добавьте снимки или импортируйте облако точек");
+        }
         registration.restore(*ui,workspace,doc);
         browse(2);
         if (!doc.runs.empty() && doc.runs.back().at("stage")==1) showCameras();
@@ -355,14 +362,14 @@ int main(int argc,char** argv) try {
         snapshotJob();
         auto inputs=job.ids(selected);
         bool resume=false;
-        if (doc.managed() && !job.runs.empty()) {
+        if ((doc.managed() || doc.draft()) && !job.runs.empty()) {
             const auto& prev=job.runs.back();
             if (!prev.contains("source") && prev.at("stage")>0 && prev.at("stage")<pause &&
                 prev.value("revision",0u)==doc.revision && prev.at("inputs")==inputs) {
                 output=local(directory,prev.at("id"));resume=true;
             }
         }
-        int window=project->mode==Mode::turntable?2:inputs.size()<=24?0:5;
+        int window=project->mode==Mode::turntable?2:inputs.size()<=24?0:project->mode==Mode::environment?10:5;
         if (!resume) job.runs.push_back({{"id",utf8(output.filename())},{"pipeline",2},{"stage",0},{"inputs",inputs},
             {"revision",doc.revision},{"pairWindow",window},{"thorough",window==0},{"masks",count>0},
             {"detail",true},{"patchmatch",true},{"shadows",true},{"texture",2048}});
@@ -503,14 +510,14 @@ int main(int argc,char** argv) try {
     auto meshFrom=[&](Layer& source,int goal,bool resume){
         if (ui->get_busy()) return;
         if (!source.input) return;
-        if (doc.managed()) for (const auto& run:doc.runs)
+        if (doc.managed() || doc.draft()) for (const auto& run:doc.runs)
             if (run.at("id")==utf8(source.dense.parent_path().filename()) && run.value("revision",0u)!=doc.revision) {
                 error(std::runtime_error("Изменились входные данные. Перестройте плотное облако"));return;
             }
         try {doc.prepare(source,true);} catch (const std::exception& e){ui->set_stopped_step(5);error(e);return;}
         if (resume) {
             output=local(directory,doc.runs.back().at("id"));
-            doc.store.restore("models",utf8(output.filename())+"/");
+            if (doc.managed()) doc.store.restore("models",utf8(output.filename())+"/");
         } else {
             output=directory/("surface-"+std::to_string(Clock::now().time_since_epoch().count()));
             std::error_code ec;
@@ -529,10 +536,20 @@ int main(int argc,char** argv) try {
         if (cloud && layers.active>=0) meshFrom(layers.items[layers.active],6,false);
     });
     int request=-1;
+    int deferred=-1;
+    auto protectDraft=[&](int action) {
+        if (!doc.draft() || (project->views.empty() && layers.items.empty())) return false;
+        deferred=action;ui->set_dialog(5);return true;
+    };
     ui->on_command([&](int id){request=id;});
     std::string confirmed;
     auto command=[&](int id) {
         if (ui->get_busy()) return;
+        if (id==44) {
+            id=std::exchange(deferred,-1);
+            ui->set_dialog(0);
+            if (id==43) {slint::quit_event_loop();return;}
+        } else if ((id==1 || (id>=40 && id<=42)) && protectDraft(id)) return;
         if (id==31 || id==32) {
             ui->set_tool(id-27);ui->set_masks(true);
             ui->set_message("Выделите область маски. Для выхода нажмите «Перемещать»");return;
@@ -585,6 +602,7 @@ int main(int argc,char** argv) try {
             } else if (id==29) {
                 if (!layer.textured()) throw std::runtime_error("Выберите текстурированный слой GLB");
                 if (preview) throw std::runtime_error("Сначала примените выравнивание");
+                if (doc.draft()) throw std::runtime_error("Перед экспортом сохраните проект");
                 auto dir=project?doc.location:layer.file.parent_path();
                 auto dest=dir/("model-"+serial()+".glb");
                 Glb(layer.file).save(dest,layer.placement,*model);
@@ -617,29 +635,40 @@ int main(int argc,char** argv) try {
             if (id==12) ui->set_masks_dir(Text(utf8(paths.front())));
             ui->set_reviewed(false);return;
         }
+        if (id>=40 && id<=42) {
+            Document next;
+            next.photos=std::make_shared<Project>();
+            next.photos->mode=id==40?Mode::object:id==41?Mode::turntable:Mode::environment;
+            install(std::move(next));ui->set_dialog(0);return;
+        }
         if (id==2 && doc.managed()) {save(doc.location);return;}
         if (id==13) {
             int mode=ui->get_dialog();
             auto dest=pathOf(ui->get_target());
-            if ((mode==1 || mode==2) && dest.empty()) throw std::runtime_error("Укажите новую папку проекта");
-            if (mode==2) {save(dest);ui->set_dialog(0);return;}
+            if (mode==2) {
+                auto name=str(ui->get_project_name());
+                if (name.empty() || name.find_first_of("/\\:*?\"<>|")!=std::string::npos)
+                    throw std::runtime_error("Введите название проекта без разделителей пути");
+                if (dest.empty()) throw std::runtime_error("Выберите папку для сохранения");
+                save(local(dest,name));ui->set_dialog(0);return;
+            }
             auto p=review(*ui,project);
             std::string key=str(ui->get_folder())+"\n"+str(ui->get_masks_dir())+"\n"+str(ui->get_pattern())+str(ui->get_notice());
             if (!ui->get_reviewed() || confirmed!=key) {
                 confirmed=key;ui->set_reviewed(true);return;
             }
-            if (mode==1) {
-                Document next;next.photos=p;next.save(fs::absolute(dest));
-                Document loaded;loaded.load(next.location);install(std::move(loaded));
-            } else {
-                auto state=workspace.excluded();project=doc.photos=p;++doc.revision;refreshSteps=true;
-                workspace.reset(project,state);registration.restore(*ui,workspace,doc);browse(2);ui->set_message("Изменения применены. Сохраните проект.");
-            }
+            auto state=workspace.excluded();project=doc.photos=p;++doc.revision;refreshSteps=true;
+            workspace.reset(project,state);registration.restore(*ui,workspace,doc);browse(2);ui->set_message("Изменения применены. Сохраните проект.");
             ui->set_dialog(0);return;
         }
         if (!project && (id==2 || id==3 || id==6)) throw std::runtime_error("Сначала создайте или откройте проект");
         ui->set_dialog(id==2 || id==3?2:id==6?3:id==8 && project?4:1);
         ui->set_target("");ui->set_folder("");ui->set_masks_dir("");ui->set_reviewed(false);
+        if (ui->get_dialog()==2) {
+            ui->set_project_name(Text(utf8(doc.location.filename())));
+            ui->set_target(Text(utf8(doc.location.parent_path())));
+            ui->set_notice("В выбранной папке будет создана подпапка с названием проекта.");return;
+        }
         ui->set_notice("Выберите папки или введите пути. Для масок используйте шаблон с {stem}.");
     };
     ui->on_browse(browse);
@@ -703,7 +732,8 @@ int main(int argc,char** argv) try {
     ui->on_cancel([&]{cancel=true;});
     ui->window().on_close_requested([&] {
         if (build.valid()) cancel=true;
-        return build.valid()?slint::CloseRequestResponse::KeepWindowShown:slint::CloseRequestResponse::HideWindow;
+        return build.valid() || loading.valid() || protectDraft(43)?
+            slint::CloseRequestResponse::KeepWindowShown:slint::CloseRequestResponse::HideWindow;
     });
     ui->set_message("Готово");
     fs::path initial,extra,dense,settings,form;
@@ -781,13 +811,14 @@ int main(int argc,char** argv) try {
                     ui->set_reviewed(false);ui->set_notice(e.what());ui->set_message(e.what());
                     std::cerr<<e.what()<<'\n';
                 }
-                if (ui->get_dialog() && !form.empty() && !snapshot.empty()) {
-                    auto fields=readJson(form);form.clear();
-                    ui->set_target(Text(fields.value("target","")));
+                if (ui->get_dialog()>1 && ui->get_dialog()<5 && id!=13 && !form.empty() && !snapshot.empty()) {
+                    auto fields=readJson(form);
+                    auto dest=pathFromUtf8(fields.value("target",""));
+                    ui->set_target(Text(utf8(dest.parent_path())));
+                    ui->set_project_name(Text(utf8(dest.filename())));
                     ui->set_folder(Text(fields.value("photos","")));
                     ui->set_masks_dir(Text(fields.value("masks","")));
                     ui->set_pattern(Text(fields.value("pattern","{stem}_msk.png")));
-                    ui->set_table_mode(fields.value("table",false));
                 }
                 return;
             }
@@ -851,7 +882,7 @@ int main(int argc,char** argv) try {
                     ui->set_cancellable(false);
                     auto applyJob=[&] {
                         doc.store=job.store;doc.runs=job.runs;
-                        if (doc.managed()) {
+                        if (doc.managed() || doc.draft()) {
                             auto active=layers.active<0?fs::path{}:layers.items[layers.active].file;
                             layers.items=std::move(job.layers);layers.active=-1;
                             for (size_t i=0;i<layers.items.size();++i) if (layers.items[i].file==active) layers.active=int(i);
@@ -879,7 +910,8 @@ int main(int argc,char** argv) try {
                             pendingFile=dir/"export/model.glb";
                             loading=std::async(std::launch::async,[file=pendingFile]{return std::make_shared<PreviewMesh>(Glb(file).load());});
                             ui->set_busy(true);
-                            ui->set_message(doc.managed()?Text("Готово. Модель сохранена в проекте"):Text("Готово: "+utf8(dir/"export/model.glb")));
+                            ui->set_message(doc.draft()?Text("Модель готова. Сохраните проект"):
+                                doc.managed()?Text("Готово. Модель сохранена в проекте"):Text("Готово: "+utf8(dir/"export/model.glb")));
                         }
                     }
                 }

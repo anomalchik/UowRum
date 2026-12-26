@@ -57,12 +57,14 @@ with tempfile.TemporaryDirectory() as temp:
     assert raw.getpixel((w//2,h//2))==(25,165,70)
     assert overlay.getpixel((w//2,h//2))==(116,75,46)
     assert raw.getpixel((w*2//3,h//2))==overlay.getpixel((w*2//3,h//2))
-    assert ImageChops.difference(raw,overlay).crop((w//4,h-136,w,h-46)).getbbox()
+    assert ImageChops.difference(raw,overlay).crop((w//4,h-220,w,h-160)).getbbox()
     layout=root/"панели.txt"
     def drag(x,y,a,b):
         return ["--drag",str(x),str(y),str(a),str(b)]
     def click(x,y):
         return drag(x,y,x,y)
+    shot("галочка",root,*click(306,655),report=b"checked=4 included=2")
+    shot("подпись",root,*click(306,680),report=b"checked=4 included=3")
     shot("размеры",root,"--settings",layout,*drag(266,400,326,400),
          *drag(640,h-269,640,h-319),*drag(120,h-264,120,h-304))
     assert layout.read_text().split()==["1","1","0","324","276","296"],layout.read_text()
@@ -101,7 +103,7 @@ with tempfile.TemporaryDirectory() as temp:
                      "end_header\n"+"".join(f"{x} 0 0 30 90 170\n" for x in (-2,-1,0,1,2)))
     original=cloud.read_bytes()
     shot("точки",cloud,"--exercise-edit",report=b"rectangle=3 deleted=3 undo=0 ellipse=1")
-    cx,cy=(w+269)//2,(h+92)//2
+    cx,cy=(w+269)//2,(h+83)//2
     centre=drag(cx-20,cy-20,cx+20,cy+20)
     select=click(375,48)+centre
     before=shot("выделить",cloud,*select,report=b"layers=1 marked=1 removed=0")
@@ -142,7 +144,7 @@ with tempfile.TemporaryDirectory() as temp:
     shot("дерево",root,*click(110,128),report=b"layers=2")
     shot("свернуть",root,*click(13,178),report=b"rows=11")
     shot("раскрыть",root,*click(13,178),*click(13,178),report=b"rows=38")
-    shot("прокрутка",root,*click(w-22,h-250),*click(315,h-160),
+    shot("прокрутка",root,*click(w-22,h-250),*click(340,h-200),
          report=b"checked=36 included=27 selected=9")
     # Rebuild from an edited plane, checking both the source and the hole in the result.
     plane=root/"плоскость"
