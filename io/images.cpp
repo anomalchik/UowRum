@@ -51,7 +51,9 @@ Scan scanDirectory(ScanOptions o) {
         o.masks = fs::canonical(*o.masks);
         if (fs::equivalent(*o.masks,o.photos)) o.masks.reset();
     }
-    const auto files = entries(o.photos);
+    return scanPhotos(o,entries(o.photos));
+}
+Scan scanPhotos(ScanOptions o,const std::vector<fs::path>& files) {
     auto scan = matchFiles(o,files,o.masks ? entries(*o.masks) : files);
     for (auto& v : scan.views) {
         v.size = inspect(v.photo,false);

@@ -4,7 +4,7 @@ layout(push_constant) uniform Params { uint width,height; } args;
 layout(std430,binding=0) buffer Buffer {
     uint vertices, count, shaded, points;
     vec4 camera;
-    float scale;
+    float scale,dx,dy;
     uint data[];
 };
 vec3 project(uint id,out vec3 color) {
@@ -12,7 +12,7 @@ vec3 project(uint id,out vec3 color) {
     vec3 p=uintBitsToFloat(uvec3(data[i],data[i+1],data[i+2]));
     color=unpackUnorm4x8(data[i+3]).rgb;
     float x=camera.x*p.x+camera.y*p.z,z=camera.x*p.z-camera.y*p.x;
-    return vec3(vec2(x,camera.z*p.y-camera.w*z)*scale+vec2(args.width,args.height)*.5,
+    return vec3(vec2(x,camera.z*p.y-camera.w*z)*scale+vec2(args.width,args.height)*.5+vec2(dx,dy),
                 camera.z*z+camera.w*p.y);
 }
 void plot(ivec2 p,float z,vec3 c) {

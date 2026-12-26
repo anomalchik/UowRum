@@ -233,16 +233,16 @@ struct Context {
 }
 
 std::vector<uint32_t> renderPreview(const PreviewMesh& mesh,uint32_t w,uint32_t h,
-                                    float yaw,float pitch,float zoom,bool shaded,bool points) {
+                                    float yaw,float pitch,float zoom,bool shaded,bool points,float dx,float dy) {
     const size_t n=mesh.vertices.size(),m=mesh.triangles.size();
     if (!n || n>2000000 || m>3000000 || !w || !h || w>2048 || h>2048 ||
-        !std::isfinite(yaw) || !std::isfinite(pitch) || !(zoom>0 && zoom<=5))
+        !std::isfinite(yaw) || !std::isfinite(pitch) || !std::isfinite(dx) || !std::isfinite(dy) || !(zoom>0 && zoom<=5))
         throw std::invalid_argument("Invalid preview dimensions");
     for (auto f:mesh.triangles) for (auto i:f) if (i>=n) throw std::invalid_argument("Bad preview index");
     for (auto p:mesh.vertices) if (!(p.x*p.x+p.y*p.y+p.z*p.z<=1.01f))
         throw std::runtime_error("Expected normalized preview coordinates");
     static_assert(sizeof(PreviewVertex)==16);
-    const size_t offset=9+4*n+3*m,bytes=4*(offset+w*h);
+    const size_t offset=11+4*n+3*m,bytes=4*(offset+w*h);
     std::lock_guard lock(dispatchGuard);
     // Other compute stages also use volk's global dispatch table. Rebind
     // under dispatchGuard before reuse and before destroying a cached device.
@@ -268,10 +268,10 @@ std::vector<uint32_t> renderPreview(const PreviewMesh& mesh,uint32_t w,uint32_t 
     auto& ctx=*cache.context;
     auto buf=static_cast<uint32_t*>(ctx.mapped);
     buf[0]=uint32_t(n); buf[1]=uint32_t(m); buf[2]=shaded; buf[3]=points || !m;
-    float view[]{std::cos(yaw),std::sin(yaw),std::cos(pitch),std::sin(pitch),zoom*.47f*std::min(w,h)};
+    float view[]{std::cos(yaw),std::sin(yaw),std::cos(pitch),std::sin(pitch),zoom*.47f*std::min(w,h),dx,dy};
     std::memcpy(buf+4,view,sizeof(view));
-    std::memcpy(buf+9,mesh.vertices.data(),16*n);
-    if (m) std::memcpy(buf+9+4*n,mesh.triangles.data(),12*m);
+    std::memcpy(buf+11,mesh.vertices.data(),16*n);
+    if (m) std::memcpy(buf+11+4*n,mesh.triangles.data(),12*m);
     std::fill_n(buf+offset,w*h,0u);
     ctx.run(w,h,uint32_t(((buf[3]?n:m)+63)/64));
     // The mapped allocation can be write-combined VRAM. Copy linearly

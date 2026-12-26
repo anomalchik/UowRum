@@ -73,6 +73,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert right.getpixel((w-326,300))==(31,32,34)
     assert right.getpixel((w//3,h-100))!=raw.getpixel((w//3,h-100))
     shot("ось","--demo",*click(w-92,207),report=b"yaw=1.5708")
+    shot("куб","--demo",*drag(w-72,150,w-42,165),report=b"yaw=0.5")
     cloud=root/"dense.ply"
     cloud.write_text("ply\nformat ascii 1.0\nelement vertex 5\n"+
                      "".join(f"property double {k}\n" for k in "xyz")+

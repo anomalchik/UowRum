@@ -1,0 +1,180 @@
+#pragma once
+#include "editor.hpp"
+#include "archive.hpp"
+
+namespace desktop {
+inline std::string str(const Text& s){return std::string(std::string_view(s));}
+inline fs::path pathOf(const Text& s){return pathFromUtf8(str(s));}
+inline std::string category(const fs::path& file) {
+    auto name=file.filename();
+    if (name=="sparse.ply") return "sparse";
+    if (name=="dense.ply") return "dense";
+    if (name=="texture.png") return "textures";
+    if (file.extension()==".glb" || name=="mesh.ply" || name=="mesh.json") return "models";
+    if (file.extension()==".pfm" || name=="depth.json") return "depth";
+    if (file.extension()==".csv") return "matches";
+    return "cameras";
+}
+struct Document {
+    Bundle store;
+    Images photos;
+    std::vector<bool> disabled;
+    std::vector<Layer> layers;
+    Json runs=Json::array();
+    fs::path location;
+    bool managed() const {return !store.root.empty();}
+    fs::path work() const {return managed()?store.work():location;}
+    void load(fs::path source) {
+        location=source;
+        auto config=readJson(source/"project.json");
+        if (config.at("schema")!=3) {
+            photos=std::make_shared<Project>(loadProject(source));
+            return;
+        }
+        store.root=source;store.config=config;
+        auto dir=store.work();
+        auto manifest=config.at("input");
+        if (manifest.at("schema")!=2 || !manifest.at("views").is_array()) throw std::runtime_error("Ошибка списка снимков");
+        for (const auto& v:manifest.at("views")) {
+            local(dir,v.at("photo"));
+            if (v.contains("mask")) local(dir,v.at("mask"));
+        }
+        // Restore only referenced input and edit archives. Computation results
+        // are materialized on first use by the file-based reconstruction APIs.
+        for (auto group:{"images","masks","edits","cameras","matches"}) store.restore(group);
+        writeJson(dir/"project.json",manifest);
+        photos=std::make_shared<Project>(loadProject(dir));
+        for (auto& v:photos->views) if (!fs::is_regular_file(v.photo) || (v.mask && !fs::is_regular_file(*v.mask)))
+            throw std::runtime_error("В архиве отсутствует снимок или маска");
+        disabled=config.at("disabled").get<std::vector<bool>>();
+        runs=config.at("runs");
+        for (const auto& rec:config.at("layers")) {
+            Layer l;
+            l.id=rec.at("id");
+            if (l.id.empty() || l.id.find_first_not_of("0123456789")!=std::string::npos)
+                throw std::runtime_error("Некорректный ID слоя");
+            l.file=local(dir,rec.at("file"));
+            l.count=rec.at("count");
+            if (rec.contains("poses")) {
+                l.poses=local(dir,rec.at("poses"));l.dense=local(dir,rec.at("dense"));
+                l.input=std::make_shared<Project>();
+                l.input->mode=photos->mode;
+                for (auto i:rec.at("inputs")) l.input->views.push_back(photos->views.at(i.get<size_t>()));
+            }
+            if (rec.contains("erased")) {
+                if (!l.count || l.count>100000000) throw std::runtime_error("Ошибка размера облака");
+                auto& e=l.edits;
+                e.erased.resize(l.count);e.selected.resize(l.count);
+                std::ifstream f(local(dir,rec.at("erased")),std::ios::binary);
+                f.exceptions(std::ios::badbit|std::ios::failbit);
+                auto& batch=e.undo.emplace_back();
+                for (size_t i=0;i<l.count;++i) if (f.get()) {
+                    batch.push_back(unsigned(i));e.erased[i]=true;++e.removed;
+                }
+                if (size_t(e.removed)>=l.count) throw std::runtime_error("Пустое облако");
+            }
+            layers.push_back(std::move(l));
+        }
+    }
+    void prepare(const Layer& layer,bool forMesh=false) {
+        if (!managed()) return;
+        if (!fs::exists(layer.file)) {
+            store.restore(category(layer.file));
+            if (!fs::exists(layer.file)) store.restore("imported");
+        }
+        if (forMesh) store.restore("depth");
+    }
+    void save(fs::path dest) {
+        if (!photos || photos->views.empty()) throw std::runtime_error("Добавьте снимки");
+        auto dir=store.work();
+        auto input=dir/("manifest-"+serial());
+        saveProject(*photos,input);
+        auto manifest=readJson(input/"project.json");
+        Bundle::Files files;
+        for (size_t i=0;i<photos->views.size();++i) {
+            const auto& view=photos->views[i];
+            auto& row=manifest["views"][i];
+            row["id"]=i;
+            auto add=[&](std::string group,const fs::path& file){
+                std::string key=group+"/"+std::to_string(i)+"/"+utf8(file.filename());
+                files[group][key]=file;return key;
+            };
+            row["photo"]=add("images",view.photo);
+            if (view.mask) row["mask"]=add("masks",*view.mask);
+        }
+        Json doc{{"input",manifest},{"disabled",disabled},{"runs",runs},{"layers",Json::array()}};
+        auto collect=[&](const fs::path& folder,const std::string& key) {
+            if (!fs::is_directory(folder)) return;
+            for (auto& e:fs::recursive_directory_iterator(folder)) if (!e.is_symlink() && e.is_regular_file()) {
+                auto rel=e.path().lexically_relative(folder);
+                if (*rel.begin()=="input") continue;
+                files[category(e.path())][key+"/"+utf8(rel)]=e.path();
+            }
+        };
+        for (auto& r:runs) {
+            auto key=r.at("id").get<std::string>();
+            collect(local(work(),key),key);
+        }
+        for (auto& layer:layers) {
+            auto path=layer.file.lexically_relative(dir);
+            std::string key;
+            if (path.empty() || *path.begin()=="..") {
+                auto base="layers/"+layer.id;
+                key=base+"/"+utf8(layer.file.filename());
+                files[layer.mesh()?"models":"imported"][key]=layer.file;
+                if (layer.mesh()) {
+                    files["models"][base+"/mesh.json"]=layer.file.parent_path()/"mesh.json";
+                    auto glb=layer.file.parent_path().parent_path()/"export/model.glb";
+                    if (fs::is_regular_file(glb)) files["models"][base+"/model.glb"]=glb;
+                }
+            } else key=utf8(path);
+            Json rec{{"id",layer.id},{"file",key},{"count",layer.count}};
+            if (layer.input) {
+                auto poses=layer.poses.lexically_relative(dir),dense=layer.dense.lexically_relative(dir);
+                if (poses.empty() || *poses.begin()==".." || dense.empty() || *dense.begin()=="..") {
+                    poses=fs::path("layers")/layer.id/"poses";
+                    dense=fs::path("layers")/layer.id/"dense";
+                    for (auto name:{"cameras.json","tracks.csv"}) if (fs::exists(layer.poses/name))
+                        files[category(name)][utf8(poses/name)]=layer.poses/name;
+                    if (layer.dense!=layer.poses) collect(layer.dense,utf8(dense));
+                    else for (auto& e:fs::directory_iterator(layer.dense)) {
+                        if (e.is_directory() && utf8(e.path().filename()).starts_with("frame-"))
+                            collect(e.path(),utf8(dense/e.path().filename()));
+                        if (e.path().filename()=="dense.ply" || e.path().filename()=="dense.json")
+                            files[category(e.path())][utf8(dense/e.path().filename())]=e.path();
+                    }
+                }
+                rec["poses"]=utf8(poses);rec["dense"]=utf8(dense);
+                for (auto& view:layer.input->views) {
+                    auto it=std::ranges::find(photos->views,view.photo,&View::photo);
+                    if (it==photos->views.end()) throw std::runtime_error("Не найден исходный снимок облака");
+                    rec["inputs"].push_back(it-photos->views.begin());
+                }
+            }
+            if (layer.edits.removed) {
+                auto rel="edits/"+layer.id+".bin";
+                auto temp=input/(layer.id+".bin");
+                std::ofstream f(temp,std::ios::binary); f.exceptions(std::ios::badbit|std::ios::failbit);
+                for (bool bit:layer.edits.erased) f.put(char(bit));
+                f.close();
+                files["edits"][rel]=temp;rec["erased"]=rel;
+            }
+            doc["layers"].push_back(rec);
+        }
+        // If a category gains files, merge unchanged records that have not
+        // been materialized yet, including older runs and imported clouds.
+        if (managed()) for (auto& [group,groupFiles]:files) {
+            if (!store.config.at("archives").contains(group) || group=="images" || group=="masks" || group=="edits") continue;
+            for (const auto& [key,entry]:store.config.at("archives").at(group).at("files").items()) {
+                if (!groupFiles.contains(key)) {
+                    auto p=local(dir,key);
+                    if (!fs::exists(p)) store.restore(group);
+                    groupFiles[key]=p;
+                }
+            }
+        }
+        store.publish(dest,doc,files);
+        location=dest;
+    }
+};
+}

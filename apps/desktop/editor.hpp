@@ -102,6 +102,21 @@ struct Layer {
     fs::path file,poses,dense;
     Images input;
     Edits edits;
+    size_t count{};
+    std::string id;
+    void inspectCount() {
+        if (count) return;
+        std::ifstream in(file,std::ios::binary);
+        std::string line;
+        for (int i=0;i<20 && std::getline(in,line);++i) {
+            std::istringstream fields(line);
+            std::string tag,kind;size_t n;
+            if (fields>>tag>>kind>>n && tag=="element" && kind==(mesh()?"face":"vertex")) {
+                count=n;return;
+            }
+            if (line.starts_with("end_header")) break;
+        }
+    }
     bool mesh() const {return file.filename()=="mesh.ply";}
     std::string label() const {
         if (mesh()) return "Модель";
@@ -115,20 +130,21 @@ struct Layers {
     std::vector<Layer> items;
     int active=-1;
     void refresh() {
-        std::vector<Text> labels;
-        for (auto& item:items) labels.emplace_back(item.label());
-        ui.set_layers(std::make_shared<Rows<Text>>(std::move(labels)));
+        std::vector<Field> labels;
+        for (auto& item:items) {
+            item.inspectCount();
+            if (item.id.empty()) item.id=std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+            auto n=std::to_string(item.count-item.edits.removed);
+            for (int i=int(n.size())-3;i>0;i-=3) n.insert(i," ");
+            labels.push_back({Text(item.label()),Text(n)});
+        }
+        ui.set_layers(std::make_shared<Rows<Field>>(std::move(labels)));
         ui.set_layer(active);
     }
     int add(Layer layer) {
         if (!fs::is_regular_file(layer.file)) return -1;
         for (size_t i=0;i<items.size();++i) {
             if (items[i].file==layer.file) return int(i);
-            if (items[i].label()==layer.label()) {
-                items[i]=std::move(layer);
-                if (active==int(i)) active=-1;
-                refresh();return int(i);
-            }
         }
         items.push_back(std::move(layer));refresh();return int(items.size()-1);
     }

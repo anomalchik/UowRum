@@ -41,6 +41,21 @@ component Tool inherits Rectangle {
         clicked => { if root.available { root.activate(); } }
     }
 }
+component Command inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary;
+    callback activate();
+    height: 29px; border-radius: 3px;
+    background: hit.has-hover ? #48617a : root.primary ? #395571 : #414448;
+    Label { text: root.label; horizontal-alignment: center; }
+    hit := TouchArea { clicked => { root.activate(); } }
+}
+component Entry inherits Rectangle {
+    in-out property <string> value;
+    height: 29px; background: #212326; border-width: 1px; border-color: input.has-focus ? #89b2da : #484b50;
+    input := TextInput { x: 7px; width: parent.width - 14px; color: #e4e5e7; font-size: 13px;
+        single-line: true; vertical-alignment: center; text <=> root.value; }
+}
 component MenuText inherits Rectangle {
     in property <string> label;
     in property <[string]> entries;
@@ -138,10 +153,11 @@ export component Viewer inherits Window {
     in-out property <bool> sidebar: true;
     in-out property <bool> film: true;
     in-out property <bool> right-side;
+    in-out property <bool> vsync: true;
     in-out property <length> side-size: 264px;
     in-out property <length> film-size: 246px;
     in-out property <length> info-size: 236px;
-    in property <[string]> layers;
+    in property <[Field]> layers;
     in property <int> layer: -1;
     in property <[Face]> faces;
     in property <bool> meshable;
@@ -164,6 +180,21 @@ export component Viewer inherits Window {
     private property <length> strip-height: film && has-project ? clamp(film-size,148px,root.height - 330px) : 0px;
     private property <int> columns: max(1,floor((work.width - 10px)/118px));
     callback open-file();
+    callback command(int);
+    in-out property <int> dialog;
+    in-out property <string> target;
+    in-out property <string> folder;
+    in-out property <string> masks-dir;
+    in-out property <string> pattern: "{stem}_msk.png";
+    in-out property <string> notice;
+    in-out property <bool> table-mode;
+    in-out property <bool> reviewed;
+    private property <bool> project-menu;
+    private property <bool> import-menu;
+    function action(id:int) {
+        project-menu=false; import-menu=false;
+        if !busy {root.command(id);}
+    }
     callback build();
     callback cancel();
     callback browse(int);
@@ -192,11 +223,16 @@ export component Viewer inherits Window {
         y: 0; height: 28px; background: #26272a;
         HorizontalLayout {
             x: 3px; alignment: start;
-            MenuText { label: "Файл"; entries: ["Открыть проект или PLY…"]; choose(i) => { if !root.busy { root.open-file(); } } }
-            MenuText { label: "Вид"; entries: ["Панель проекта", "Панель снимков", "Вписать в окно", "Проект слева / справа", "Сбросить панели"];
+            Rectangle { width: 70px; height: 27px;
+                background: root.project-menu || project-hit.has-hover ? #404347 : transparent;
+                Label { text: "Проект"; horizontal-alignment: center; }
+                project-hit := TouchArea { clicked => { root.project-menu=true; } }
+            }
+            MenuText { label: "Вид"; entries: ["Панель проекта", "Панель снимков", "Вписать в окно", "Проект слева / справа", "Сбросить панели",root.vsync ? "VSync: вкл." : "VSync: выкл."];
                 choose(i) => {
                     if i == 0 { root.sidebar = !root.sidebar; } else if i == 1 { root.film = !root.film; }
                     else if i == 2 { root.reset-view(); } else if i == 3 { root.right-side = !root.right-side; }
+                    else if i==5 {root.vsync=!root.vsync;}
                     else { root.side-size=264px; root.film-size=246px; root.info-size=236px; root.sidebar=true; root.film=true; root.right-side=false; }
                 } }
             MenuText { label: "Обработка"; entries: [root.cancellable ? "Стоп после этапа" : "Полный расчёт", "До плотного облака", "Сетка из облака"];
@@ -220,7 +256,7 @@ export component Viewer inherits Window {
         y: 29px; height: 38px; background: #303235;
         HorizontalLayout {
             x: 6px; y: 5px; height: 28px; alignment: start; spacing: 3px;
-            Tool { icon: @image-url("icons/folder.svg"); hint: "Открыть project.json или PLY"; available: !root.busy; hover(t) => {root.tip=t;} activate => {root.open-file();} }
+            Tool { icon: @image-url("icons/folder.svg"); hint: "Открыть проект"; available: !root.busy; hover(t) => {root.tip=t;} activate => {root.action(1);} }
             Rectangle { width: 16px; Divider { x: 7px; y: 5px; } }
             Tool { icon: @image-url("icons/orbit.svg"); hint: "Вращать модель"; active: !root.pan && root.tool == 0 && !root.photo && root.has-model; available: root.has-model && !root.photo; hover(t) => {root.tip=t;} activate => {root.pan=false;root.tool=0;} }
             Tool { icon: @image-url("icons/pan.svg"); hint: "Перемещать"; active: (root.pan && root.tool == 0) || root.photo; available: root.populated; hover(t) => {root.tip=t;} activate => {root.pan=true;root.tool=0;} }
@@ -250,7 +286,12 @@ export component Viewer inherits Window {
     left := Rectangle {
         x: root.right-side ? root.width - self.width : 0px; y: 68px; width: root.left-width; height: root.height - self.y - 25px;
         background: #292b2e; visible: root.sidebar; clip: true;
-        Heading { title: "Проект"; }
+        Heading { title: "Проект";
+            Tool { x: parent.width - 154px; y: 0; width: 74px; label: "Фото"; icon: @image-url("icons/photo.svg");
+                available: !root.busy; hint: "Добавить фото…"; hover(t) => {root.tip=t;} activate => {root.action(7);} }
+            Tool { x: parent.width - 80px; y: 0; width: 80px; label: "Папка"; icon: @image-url("icons/folder.svg");
+                available: !root.busy; hint: "Добавить папку…"; hover(t) => {root.tip=t;} activate => {root.action(8);} }
+        }
         if !root.has-project && !root.has-model: Label { x: 12px; y: 41px; height: 22px; text: "Нет открытого проекта"; color: #999ca1; }
         treeview := Flickable {
             y: 30px; height: info.y - self.y - 5px; width: parent.width;
@@ -258,14 +299,15 @@ export component Viewer inherits Window {
             for item[i] in root.layers: Rectangle {
                 y: i*25px; width: treeview.width; height: 25px;
                 background: !root.photo && root.group < 0 && root.layer == i ? #3a5065 : model-hit.has-hover ? #35373b : transparent;
-                Image { x: 24px; y: 5px; width: 16px; height: 16px; source: item == "Модель" ? @image-url("icons/cube.svg") : @image-url("icons/points.svg"); }
-                Label { x: 46px; width: parent.width - 55px; text: item; }
+                Image { x: 24px; y: 5px; width: 16px; height: 16px; source: item.label == "Модель" ? @image-url("icons/cube.svg") : @image-url("icons/points.svg"); }
+                Label { x: 46px; width: parent.width - 133px; text: item.label; }
+                Label { x: parent.width - 86px; width: 73px; font-size: 12px; horizontal-alignment: right; text: item.value; color: #b2b5ba; }
                 model-hit := TouchArea { enabled: !root.busy; clicked => { root.pick-layer(i); } }
             }
             for row[r] in root.tree: Rectangle {
                 y: (r + root.layers.length)*25px; height: 25px; width: treeview.width;
                 background: ((row.shot < 0 && root.group == row.group) || (row.shot >= 0 && root.photo && root.group < 0 && root.current == row.shot)) ? #3a5065 : row-hit.has-hover ? #36393d : transparent;
-                if row.shot < 0: Image { x: 7px; width: 12px; height: 12px; source: row.expanded ? @image-url("icons/down.svg") : @image-url("icons/right.svg"); }
+                if row.shot < 0: Label { x: 6px; width: 16px; font-size: 16px; horizontal-alignment: center; text: row.expanded ? "−" : "+"; }
                 Image { x: row.shot < 0 ? 24px : 44px; y: 5px; width: 16px; height: 16px;
                     source: row.shot < 0 ? @image-url("icons/camera.svg") : @image-url("icons/photo.svg"); colorize: row.shot < 0 ? #c3c8cf : #93999f; }
                 Label { x: row.shot < 0 ? 46px : 66px; width: parent.width - self.x - 44px; text: row.label; }
@@ -314,14 +356,13 @@ export component Viewer inherits Window {
             Image {
                 width: parent.width * (root.photo ? root.zoom : 1);
                 height: parent.height * (root.photo ? root.zoom : 1);
-                x: (parent.width - self.width)/2 + root.dx; y: (parent.height - self.height)/2 + root.dy;
+                x: (parent.width - self.width)/2 + (root.photo ? root.dx : 0px); y: (parent.height - self.height)/2 + (root.photo ? root.dy : 0px);
                 source: root.frame; image-fit: contain;
             }
             if !root.populated: Rectangle {
-                width: 222px; height: 44px; x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
-                Image { x: 0px; y: 10px; width: 24px; height: 24px; source: @image-url("icons/folder.svg"); colorize: #afb3ba; }
-                Label { x: 34px; text: "Открыть проект или PLY…"; font-size: 14px; }
-                TouchArea { clicked => { root.open-file(); } }
+                width: 210px; height: 84px; x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+                Command { y: 6px; label: "Создать проект…"; primary: true; activate => {root.action(0);} }
+                Command { y: 44px; label: "Открыть проект…"; activate => {root.action(1);} }
             }
             drag := TouchArea {
                 enabled: root.populated;
@@ -403,7 +444,22 @@ export component Viewer inherits Window {
                     visible: abs(f.ux*f.vy - f.uy*f.vx) > 180;
                 }
                 TouchArea { y: 0; height: 85px;
-                    clicked => { root.cube-click(self.mouse-x/1px,self.mouse-y/1px); }
+                    property <float> start-yaw;
+                    property <float> start-pitch;
+                    property <bool> rotating;
+                    pointer-event(ev) => {
+                        if ev.kind==PointerEventKind.down {
+                            self.start-yaw=root.yaw; self.start-pitch=root.pitch;self.rotating=false;
+                        }
+                    }
+                    moved => {
+                        if self.pressed && (self.rotating || abs(self.mouse-x - self.pressed-x)+abs(self.mouse-y - self.pressed-y)>3px) {
+                            self.rotating=true;
+                            root.yaw=self.start-yaw+(self.mouse-x - self.pressed-x)/60px;
+                            root.pitch=self.start-pitch - (self.mouse-y - self.pressed-y)/60px;
+                        }
+                    }
+                    clicked => { if !self.rotating {root.cube-click(self.mouse-x/1px,self.mouse-y/1px);} }
                     changed has-hover => { root.tip = self.has-hover ? "Грань — вид по нормали. X, Y, Z — переключить сторону." : ""; }
                 }
                 for a[i] in ["X","Y","Z"]: Rectangle {
@@ -469,5 +525,64 @@ export component Viewer inherits Window {
         height: 24px; y: parent.height - self.height; background: #282a2d;
         Label { x: 10px; width: parent.width - 173px; font-size: 12px; color: #b6bac0; text: root.tip == "" || root.busy ? root.message : root.tip; }
         Label { x: parent.width - 158px; width: 146px; font-size: 12px; color: #b6bac0; horizontal-alignment: right; text: root.performance; }
+    }
+    if root.project-menu: Rectangle {
+        TouchArea { clicked => { root.project-menu=false;root.import-menu=false; } }
+        Rectangle { x: 3px; y: 28px; width: 228px; height: 176px; background: #323438;
+            border-width: 1px; border-color: #18191b;
+            for title[i] in ["Создать проект…","Открыть проект…","Сохранить","Сохранить как…","Импортировать                 ›","Открыть модель или PLY…"]: Rectangle {
+                x: 4px; y: 4px + i*28px; height: 28px; width: 220px;
+                background: item.has-hover || (i==4 && root.import-menu) ? #405367 : transparent;
+                Label { x: 10px; text: title; }
+                item := TouchArea {
+                    changed has-hover => { if self.has-hover {root.import-menu=i==4;} }
+                    clicked => { if i==4 {root.import-menu=true;} else {root.action(i);} }
+                }
+            }
+        }
+        if root.import-menu: Rectangle { x: 227px; y: 140px; width: 184px; height: 64px; background: #323438;
+            border-width: 1px; border-color: #18191b;
+            for title[i] in ["Маски…","Облако точек…"]: Rectangle {
+                x: 4px; y: 4px + i*28px; height: 28px; width: 176px;
+                background: subitem.has-hover ? #405367 : transparent;
+                Label { x: 10px; text: title; }
+                subitem := TouchArea { clicked => {root.action(i==0 ? 6 : 5);} }
+            }
+        }
+    }
+    if root.dialog > 0: Rectangle {
+        background: #0007; TouchArea {}
+        Rectangle {
+            width: 586px; height: 346px; background: #2a2c30; border-color: #585b60; border-width: 1px;
+            Label { x: 22px; y: 14px; height: 26px; font-weight: 600; font-size: 16px;
+                text: ["","Новый проект","Сохранить как","Импорт масок","Добавить папку"][root.dialog]; }
+            if root.dialog==1 || root.dialog==2: Rectangle { y: 56px; height: 30px;
+                Label { x: 22px; text: "Новая папка"; }
+                Entry { x: 144px; width: 362px; value <=> root.target; }
+                Command { x: 514px; width: 50px; label: "…"; activate => {root.action(10);} }
+            }
+            if root.dialog==1: Rectangle { y: 94px; height: 30px;
+                Label { x: 22px; text: "Режим"; }
+                Command { x: 144px; width: 206px; label: "Предмет"; primary: !root.table-mode; activate => {root.table-mode=false;} }
+                Command { x: 358px; width: 206px; label: "Поворотный стол"; primary: root.table-mode; activate => {root.table-mode=true;} }
+            }
+            if root.dialog==1 || root.dialog==4: Rectangle { y: 132px; height: 30px;
+                Label { x: 22px; text: "Папка фото"; }
+                Entry { x: 144px; width: 362px; value <=> root.folder; }
+                Command { x: 514px; width: 50px; label: "…"; activate => {root.action(11);} }
+            }
+            if root.dialog!=2: Rectangle { y: 170px; height: 68px;
+                Label { x: 22px; y: 0; height: 29px; text: "Маски (опция)"; }
+                Entry { y: 0; x: 144px; width: 362px; value <=> root.masks-dir; }
+                Command { y: 0; x: 514px; width: 50px; label: "…"; activate => {root.action(12);} }
+                Label { x: 22px; y: 38px; height: 29px; text: "Шаблон маски"; }
+                Entry { y: 38px; x: 144px; width: 420px; value <=> root.pattern; }
+            }
+            Text { x: 22px; y: 246px; width: 542px; height: 46px; color: #c3ccda; font-size: 13px; text: root.notice; wrap: word-wrap; overflow: elide; }
+            Command { x: 310px; y: 298px; width: 110px; label: "Отмена"; activate => {root.dialog=0;} }
+            Command { x: 430px; y: 298px; width: 134px; primary: true;
+                label: root.dialog==2 ? "Сохранить" : root.reviewed ? "Применить" : "Проверить";
+                activate => {root.action(13);} }
+        }
     }
 }

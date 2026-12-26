@@ -12,7 +12,7 @@ struct PreviewMesh {
     std::vector<std::array<uint32_t,3>> triangles;
 };
 std::vector<uint32_t> renderPreview(const PreviewMesh&,uint32_t width,uint32_t height,
-                                    float yaw,float pitch,float zoom,bool shaded,bool points);
+                                    float yaw,float pitch,float zoom,bool shaded,bool points,float dx=0,float dy=0);
 struct DeviceInfo {
     std::string name;
     std::string api;

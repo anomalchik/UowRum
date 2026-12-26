@@ -135,25 +135,36 @@ class Workspace {
     }
 public:
     explicit Workspace(Viewer& win):ui(win) {}
-    void reset(Images p) {
+    std::vector<bool> excluded() const {
+        std::vector<bool> result;
+        if (shots) for (size_t i=0;i<shots->row_count();++i) {
+            auto s=*shots->row_data(i);
+            result.push_back(s.state>=0 && !s.enabled);
+        }
+        return result;
+    }
+    void reset(Images p,const std::vector<bool>& disabled={}) {
         ++epoch; project=p;
         next=included=checked=0;
         groups.clear(); rows.assign(p->views.size(),-1);
         std::vector<Shot> data;
         bool masks=false;
+        size_t unnamed=0;
         for (auto& v:p->views) {
             auto& m=v.metadata;
             size_t g=0;
             for (;g<groups.size();++g) {
                 auto& first=p->views[groups[g].ids.front()];
                 auto& a=first.metadata;
+                if (!m.model.empty() && m.model==a.model && m.make==a.make) break;
                 if (a.make==m.make && a.model==m.model && a.lens==m.lens && first.size==v.size &&
                     a.focalMm==m.focalMm && a.equivalent35Mm==m.equivalent35Mm && a.digitalZoom==m.digitalZoom) break;
             }
-            if (g==groups.size()) groups.push_back({m.model.empty()?"Камера "+std::to_string(g+1):m.model,{}});
+            if (g==groups.size()) groups.push_back({m.model.empty()?"Камера "+std::to_string(++unnamed):m.model,{}});
             groups[g].ids.push_back(int(data.size()));
             masks|=v.mask.has_value();
-            data.push_back({Text(utf8(v.photo.filename())),{},{},0,"Проверка…",bool(v.mask),true,int(g)});
+            bool enabled=data.size()>=disabled.size() || !disabled[data.size()];
+            data.push_back({Text(utf8(v.photo.filename())),{},{},0,"Проверка…",bool(v.mask),enabled,int(g)});
         }
         for (size_t i=0;i<groups.size();++i) {
             const auto& m=p->views[groups[i].ids.front()].metadata;
@@ -175,8 +186,8 @@ public:
                 Shot row=*shots->row_data(pending);
                 row.thumb=display(result.plain);
                 row.masked=result.masked.pixels.empty()?row.thumb:display(result.masked);
-                row.enabled=result.issue.empty();row.state=row.enabled?1:-1;
-                row.reason=row.enabled?Text("Допущен"):Text(result.issue);
+                row.state=result.issue.empty()?1:-1;row.enabled=row.enabled && row.state==1;
+                row.reason=row.state<0?Text(result.issue):Text(row.enabled?"Допущен":"Исключён");
                 included+=row.enabled;
                 shots->set_row_data(pending,row);
                 ui.set_checked(++checked);ui.set_included(included);

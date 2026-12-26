@@ -1,0 +1,78 @@
+"""Drive the real common file dialog belonging to the test process only."""
+import ctypes as c
+from ctypes import wintypes as w
+from pathlib import Path
+import tempfile
+import subprocess
+import sys
+import time
+import os
+
+user = c.windll.user32
+enum = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+user.SendMessageW.argtypes = [w.HWND,w.UINT,w.WPARAM,c.c_void_p]
+
+def find(pid):
+    windows=[]
+    @enum
+    def visit(hwnd,_):
+        owner=w.DWORD()
+        user.GetWindowThreadProcessId(hwnd,c.byref(owner))
+        if owner.value==pid and user.IsWindowVisible(hwnd):
+            buf=c.create_unicode_buffer(256)
+            user.GetClassNameW(hwnd,buf,len(buf))
+            if buf.value=="#32770":
+                windows.append(hwnd)
+        return True
+    user.EnumWindows(visit,0)
+    return windows
+
+def run(folder,clicks,target):
+    dest=folder/f"dialog-{time.time_ns()}.png"
+    args=[sys.argv[1],"--snapshot",dest]
+    for x,y in clicks:
+        args.extend(["--drag",str(x),str(y),str(x),str(y)])
+    p=subprocess.Popen(args,stdout=subprocess.PIPE,env=dict(os.environ,SLINT_SCALE_FACTOR="1"))
+    try:
+        deadline=time.monotonic()+10
+        while p.poll() is None and time.monotonic()<deadline:
+            for dlg in find(p.pid):
+                if target:
+                    # WM_SETTEXT is marshalled across processes, unlike CDM_*.
+                    edits=[]
+                    @enum
+                    def child(hwnd,_):
+                        buf=c.create_unicode_buffer(128)
+                        user.GetClassNameW(hwnd,buf,len(buf))
+                        if buf.value=="Edit" and user.IsWindowVisible(hwnd):
+                            edits.append(hwnd)
+                        return True
+                    user.EnumChildWindows(dlg,child,0)
+                    if not edits:
+                        continue
+                    user.SendMessageW(edits[-1],0xC,0,c.c_wchar_p(str(target)))
+                user.PostMessageW(dlg,0x111,1 if target else 2,0)
+                return p.communicate(timeout=90)[0]
+            time.sleep(.03)
+        raise AssertionError(f"No dialog after {clicks}, exit={p.poll()}")
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+
+if __name__=="__main__":
+    import json
+    from PIL import Image
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp)
+        for clicks,name in (([(20,12),(70,74)],"simple"),([(22,48)],"Новый проект")):
+            folder=root/name
+            folder.mkdir()
+            Image.new("RGB",(16,16)).save(folder/"a.png")
+            target=folder/"project.json"
+            target.write_text(json.dumps(dict(schema=2,mode="object",views=[
+                dict(photo="a.png",width=16,height=16,metadata=dict(orientation=1))])))
+            assert b"checked=1" in run(root,clicks,target)
+            assert b"dialog=0" in run(root,clicks,None)
+            target.write_text("{")
+            assert b"checked=" not in run(root,clicks,target)

@@ -4,6 +4,7 @@
 
 namespace ur {
 Scan scanDirectory(ScanOptions options);
+Scan scanPhotos(ScanOptions options,const std::vector<fs::path>& photos);
 void saveProject(const Project&, const fs::path& newDirectory);
 Project loadProject(const fs::path& directory);
 struct ImageData {
