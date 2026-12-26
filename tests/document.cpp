@@ -1,0 +1,46 @@
+#include "../apps/desktop/model.hpp"
+#include <iostream>
+using namespace desktop;
+static void require(bool ok) {if(!ok) throw std::runtime_error("document check failed");}
+int main(int argc,char**) try {
+    PreviewMesh mesh;
+    mesh.center={-1,2,4};mesh.radius=4;
+    mesh.vertices={{-.5f,-.5f,0},{.5f,-.5f,.25f},{0,.5f,.125f},{0,0,.125f},
+                   {.25f,0,.1875f},{0,.25f,.125f},{.2f,0,.9f}};
+    mesh.triangles={{0,1,2},{3,4,5},{0,0,1},{0,1,6}};
+    require(largestComponent(mesh).size()==3);
+    for (int axis=0;axis<3;++axis) for (bool flip:{false,true}) {
+        Placement t;
+        require(alignBase(t,mesh,{0,1},axis,flip)<1e-10);
+        for (int i=0;i<6;++i) {
+            auto point=sub(mesh.center,mul(xyz(mesh.vertices[i]),-mesh.radius));
+            auto delta=sub(point,mesh.center),after=sub(t.apply(point),t.apply(mesh.center));
+            require(std::abs(t.apply(point)[axis])<1e-10 && std::abs(dot(delta,delta)-dot(after,after))<1e-10);
+        }
+        bool rejected=false;
+        try {alignBase(t,mesh,{2},axis,flip);} catch (std::runtime_error&) {rejected=true;}
+        require(rejected);
+        auto noisy=mesh;noisy.vertices[3].z+=.001f;
+        auto error=alignBase(t,noisy,{0,1},axis,flip);
+        require(error>0 && error<.01);
+    }
+    TempFolder temp;
+    auto source=temp.dir/"data",zip=temp.dir/"test.zip",dest=temp.dir/"restored";
+    auto size=(argc>1?1ull<<32:1ull<<23)+123;
+    {std::ofstream f(source,std::ios::binary);f.seekp(size-1);f.put('Z');}
+    Json item;
+    {Archive a(zip,true);item=a.put(source,"data",true);a.finish();}
+    {Archive a(zip,false);a.extract(item,dest);}
+    require(fs::file_size(dest)==size && std::ifstream(dest,std::ios::binary).seekg(size-1).get()=='Z');
+    std::cout<<"ZIP64 restored "<<size<<" bytes\n";
+    Bundle b;
+    auto dir=temp.dir/"project";
+    b.publish(dir,Json::object(),{{"images",{{"first",source}}}});
+    auto before=readJson(dir/"project.json");
+    bool failed=false;
+    try {b.publish(dir,Json::object(),{{"images",{{"bad",temp.dir/"missing"}}}});} catch (std::exception&) {failed=true;}
+    require(failed && readJson(dir/"project.json")==before);
+    fs::remove(dir/"cache"/before.at("archives").at("images").at("file").get<std::string>());
+    try {b.restore("images");} catch(std::runtime_error&) {return 0;}
+    return 1;
+} catch(std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}

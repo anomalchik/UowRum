@@ -12,6 +12,9 @@ struct PreviewMesh {
     std::vector<std::array<uint32_t,3>> triangles;
     std::array<double,3> center{};
     double radius=1;
+    std::vector<std::array<float,2>> uv;
+    std::vector<uint32_t> texture;
+    uint32_t side{};
 };
 std::vector<uint32_t> renderPreview(const PreviewMesh&,uint32_t width,uint32_t height,
                                     float yaw,float pitch,float zoom,bool shaded,bool points,float dx=0,float dy=0);

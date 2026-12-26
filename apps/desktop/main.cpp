@@ -128,7 +128,12 @@ int main(int argc,char** argv) try {
     Images runInput;
     int pauseAtCloud=0;
     bool fromCloud=false;
-    Model model;
+    Model model,original;
+    std::vector<unsigned> selectedFaces;
+    std::optional<Placement> preview;
+    int baseAxis=2;
+    bool flipped=false;
+    std::map<size_t,std::vector<std::optional<fs::path>>> maskHistory;
     Images project;
     fs::path directory,snapshot,output;
     std::atomic<int> stage{};
@@ -160,22 +165,44 @@ int main(int argc,char** argv) try {
                 {"Облако",Text(layer.label())},{"Точки",Text(n)},{"Выделено",Text(s)},{"Удалено",Text(r)}}));
             return;
         }
-        ui->set_selected_count(0);ui->set_removed(0);ui->set_meshable(false);
+        ui->set_selected_count(int(selectedFaces.size()));ui->set_removed(0);ui->set_meshable(false);
         const auto n=std::to_string(model->vertices.size()),m=std::to_string(model->triangles.size());
-        ui->set_model_info(Text(n+" вершин   ·   "+m+" треугольников"));
+        ui->set_model_info(Text(n+" вершин   ·   "+m+" треугольников   ·   Выбрано: "+std::to_string(selectedFaces.size())));
         ui->set_fields(std::make_shared<Rows<Field>>(std::vector<Field>{
             {"Вершины",Text(n)},{"Грани",Text(m)},{"Масштаб","Условный"}}));
     };
+    auto refreshMesh=[&]{
+        auto& layer=layers.items.at(layers.active);
+        auto placement=preview.value_or(layer.placement);
+        model=std::make_shared<PreviewMesh>(*original);
+        if (placement.largest) model->triangles=largestComponent(*original);
+        for (auto& p:model->vertices) {
+            auto q=placement.rotate(xyz(p));
+            p={float(q[0]),float(q[1]),float(q[2]),p.rgb};
+        }
+        if (!selectedFaces.empty()) {
+            model->side=0;
+            for (auto i:selectedFaces) for (auto j:model->triangles.at(i)) model->vertices[j].rgb=0x189fff;
+        }
+        layer.count=model->triangles.size();layers.refresh();
+        showModel();
+    };
     auto setModel=[&](Model m) {
+        selectedFaces.clear();preview.reset();original.reset();
+        ui->set_pending_base(false);
         ui->set_tool(0);
         cloud.reset();
         if (m->triangles.empty()) {
             cloud=m;
             model=layers.items.at(layers.active).edits.preview(*cloud);
-        } else model=std::move(m);
+        } else {
+            original=model=std::move(m);
+            if (layers.active>=0) refreshMesh();
+        }
         ui->set_has_model(true); ui->set_has_faces(!model->triangles.empty());
         ui->set_mode(model->triangles.empty()?2:0);
         ui->invoke_reset_view(); showModel();
+        if (model->side) ui->set_pitch(3.14159265f);
         if (cloud && layers.active>=0 && layers.items[layers.active].file==registration.poses/"sparse.ply") {
             double radius=cloud->radius;
             for (auto& c:registration.cams) {
@@ -201,10 +228,11 @@ int main(int argc,char** argv) try {
         ui->set_performance("");
     };
     auto install=[&](Document next) {
+        maskHistory.clear();
         doc=std::move(next);project=doc.photos;
         workspace.reset(project,doc.disabled);
         directory=doc.work();
-        cloud.reset();model.reset();ui->set_has_model(false);ui->set_has_faces(false);
+        original.reset();cloud.reset();model.reset();ui->set_has_model(false);ui->set_has_faces(false);
         if (doc.managed()) {
             layers.items=std::move(doc.layers);layers.active=-1;layers.refresh();
         } else layers.reset(directory,project);
@@ -227,7 +255,8 @@ int main(int argc,char** argv) try {
                 ui->set_message("Чтение модели…"); ui->set_busy(true);
                 openingFile=true;
                 pendingFile=path;
-                loading=std::async(std::launch::async,[path]{return std::make_shared<PreviewMesh>(loadPreview(path,true));});
+                loading=std::async(std::launch::async,[path]{return std::make_shared<PreviewMesh>(
+                    path.extension()==".glb"?Glb(path).load():loadPreview(path,true));});
             }
             if (!project) ui->set_name(Text(utf8(path.parent_path().filename()/path.filename())));
         } catch (const std::exception& e) { error(e); }
@@ -306,7 +335,53 @@ int main(int argc,char** argv) try {
         auto& e=layers.items[layers.active].edits;
         fn(e);model=e.preview(*cloud);layers.refresh();showModel();
     };
+    auto replaceMask=[&](std::optional<fs::path> file){
+        auto state=workspace.excluded();
+        auto updated=std::make_shared<Project>(*project);
+        updated->views[index].mask=file;
+        project=doc.photos=updated;++doc.revision;
+        workspace.reset(project,state);workspace.select(int(index));registration.restore(*ui,workspace,doc);
+        ui->set_masks(true);++generation;
+        ui->set_message("Маска изменена. Сохраните проект.");
+    };
     ui->on_region([&](float x,float y,float a,float b){
+        if (ui->get_photo() && project && ui->get_tool()>=4) {
+            try {
+                auto v=project->views[index];
+                const auto o=v.orientation();
+                auto [w,h]=o.displaySize();
+                float scale=ui->get_zoom()*std::min(ui->get_view_width()/w,ui->get_view_height()/h);
+                auto col=[&](float u){return std::clamp(int((u-ui->get_view_width()/2)/scale+w*.5f),0,int(w));};
+                auto row=[&](float u){return std::clamp(int((u-ui->get_view_height()/2)/scale+h*.5f),0,int(h));};
+                int left=col(std::min(x,a)),right=col(std::max(x,a)),top=row(std::min(y,b)),bottom=row(std::max(y,b));
+                if (left==right || top==bottom) return;
+                auto pixels=v.mask?loadMask(v):std::vector<uint8_t>(size_t(w)*h,255);
+                for(int j=top;j<bottom;++j) for(int i=left;i<right;++i) {
+                    auto p=o.toRaw({double(i),double(j)});
+                    pixels[size_t(p.y)*v.size.width+size_t(p.x)]=ui->get_tool()==4?0:255;
+                }
+                auto file=doc.store.work()/("mask-"+serial()+".png");
+                writePng(file,v.size,pixels,1);
+                maskHistory[index].push_back(v.mask);replaceMask(file);
+            } catch (const std::exception& e){error(e);}
+            return;
+        }
+        if (original && layers.active>=0 && !preview) {
+            Projection p(ui->get_yaw(),ui->get_pitch());
+            float w=ui->get_view_width(),h=ui->get_view_height(),s=.47f*std::min(w,h)*ui->get_zoom();
+            float rx=std::max(1.f,std::abs(a-x)*.5f),ry=std::max(1.f,std::abs(b-y)*.5f);
+            selectedFaces.clear();
+            for (unsigned i=0;i<model->triangles.size();++i) {
+                float u=(w-x-a)/2,v=(h-y-b)/2;
+                for (auto j:model->triangles[i]) {
+                    auto q=xyz(model->vertices[j]);
+                    for (int k=0;k<3;++k) {u+=float(q[k])*p.x[k]*s/3;v+=float(q[k])*p.y[k]*s/3;}
+                }
+                if (ui->get_tool()==2?u*u/(rx*rx)+v*v/(ry*ry)<=1:std::abs(u)<=rx && std::abs(v)<=ry)
+                    selectedFaces.push_back(i);
+            }
+            refreshMesh();return;
+        }
         change([&](Edits& e){e.select(*cloud,*ui,x,y,a,b);});
     });
     std::vector<StrokeEdge> contour;
@@ -335,6 +410,9 @@ int main(int argc,char** argv) try {
         change([&](Edits& e){e.select(*cloud,*ui,0,0,0,0,&polygon);});
     });
     ui->on_edit([&](int action){
+        if (original && layers.active>=0 && action==0) {
+            selectedFaces.clear();preview.reset();ui->set_pending_base(false);refreshMesh();return;
+        }
         change([&](Edits& e){
             e.change(action);
             if (action==1 && e.marked) ui->set_message("Нельзя удалить все точки");
@@ -344,6 +422,10 @@ int main(int argc,char** argv) try {
         if (!cloud || layers.active<0 || ui->get_busy()) return;
         auto& source=layers.items[layers.active];
         if (!source.input) return;
+        if (doc.managed()) for (const auto& run:doc.runs)
+            if (run.at("id")==utf8(source.dense.parent_path().filename()) && run.value("revision",0u)!=doc.revision) {
+                error(std::runtime_error("Изменились входные данные. Перестройте плотное облако"));return;
+            }
         try {doc.prepare(source,true);} catch (const std::exception& e){error(e);return;}
         output=directory/("surface-"+std::to_string(Clock::now().time_since_epoch().count()));
         std::error_code ec;
@@ -361,6 +443,73 @@ int main(int argc,char** argv) try {
     std::string confirmed;
     auto command=[&](int id) {
         if (ui->get_busy()) return;
+        if (id==31 || id==32) {
+            ui->set_tool(id-27);ui->set_masks(true);
+            ui->set_message("Выделите область маски. Для выхода нажмите «Перемещать»");return;
+        }
+        if (id==33) {
+            auto& history=maskHistory[index];
+            if (!history.empty()) {replaceMask(history.back());history.pop_back();}
+            return;
+        }
+        if (id==34) {
+            change([&](Edits& e){
+                if (!e.marked) throw std::runtime_error("Выделите точки внутри нужного объёма");
+                Vec lo{INFINITY,INFINITY,INFINITY},hi=mul(lo,-1);
+                for(size_t i=0;i<e.selected.size();++i) if (e.selected[i]) {
+                    auto p=xyz(cloud->vertices[i]);
+                    for(int k=0;k<3;++k){lo[k]=std::min(lo[k],p[k]);hi[k]=std::max(hi[k],p[k]);}
+                }
+                e.marked=0;
+                for(size_t i=0;i<e.selected.size();++i) if (!e.erased[i]) {
+                    auto p=xyz(cloud->vertices[i]);
+                    bool outside=false;
+                    for(int k=0;k<3;++k) outside|=p[k]<lo[k] || p[k]>hi[k];
+                    e.selected[i]=outside;e.marked+=outside;
+                }
+                e.change(1);
+            });
+            ui->set_message("Объём ограничен по XYZ. Отмена вернёт точки.");return;
+        }
+        if (id>=20 && id<=30) {
+            if (!original || layers.active<0 || ui->get_photo()) throw std::runtime_error("Откройте слой модели");
+            auto& layer=layers.items[layers.active];
+            if (id<=23) {
+                if (selectedFaces.empty()) throw std::runtime_error("Сначала выделите основание прямоугольником или эллипсом");
+                if (id==23) flipped=!flipped;
+                else {baseAxis=id-20;flipped=false;}
+                auto placement=layer.placement;
+                auto source=*original;
+                source.triangles=model->triangles;
+                auto deviation=alignBase(placement,source,selectedFaces,baseAxis,flipped);
+                auto offset=placement.apply(source.center)[baseAxis];
+                bool crosses=false;
+                for (auto& p:source.vertices)
+                    if (offset+placement.rotate(xyz(p))[baseAxis]*source.radius*placement.scale < -1e-6*source.radius*placement.scale) crosses=true;
+                preview=placement;ui->set_pending_base(true);ui->set_tool(0);
+                ui->set_message(Text("Разброс: "+std::to_string(deviation)+(crosses?"  ·  Часть модели за плоскостью":"  ·  Контакт с нулём")));
+            } else if (id==25) {
+                if (!preview && !layer.history.empty()) {layer.placement=layer.history.back();layer.history.pop_back();}
+                else if (!preview) layer.placement={};
+                preview.reset();ui->set_pending_base(false);selectedFaces.clear();
+            } else if (id==29) {
+                if (!layer.textured()) throw std::runtime_error("Выберите текстурированный слой GLB");
+                if (preview) throw std::runtime_error("Сначала примените выравнивание");
+                auto dir=project?doc.location:layer.file.parent_path();
+                auto dest=dir/("model-"+serial()+".glb");
+                Glb(layer.file).save(dest,layer.placement,*model);
+                ui->set_message(Text("Экспорт: "+utf8(dest)));return;
+            } else {
+                if (id==24 && !preview) return;
+                auto p=preview.value_or(layer.placement);
+                if (id==26) p.largest=!p.largest;
+                if (id==27 || id==28) p.scale=std::clamp(p.scale*(id==27?2.:.5),1e-6,1e6);
+                layer.history.push_back(layer.placement);layer.placement=p;
+                preview.reset();ui->set_pending_base(false);selectedFaces.clear();
+                ui->set_message(Text("Масштаб × "+std::to_string(p.scale)+"  ·  Сохраните проект"));
+            }
+            refreshMesh();return;
+        }
         if (id==1 || id==5 || (id==7 && project) || (id>=10 && id<=12)) {
             auto paths=choose(id);
             if (paths.empty()) return;
@@ -512,7 +661,7 @@ int main(int argc,char** argv) try {
                 }
                 ui->set_cancellable(!cancel && current<5);
                 ui->set_message(cancel && current<5?"Остановка после текущего этапа…":steps[current]);
-                if (current==5 && !meshQueued && (!loading.valid() || done)) {
+                if (current==5 && !meshQueued && !loading.valid() && !done) {
                     meshQueued=true;
                     pendingFile=output/"mesh/mesh.ply";
                     loading=std::async(std::launch::async,[dir=output]{return std::make_shared<PreviewMesh>(loadPreview(dir/"mesh/mesh.ply"));});
@@ -538,7 +687,12 @@ int main(int argc,char** argv) try {
                     else {
                         if (!fromCloud) layers.results(dir/"poses",dir/"dense",runInput);
                         if (pauseAtCloud) open(dir/(pauseAtCloud==2?"poses/sparse.ply":"dense/dense.ply"));
-                        else ui->set_message(doc.managed()?Text("Готово. Модель сохранена в проекте"):Text("Готово: "+utf8(dir/"export/model.glb")));
+                        else {
+                            pendingFile=dir/"export/model.glb";
+                            loading=std::async(std::launch::async,[file=pendingFile]{return std::make_shared<PreviewMesh>(Glb(file).load());});
+                            ui->set_busy(true);
+                            ui->set_message(doc.managed()?Text("Готово. Модель сохранена в проекте"):Text("Готово: "+utf8(dir/"export/model.glb")));
+                        }
                     }
                 }
             }
@@ -547,7 +701,10 @@ int main(int argc,char** argv) try {
                 auto folder=pendingFile.parent_path();
                 if (project && pendingFile.filename()=="dense.ply" && fs::exists(directory/"cameras.json") &&
                     fs::exists(folder/"dense.json")) layers.active=layers.add({pendingFile,directory,folder,project});
-                else layers.active=layers.add({pendingFile});
+                else {
+                    Layer layer{pendingFile};layer.count=data->triangles.empty()?data->vertices.size():data->triangles.size();
+                    layers.active=layers.add(std::move(layer));
+                }
                 if (layers.active<0) throw std::runtime_error("Файл модели недоступен");
                 layers.refresh();
                 setModel(data); ui->set_busy(build.valid());
@@ -609,6 +766,28 @@ int main(int argc,char** argv) try {
                 ViewState state{uint32_t(w*scale),uint32_t(h*scale),ui->get_yaw(),ui->get_pitch(),
                                  ui->get_zoom(),ui->get_mode(),ui->get_dx()*scale,ui->get_dy()*scale,ui->get_vsync()};
                 if (last!=state) {
+                    if (preview && original) {
+                        Projection p(state.yaw,state.pitch);
+                        auto center=preview->rotate(original->center);
+                        double height=-(center[baseAxis]+preview->shift[baseAxis])/original->radius;
+                        std::vector<StrokeEdge> edges;
+                        auto point=[&](double a,double b) {
+                            Vec q{};q[baseAxis]=height;q[(baseAxis+1)%3]=a;q[(baseAxis+2)%3]=b;
+                            float x=w/2+ui->get_dx(),y=h/2+ui->get_dy();
+                            for(int k=0;k<3;++k) {
+                                auto s=float(q[k])*.47f*std::min(w,h)*state.zoom;
+                                x+=p.x[k]*s;y+=p.y[k]*s;
+                            }
+                            return std::pair{x,y};
+                        };
+                        for (int i=-5;i<=5;++i) {
+                            auto [x,y]=point(i*.2,-1);auto [u,v]=point(i*.2,1);
+                            edges.push_back({x,y,u,v});
+                            auto [a,b]=point(-1,i*.2);auto [c,d]=point(1,i*.2);
+                            edges.push_back({a,b,c,d});
+                        }
+                        ui->set_plane(std::make_shared<Rows<StrokeEdge>>(std::move(edges)));
+                    }
                     if (cloud && layers.active>=0) registration.project(*ui,*cloud,layers.items[layers.active].file);
                     if (!last || last->yaw!=state.yaw || last->pitch!=state.pitch)
                         Projection(state.yaw,state.pitch).cube(*ui);

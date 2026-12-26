@@ -242,7 +242,10 @@ std::vector<uint32_t> renderPreview(const PreviewMesh& mesh,uint32_t w,uint32_t 
     for (auto p:mesh.vertices) if (!(p.x*p.x+p.y*p.y+p.z*p.z<=1.01f))
         throw std::runtime_error("Expected normalized preview coordinates");
     static_assert(sizeof(PreviewVertex)==16);
-    const size_t offset=11+4*n+3*m,bytes=4*(offset+w*h);
+    const auto side=mesh.side;
+    if (side && (side>4096 || mesh.uv.size()!=n || mesh.texture.size()!=size_t(side)*side))
+        throw std::invalid_argument("Invalid preview atlas");
+    const size_t offset=12+4*n+3*m,bytes=4*(offset+w*h+(side?2*n+side*side:0));
     std::lock_guard lock(dispatchGuard);
     // Other compute stages also use volk's global dispatch table. Rebind
     // under dispatchGuard before reuse and before destroying a cached device.
@@ -270,8 +273,13 @@ std::vector<uint32_t> renderPreview(const PreviewMesh& mesh,uint32_t w,uint32_t 
     buf[0]=uint32_t(n); buf[1]=uint32_t(m); buf[2]=shaded; buf[3]=points || !m;
     float view[]{std::cos(yaw),std::sin(yaw),std::cos(pitch),std::sin(pitch),zoom*.47f*std::min(w,h),dx,dy};
     std::memcpy(buf+4,view,sizeof(view));
-    std::memcpy(buf+11,mesh.vertices.data(),16*n);
-    if (m) std::memcpy(buf+11+4*n,mesh.triangles.data(),12*m);
+    buf[11]=side;
+    std::memcpy(buf+12,mesh.vertices.data(),16*n);
+    if (m) std::memcpy(buf+12+4*n,mesh.triangles.data(),12*m);
+    if (side) {
+        std::memcpy(buf+offset+w*h,mesh.uv.data(),8*n);
+        std::memcpy(buf+offset+w*h+2*n,mesh.texture.data(),4*side*side);
+    }
     std::fill_n(buf+offset,w*h,0u);
     ctx.run(w,h,uint32_t(((buf[3]?n:m)+63)/64));
     // The mapped allocation can be write-combined VRAM. Copy linearly

@@ -63,6 +63,9 @@ public:
                       mz_zip_reader_init_cfile(&zip,stream.get(),0,0));
     }
     ~Archive(){ if (zip.m_pState) mz_zip_end(&zip); }
+    void verify(const Json& entries) {
+        for (const auto& item:entries) extract(item,{});
+    }
     void finish() {
         check(mz_zip_writer_finalize_archive(&zip));
         check(mz_zip_writer_end(&zip));
@@ -86,11 +89,14 @@ public:
     void extract(const Json& entry,const fs::path& dest) {
         auto size=entry.at("size").get<uint64_t>();
         auto key=entry.at("key").get<std::string>();
-        fs::create_directories(dest.parent_path());
-        check(!fs::exists(dest) && size<=fs::space(dest.parent_path()).available);
         auto temp=dest;temp+="."+serial()+".tmp";
-        std::ofstream out(temp,std::ios::binary);
-        out.exceptions(std::ios::failbit|std::ios::badbit);
+        std::ofstream out;
+        if (!dest.empty()) {
+            fs::create_directories(dest.parent_path());
+            check(!fs::exists(dest) && size<=fs::space(dest.parent_path()).available);
+            out.exceptions(std::ios::failbit|std::ios::badbit);
+            out.open(temp,std::ios::binary);
+        }
         std::vector<char> bytes(std::min<uint64_t>(chunk,size));
         uint32_t crc=0;
         for (uint64_t pos=0;pos<size;pos+=chunk) {
@@ -101,10 +107,10 @@ public:
             check(i>=0 && mz_zip_reader_file_stat(&zip,i,&stat) && stat.m_uncomp_size==n);
             check(mz_zip_reader_extract_to_mem(&zip,i,bytes.data(),n,0));
             crc=mz_crc32(crc,reinterpret_cast<unsigned char*>(bytes.data()),n);
-            out.write(bytes.data(),n);
+            if (out.is_open()) out.write(bytes.data(),n);
         }
-        out.close();check(entry.at("crc")==crc);
-        fs::rename(temp,dest);
+        check(entry.at("crc")==crc);
+        if (out.is_open()) {out.close();fs::rename(temp,dest);}
     }
 };
 
@@ -120,6 +126,7 @@ struct Bundle {
         if (!config.at("archives").contains(group)) return;
         const auto& info=config.at("archives").at(group);
         auto archive=local(root/"cache",info.at("file"));
+        if (!fs::is_regular_file(archive)) throw std::runtime_error("Нет архива "+group+": "+utf8(archive.filename()));
         Archive input(archive,false);
         for (const auto& [relative,entry]:info.at("files").items()) {
             if (!relative.starts_with(prefix)) continue;
@@ -140,6 +147,7 @@ struct Bundle {
         fs::create_directories(dest/"cache");
         auto previous=config.value("archives",Json::object());
         Json archives=previous;
+        if (!groups.contains("edits")) archives.erase("edits");
         const auto stamp=serial();
         for (const auto& [group,files]:groups) {
             Json signatures=Json::object();
@@ -155,17 +163,42 @@ struct Bundle {
             for (auto& [key,path]:files)
                 entries[key]=output.put(path,std::to_string(entries.size()),group=="images" || group=="textures");
             output.finish();
+            Archive(tmp,false).verify(entries);
             fs::rename(tmp,final);
             archives[group]={{"file",name},{"files",entries},{"signatures",signatures}};
         }
-        if (copy) for (auto& [group,info]:previous.items()) if (!groups.contains(group)) {
+        if (copy) for (auto& [group,info]:previous.items()) if (!groups.contains(group) && archives.contains(group)) {
             auto name=info.at("file").get<std::string>();
             fs::copy_file(local(root/"cache",name),local(dest/"cache",name));
+            Archive(local(dest/"cache",name),false).verify(info.at("files"));
+        }
+        for (auto& layer:doc["layers"]) if (layer.contains("erased")) {
+            bool found=false;
+            for (auto& [group,info]:archives.items()) {
+                auto& files=info.at("files");
+                auto key=layer.at("file").get<std::string>();
+                if (!files.contains(key)) continue;
+                auto crc=files.at(key).at("crc");
+                if (layer.contains("cloud_crc") && layer["cloud_crc"]!=crc)
+                    throw std::runtime_error("Облако изменено после выделения");
+                layer["cloud_crc"]=crc;found=true;break;
+            }
+            if (!found) throw std::runtime_error("Нет облака для сохранения правок");
         }
         doc["archives"]=archives;
         doc["schema"]=3;
         writeJson(dest/"project.json",doc);
         root=dest;config=doc;
+        // Remove only generations written by this instance after a successful switch.
+        if (!copy) for (const auto& [group,info]:previous.items()) {
+            if (archives.contains(group) && archives.at(group).at("file")==info.at("file")) continue;
+            auto old=local(dest/"cache",info.at("file"));
+            if (created.erase(old)) {std::error_code ec;fs::remove(old,ec);}
+        }
+        for (const auto& [group,info]:archives.items())
+            if (copy || !previous.contains(group) || previous.at(group).at("file")!=info.at("file"))
+                created.insert(local(dest/"cache",info.at("file")));
     }
+    std::set<fs::path> created;
 };
 }

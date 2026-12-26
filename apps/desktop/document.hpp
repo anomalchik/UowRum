@@ -43,6 +43,11 @@ struct Document {
         if (step==2) result(run/"poses/sparse.ply");
         if (step==3) result(run/"dense/dense.ply",input);
         if (step==4) result(run/"mesh/mesh.ply");
+        if (step==5) {
+            Layer glb{run/"export/model.glb"};
+            glb.id=serial();glb.count=Glb(glb.file).indices/3;
+            layers.push_back(std::move(glb));
+        }
         runs.back()["stage"]=step;
         runs.back()["status"]=step==5?"done":"checkpoint";
         if (managed()) save(location);
@@ -80,6 +85,10 @@ struct Document {
             if (key.find('/')!=std::string::npos || !(key.starts_with("run-") || key.starts_with("surface-")))
                 throw std::runtime_error("Ошибка идентификатора запуска");
             local(dir,key);
+            if (r.at("stage")<0 || r.at("stage")>5 || !r.at("inputs").is_array())
+                throw std::runtime_error("Повреждена контрольная точка");
+            for (auto& i:r.at("inputs")) if (!i.is_number_unsigned() || i>=photos->views.size())
+                throw std::runtime_error("Повреждена связь снимков с расчётом");
         }
         for (const auto& rec:config.at("layers")) {
             Layer l;
@@ -88,6 +97,7 @@ struct Document {
                 throw std::runtime_error("Некорректный ID слоя");
             l.file=local(dir,rec.at("file"));
             l.count=rec.at("count");
+            l.placement=rec.value("placement",Placement{});
             if (rec.contains("poses")) {
                 l.poses=local(dir,rec.at("poses"));l.dense=local(dir,rec.at("dense"));
                 l.input=std::make_shared<Project>();
@@ -95,6 +105,15 @@ struct Document {
                 for (auto i:rec.at("inputs")) l.input->views.push_back(photos->views.at(i.get<size_t>()));
             }
             if (rec.contains("erased")) {
+                if (rec.contains("cloud_crc")) {
+                    bool match=false;
+                    for (const auto& info:config.at("archives")) {
+                        auto file=rec.at("file").get<std::string>();
+                        auto& files=info.at("files");
+                        if (files.contains(file) && files.at(file).at("crc")==rec.at("cloud_crc")) match=true;
+                    }
+                    if (!match) throw std::runtime_error("Правки относятся к другой версии облака");
+                }
                 if (!l.count || l.count>100000000) throw std::runtime_error("Ошибка размера облака");
                 auto& e=l.edits;
                 e.erased.resize(l.count);e.selected.resize(l.count);
@@ -156,13 +175,14 @@ struct Document {
                 auto base="layers/"+layer.id;
                 key=base+"/"+utf8(layer.file.filename());
                 files[layer.mesh()?"models":"imported"][key]=layer.file;
-                if (layer.mesh()) {
+                if (layer.mesh() && !layer.textured()) {
                     files["models"][base+"/mesh.json"]=layer.file.parent_path()/"mesh.json";
                     auto glb=layer.file.parent_path().parent_path()/"export/model.glb";
                     if (fs::is_regular_file(glb)) files["models"][base+"/model.glb"]=glb;
                 }
             } else key=utf8(path);
             Json rec{{"id",layer.id},{"file",key},{"count",layer.count}};
+            if (layer.mesh()) rec["placement"]=layer.placement;
             if (layer.input) {
                 auto poses=layer.poses.lexically_relative(dir),dense=layer.dense.lexically_relative(dir);
                 if (poses.empty() || *poses.begin()==".." || dense.empty() || *dense.begin()=="..") {
@@ -186,6 +206,8 @@ struct Document {
                 }
             }
             if (layer.edits.removed) {
+                if (managed()) for (const auto& old:store.config.at("layers"))
+                    if (old.at("id")==layer.id && old.contains("cloud_crc")) rec["cloud_crc"]=old.at("cloud_crc");
                 auto rel="edits/"+layer.id+".bin";
                 auto temp=input/(layer.id+".bin");
                 std::ofstream f(temp,std::ios::binary); f.exceptions(std::ios::badbit|std::ios::failbit);

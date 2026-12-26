@@ -47,7 +47,16 @@ with tempfile.TemporaryDirectory() as td:
     shot(dest,*menu,*click(65,130),*apply,fields=dict(target=copy))
     shutil.rmtree(dest)
     assert b"checked=4" in shot(copy)
+    photo=click(302,13)
+    hide=photo+click(345,157)+["--drag","735","300","800","360"]
+    undo=photo+click(345,214)
+    save=menu+click(70,102)
+    shot(copy,*hide,*undo,*save)
+    assert json.loads((copy/"project.json").read_bytes())["input"]["views"][0]["mask"].endswith("0_msk.png")
+    shot(copy,*hide,*save)
+    assert b"checked=4" in shot(copy)
     cfg=json.loads((copy/"project.json").read_bytes())
+    assert "mask-" in cfg["input"]["views"][0]["mask"]
     broken=copy/"cache"/cfg["archives"]["images"]["file"]
     broken.write_bytes(broken.read_bytes()[:-32])
     shot(copy,ok=False)

@@ -1,5 +1,6 @@
 #pragma once
 #include "workspace.hpp"
+#include "model.hpp"
 #include <uowrum/preview.hpp>
 #include <cmath>
 #include <cstdlib>
@@ -84,7 +85,10 @@ struct Edits {
     }
     std::shared_ptr<PreviewMesh> preview(const PreviewMesh& cloud) {
         size_t n=cloud.vertices.size();
-        if (erased.size()!=n) {*this={}; erased.resize(n);selected.resize(n);}
+        if (erased.size()!=n) {
+            if (removed) throw std::runtime_error("Количество точек изменилось после правки");
+            *this={};erased.resize(n);selected.resize(n);
+        }
         auto result=std::make_shared<PreviewMesh>();
         size_t stride=(n-removed+999999)/1000000;
         result->vertices.reserve((n-removed+stride-1)/stride);
@@ -117,8 +121,12 @@ struct Layer {
             if (line.starts_with("end_header")) break;
         }
     }
-    bool mesh() const {return file.filename()=="mesh.ply";}
+    Placement placement;
+    std::vector<Placement> history;
+    bool textured() const {return file.extension()==".glb";}
+    bool mesh() const {return file.filename()=="mesh.ply" || textured();}
     std::string label() const {
+        if (textured()) return "Модель · GLB";
         if (mesh()) return "Модель";
         if (file.filename()=="sparse.ply") return "Разреженное облако";
         if (file.filename()=="dense.ply") return "Плотное облако";
@@ -167,6 +175,11 @@ struct Layers {
             if (fs::exists(path/"input/project.json")) input=std::make_shared<Project>(loadProject(path/"input"));
             results(path/"poses",path/"dense",input);
             add({path/"mesh/mesh.ply"});
+            if (fs::exists(path/"export/model.glb")) {
+                Layer glb{path/"export/model.glb"};
+                if (!items.empty()) glb.count=items.back().count;
+                add(std::move(glb));
+            }
         }
     }
 };

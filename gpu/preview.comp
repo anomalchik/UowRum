@@ -5,8 +5,12 @@ layout(std430,binding=0) buffer Buffer {
     uint vertices, count, shaded, points;
     vec4 camera;
     float scale,dx,dy;
+    uint side;
     uint data[];
 };
+vec2 uv(uint i,uint base) {
+    return uintBitsToFloat(uvec2(data[base+2*i],data[base+2*i+1]));
+}
 vec3 project(uint id,out vec3 color) {
     uint i=id*4;
     vec3 p=uintBitsToFloat(uvec3(data[i],data[i+1],data[i+2]));
@@ -33,6 +37,7 @@ void main() {
     }
     if (i>=count) return;
     uint j=4*vertices+i*3;
+    uint base=4*vertices+3*count+args.width*args.height;
     vec3 a=project(data[j],ca),b=project(data[j+1],cb),c=project(data[j+2],cc);
     vec3 u=b-a,v=c-a;
     float det=u.x*v.y-u.y*v.x;
@@ -46,6 +51,11 @@ void main() {
         float s=(d.x*v.y-d.y*v.x)/det,t=(d.y*u.x-d.x*u.y)/det;
         if (min(s,t)<0. || s+t>1.) continue;
         vec3 color=shaded!=0?light*vec3(.82,.88,.94):ca*(1.-s-t)+cb*s+cc*t;
+        if (side!=0 && shaded==0) {
+            vec2 st=uv(data[j],base)*(1.-s-t)+uv(data[j+1],base)*s+uv(data[j+2],base)*t;
+            uvec2 q=min(uvec2(clamp(st,0.,1.)*side),uvec2(side-1));
+            color=unpackUnorm4x8(data[base+2*vertices+q.y*side+q.x]).rgb;
+        }
         plot(ivec2(x,y),a.z+s*u.z+t*v.z,color);
     }
 }

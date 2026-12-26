@@ -106,6 +106,7 @@ with tempfile.TemporaryDirectory() as temp:
     shot("выделить",cloud,*select,report=b"layers=1 marked=1 removed=0")
     shot("удалить",cloud,*select,*click(507,48),report=b"layers=1 marked=0 removed=1")
     shot("отменить",cloud,*select,*click(507,48),*click(540,48),report=b"layers=1 marked=0 removed=0")
+    shot("объём",cloud,*select,*click(145,13),*click(200,157),report=b"layers=1 marked=0 removed=4")
     # A concave outline captures the two neighbours but leaves the centre out.
     radius=int((h-124)*.47*.75)
     def lasso(dx=0,dy=0):
