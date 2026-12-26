@@ -146,10 +146,11 @@ struct Document {
         }
         if (forMesh) store.restore("depth");
     }
-    void save(fs::path dest) {
+    void save(fs::path dest,Progress progress={}) {
         if (!photos) throw std::runtime_error("Сначала создайте проект");
         auto dir=store.work();
-        auto input=dir/("manifest-"+serial());
+        TempFolder staging;
+        auto input=staging.dir/"manifest";
         saveProject(*photos,input,true);
         auto manifest=readJson(input/"project.json");
         Bundle::Files files;
@@ -239,7 +240,7 @@ struct Document {
                 }
             }
         }
-        store.publish(dest,doc,files);
+        store.publish(dest,doc,files,progress);
         location=dest.parent_path();
     }
 };

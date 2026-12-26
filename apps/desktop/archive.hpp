@@ -1,5 +1,6 @@
 #pragma once
 #include <uowrum/io.hpp>
+#include <uowrum/progress.hpp>
 #include <nlohmann/json.hpp>
 #include <miniz.h>
 #include <chrono>
@@ -102,15 +103,22 @@ public:
                       mz_zip_reader_init_cfile(&zip,stream.get(),0,0));
     }
     ~Archive(){ if (zip.m_pState) mz_zip_end(&zip); }
-    void verify(const Json& entries) {
-        for (const auto& item:entries) extract(item,{});
+    void verify(const Json& entries,Progress progress={}) {
+        uint64_t total=0,done=0;
+        for (const auto& item:entries) total+=item.at("size").get<uint64_t>();
+        for (const auto& item:entries) {
+            const auto end=done+item.at("size").get<uint64_t>();
+            extract(item,{},total?progress.range(double(done)/total,double(end)/total):Progress{});
+            done=end;
+        }
+        progress(1);
     }
     void finish() {
         check(mz_zip_writer_finalize_archive(&zip));
         check(mz_zip_writer_end(&zip));
         check(fclose(stream.release())==0);
     }
-    Json put(const fs::path& source,std::string key,bool store) {
+    Json put(const fs::path& source,std::string key,bool store,Progress progress={}) {
         std::ifstream in(source,std::ios::binary);
         auto size=fs::file_size(source);
         std::vector<char> bytes(std::min<uintmax_t>(size,chunk));
@@ -122,10 +130,11 @@ public:
             auto name=key+"/"+std::to_string(count++);
             crc=mz_crc32(crc,reinterpret_cast<unsigned char*>(bytes.data()),n);
             check(mz_zip_writer_add_mem(&zip,name.c_str(),bytes.data(),n,store?0:1));
+            progress.count(pos+n,size);
         }
         return {{"key",key},{"size",size},{"crc",crc}};
     }
-    void extract(const Json& entry,const fs::path& dest) {
+    void extract(const Json& entry,const fs::path& dest,Progress progress={}) {
         auto size=entry.at("size").get<uint64_t>();
         auto key=entry.at("key").get<std::string>();
         auto temp=dest;temp+="."+serial()+".tmp";
@@ -147,6 +156,7 @@ public:
             check(mz_zip_reader_extract_to_mem(&zip,i,bytes.data(),n,0));
             crc=mz_crc32(crc,reinterpret_cast<unsigned char*>(bytes.data()),n);
             if (out.is_open()) out.write(bytes.data(),n);
+            progress.count(pos+n,size);
         }
         check(entry.at("crc")==crc);
         if (out.is_open()) {out.close();fs::rename(temp,dest);}
@@ -177,15 +187,18 @@ struct Bundle {
             }
         }
     }
-    void publish(fs::path file,Json doc,const Files& groups) {
+    void publish(fs::path file,Json doc,const Files& groups,Progress progress={}) {
         if (!isProjectFile(file)) throw std::runtime_error("Выберите файл .uow");
         const auto dest=file.parent_path();
         const bool copy=file!=manifest;
         auto journal=dest/"cache"/file.filename();journal+=".pending.json";
         const bool importing=copy && manifest.empty() && doc.contains("input");
         const bool retry=importing && fs::is_regular_file(journal) && !fs::exists(file);
-        if (!copy && readUow(file)!=config)
-            throw std::runtime_error("Проект изменён извне. Используйте «Сохранить как…»");
+        auto checkCurrent=[&] {
+            if (!copy && readUow(file)!=config)
+                throw std::runtime_error("Проект изменён извне. Используйте «Сохранить как…»");
+        };
+        checkCurrent();
         fs::create_directories(dest/"cache");
         Json pending=Json::object();
         if (importing) {
@@ -201,7 +214,25 @@ struct Bundle {
         Json archives=previous;
         if (!groups.contains("edits")) archives.erase("edits");
         const auto stamp=serial();
+        // Each category gets one interval. Within it count bytes written and verified.
+        size_t count=groups.size(),index=0;
+        if (copy) for (auto& [group,info]:archives.items()) count+=!groups.contains(group);
+        auto next=[&] {
+            const double start=.97*index/count;
+            progress(start);
+            return progress.range(start,.97*++index/count);
+        };
+        // Keep completed first-import archives recorded in the recovery journal.
+        // Discard only files created by this attempt if the manifest cannot be committed.
+        struct PendingFiles {
+            std::vector<fs::path> paths;
+            ~PendingFiles() {
+                std::error_code ec;
+                for (auto& p:paths) fs::remove(p,ec);
+            }
+        } pendingFiles;
         for (const auto& [group,files]:groups) {
+            auto part=next();
             Json signatures=Json::object();
             for (auto& [key,path]:files)
                 signatures[key]={fs::file_size(path),fs::last_write_time(path).time_since_epoch().count()};
@@ -212,37 +243,48 @@ struct Bundle {
                 if (saved.at("signatures")==signatures) {
                     auto archive=local(dest/"cache",saved.at("file"));
                     if (fs::is_regular_file(archive)) {
-                        Archive(archive,false).verify(saved.at("files"));
+                        Archive(archive,false).verify(saved.at("files"),part);
                         archives[group]=saved;continue;
                     }
                 }
             }
-            uintmax_t budget=1024*1024;
-            for (auto& [key,path]:files) budget+=fs::file_size(path)+4096;
+            uintmax_t bytes=0,done=0;
+            for (const auto& signature:signatures) bytes+=signature.at(0).get<uintmax_t>();
+            const auto budget=1024*1024+bytes+4096*files.size();
             if (budget>fs::space(dest/"cache").available)
                 throw std::runtime_error("Недостаточно места для архива "+group);
             auto name=group+"-"+stamp+".zip";
             auto final=dest/"cache"/name;
             auto tmp=final;tmp+=".tmp";
+            if (fs::exists(tmp) || fs::exists(final)) throw std::runtime_error("Имя архива уже занято");
+            pendingFiles.paths.push_back(tmp);
             Archive output(tmp,true);
             Json entries=Json::object();
-            for (auto& [key,path]:files)
-                entries[key]=output.put(path,std::to_string(entries.size()),group=="images" || group=="textures");
+            for (auto& [key,path]:files) {
+                auto end=done+signatures.at(key).at(0).get<uintmax_t>();
+                auto range=bytes?part.range(.65*done/bytes,.65*end/bytes):Progress{};
+                entries[key]=output.put(path,std::to_string(entries.size()),group=="images" || group=="textures",range);
+                done=end;
+            }
             output.finish();
-            Archive(tmp,false).verify(entries);
+            Archive(tmp,false).verify(entries,part.range(.65,1));
             fs::rename(tmp,final);
+            pendingFiles.paths.back()=final;
             archives[group]={{"file",name},{"files",entries},{"signatures",signatures}};
             if (importing) {
                 pending["completed"][group]=archives[group];
                 writeJson(journal,pending);
+                pendingFiles.paths.pop_back();
             }
         }
         if (copy) for (auto& [group,info]:previous.items()) if (!groups.contains(group) && archives.contains(group)) {
+            auto part=next();
             auto name=info.at("file").get<std::string>();
             auto target=group+"-"+stamp+".zip";
             auto path=local(dest/"cache",target);
             fs::copy_file(local(manifest.parent_path()/"cache",name),path);
-            Archive(path,false).verify(info.at("files"));
+            pendingFiles.paths.push_back(path);
+            Archive(path,false).verify(info.at("files"),part.range(.5,1));
             archives[group]["file"]=target;
         }
         for (auto& layer:doc["layers"]) if (layer.contains("erased")) {
@@ -260,7 +302,10 @@ struct Bundle {
         }
         doc["archives"]=archives;
         doc["schema"]=3;
+        progress(.97);
+        checkCurrent();
         writeUow(file,doc);
+        pendingFiles.paths.clear();
         if (importing) {std::error_code ec;fs::remove(journal,ec);}
         manifest=file;config=doc;
         // Remove only generations written by this instance after a successful switch.
@@ -272,6 +317,7 @@ struct Bundle {
         for (const auto& [group,info]:archives.items())
             if (copy || !previous.contains(group) || previous.at(group).at("file")!=info.at("file"))
                 created.insert(local(dest/"cache",info.at("file")));
+        progress(1);
     }
     std::set<fs::path> created;
 };

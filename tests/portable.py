@@ -42,6 +42,11 @@ with tempfile.TemporaryDirectory() as td:
     draft=create+click(814,400)+click(775,345)+apply+apply
     assert b"checked=4" in shot(*draft,*create,*click(466,400),*click(655,440),fields=dict(photos=photos,masks=photos))
     assert b"checked=0" in shot(*draft,*create,*click(466,400),*click(501,440),fields=dict(photos=photos,masks=photos))
+    # Saving through the unsaved-project prompt must finish before switching modes.
+    saved=root/"Черновик.uow"
+    assert b"checked=0" in shot(*draft,*create,*click(466,400),*click(776,440),
+                              fields=dict(photos=photos,masks=photos,target=saved))
+    assert b"checked=4" in shot(saved)
     for table in (True,False):
         dest=root/f"{table}.uow"
         result=shot(*create,*click(640 if table else 466,400),*click(775,345),*apply,*apply,
@@ -64,6 +69,11 @@ with tempfile.TemporaryDirectory() as td:
             assert any(b>160 for _,(r,g,b) in badge.crop((22,3,35,15)).getcolors())
     shutil.rmtree(photos)
     copy=root/"Копия 1.uow"
+    # A file in place of a directory makes publication fail. Keep the current project.
+    prior=dest.read_bytes()
+    failure=shot(dest,*menu,*click(65,130),fields=dict(target=empty/"blocked.uow"))
+    assert "Не удалось сохранить проект".encode() in failure and b"checked=4" in failure
+    assert dest.read_bytes()==prior
     shot(dest,*menu,*click(65,130),fields=dict(target=copy))
     assert not (root/"project.json").exists()
     assert read_uow(copy)["archives"]["images"]["file"]!=info["archives"]["images"]["file"]

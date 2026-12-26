@@ -48,11 +48,41 @@ int main(int argc,char**) try {
         Bundle().publish(interrupted,doc,files);
         require(!fs::exists(journal) && readUow(interrupted).at("archives").at("images")==entry);
     }
-    b.publish(dir,Json::object(),{{"images",{{"first",source}}}});
+    std::vector<double> progress;
+    b.publish(dir,Json::object(),{{"images",{{"first",source}}}},
+        {[&](double value){progress.push_back(value);}});
+    require(progress.front()==0 && progress.back()==1 && std::is_sorted(progress.begin(),progress.end()));
+    require(std::ranges::any_of(progress,[](double p){return p>0 && p<.65;}));
+    require(std::ranges::any_of(progress,[](double p){return p>.65 && p<.97;}));
     auto before=readUow(dir);
     bool failed=false;
     try {b.publish(dir,Json::object(),{{"images",{{"bad",temp.dir/"missing"}}}});} catch (std::exception&) {failed=true;}
     require(failed && readUow(dir)==before);
+    if (argc==1) {
+        const auto cache=temp.dir/"cache";
+        auto inventory=[&] {
+            std::set<fs::path> files;
+            for (auto& entry:fs::directory_iterator(cache)) files.insert(entry.path());
+            return files;
+        };
+        const auto initial=inventory();
+        for (double cutoff:{.3,.97}) {
+            bool interrupted=false;
+            try {
+                b.publish(dir,Json::object(),{{"images",{{"changed",source}}}},
+                    {[&](double p){if (p>=cutoff) throw std::runtime_error("interrupted");}});
+            } catch (const std::runtime_error&) {interrupted=true;}
+            require(interrupted && readUow(dir)==before && inventory()==initial);
+        }
+        auto external=before;
+        external["revision"]=19;
+        bool conflict=false;
+        try {
+            b.publish(dir,Json::object(),{{"images",{{"changed",source}}}},
+                {[&](double p){if (p==.97) writeUow(dir,external);}});
+        } catch (const std::runtime_error&) {conflict=true;}
+        require(conflict && readUow(dir)==external && inventory()==initial);
+    }
     for (int offset:{0,3,4,8}) {
         auto bad=temp.dir/"bad.uow";
         fs::copy_file(dir,bad,fs::copy_options::overwrite_existing);

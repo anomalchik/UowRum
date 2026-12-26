@@ -174,6 +174,8 @@ int main(int argc,char** argv) try {
     std::atomic<bool> cancel{};
     bool meshQueued=false,openingFile=false;
     std::future<fs::path> build;
+    std::atomic<int> savedPercent{};
+    std::future<Document> saving;
     std::future<Model> loading;
     std::future<Frame> frame;
     std::optional<ViewState> last;
@@ -331,19 +333,30 @@ int main(int argc,char** argv) try {
     };
     auto save=[&](fs::path dest) {
         if (!project) throw std::runtime_error("Сначала создайте проект");
-        doc.photos=project;doc.disabled=workspace.excluded();
-        doc.layers=layers.items;
-        doc.save(fs::absolute(dest));
-        doc.layers.clear();
-        directory=doc.work();
-        ui->set_name(Text(utf8(doc.name())));
-        ui->set_message("Проект сохранён");
+        Document next=doc;
+        next.photos=project;next.disabled=workspace.excluded();
+        // Selection and undo stacks belong to the viewer and can be very large.
+        for (const auto& layer:layers.items) {
+            Layer item{layer.file,layer.poses,layer.dense,layer.input};
+            item.id=layer.id;item.count=layer.count;item.placement=layer.placement;
+            item.edits.removed=layer.edits.removed;
+            item.edits.revision=layer.edits.revision;
+            if (item.edits.removed) item.edits.erased=layer.edits.erased;
+            next.layers.push_back(std::move(item));
+        }
+        savedPercent=0;
+        saving=std::async(std::launch::async,[next=std::move(next),dest=fs::absolute(dest),&savedPercent]() mutable {
+            next.save(dest,{[&](double p){savedPercent=int(p*100);}});
+            next.layers.clear();
+            return std::move(next);
+        });
+        ui->set_busy(true);ui->set_message("Подготовка проекта к сохранению…");
     };
     auto snapshotJob=[&]{
         job=doc;job.layers=layers.items;job.photos=project;job.disabled=workspace.excluded();
     };
     auto start=[&](int pause) {
-        if (!project || build.valid() || loading.valid()) return;
+        if (!project || build.valid() || loading.valid() || saving.valid()) return;
         auto selected=workspace.selected();
         if (selected->views.size()<3 || ui->get_checked()!=int(project->views.size())) {
             error(std::runtime_error("Нужно минимум три проверенных снимка"));return;
@@ -425,6 +438,7 @@ int main(int argc,char** argv) try {
         ui->set_message("Маска изменена. Сохраните проект.");
     };
     auto selectRegion=[&](float x,float y,float a,float b,const Lasso* polygon){
+        if (saving.valid()) return;
         if (ui->get_photo() && project && ui->get_tool()>=4) {
             try {
                 auto v=project->views[index];
@@ -538,6 +552,7 @@ int main(int argc,char** argv) try {
     fs::path form;
     int request=-1;
     int deferred=-1;
+    int afterSave=-1;
     auto protectDraft=[&](int action) {
         if (!doc.draft() || (project->views.empty() && layers.items.empty())) return false;
         deferred=action;ui->set_dialog(5);return true;
@@ -650,7 +665,9 @@ int main(int argc,char** argv) try {
                 if (fs::exists(dest)) throw std::runtime_error("Test output already exists");
             } else dest=saveDialog(doc);
             if (dest.empty()) return;
-            save(dest);ui->set_dialog(0);return;
+            save(dest);
+            afterSave=ui->get_dialog()==5?std::exchange(deferred,-1):-1;
+            ui->set_dialog(0);return;
         }
         if (id==13) {
             auto p=review(*ui,project);
@@ -727,7 +744,7 @@ int main(int argc,char** argv) try {
     ui->on_cancel([&]{cancel=true;});
     ui->window().on_close_requested([&] {
         if (build.valid()) cancel=true;
-        return build.valid() || loading.valid() || protectDraft(43)?
+        return build.valid() || loading.valid() || saving.valid() || protectDraft(43)?
             slint::CloseRequestResponse::KeepWindowShown:slint::CloseRequestResponse::HideWindow;
     });
     ui->set_message("Готово");
@@ -800,6 +817,28 @@ int main(int argc,char** argv) try {
     bool pendingPhoto=false;
     slint::Timer tick(16ms,[&] {
         try {
+            if (saving.valid()) {
+                if (ready(saving)) {
+                    ui->set_busy(false);
+                    int action=std::exchange(afterSave,-1);
+                    try {doc=saving.get();}
+                    catch (const std::exception& e) {
+                        ui->set_message(Text("Не удалось сохранить проект: "+std::string(e.what())));
+                        std::cerr<<e.what()<<'\n';
+                        return;
+                    }
+                    directory=doc.work();
+                    ui->set_name(Text(utf8(doc.name())));
+                    ui->set_message("Проект сохранён");
+                    if (action==43) {slint::quit_event_loop();return;}
+                    if (action>=0) request=action;
+                } else {
+                    int percent=savedPercent.load();
+                    ui->set_message(percent>=97?Text("Проверка файла проекта…"):
+                        Text("Сохранение проекта   "+std::to_string(percent)+"%"));
+                    if (!snapshot.empty()) std::cout<<"saving="<<percent<<'\n';
+                }
+            }
             if (request>=0) {
                 auto id=std::exchange(request,-1);
                 try {command(id);} catch (const std::exception& e) {
@@ -958,7 +997,7 @@ int main(int argc,char** argv) try {
             }
             if (frame.valid()) return;
             if (hoverUntil && Clock::now()<*hoverUntil) return;
-            if (shown && scanned && !loading.valid() && !build.valid() && !drags.empty()) {
+            if (shown && scanned && !loading.valid() && !build.valid() && !saving.valid() && !drags.empty()) {
                 auto action=std::move(drags.front());
                 auto& path=action.path;
                 drags.erase(drags.begin());
@@ -1024,7 +1063,7 @@ int main(int argc,char** argv) try {
                     frame=std::async(std::launch::async,render,model,state);
                 }
             } else if (!loading.valid() && !shown) shown=1;
-            if (!snapshot.empty() && scanned && shown && !frame.valid() && !loading.valid() && !build.valid() && ++shown>5) {
+            if (!snapshot.empty() && scanned && shown && !frame.valid() && !loading.valid() && !build.valid() && !saving.valid() && ++shown>5) {
                 if (timing) {
                     if (!idle) idle=Clock::now();
 #ifdef _WIN32
@@ -1059,7 +1098,7 @@ int main(int argc,char** argv) try {
                 slint::quit_event_loop();
             }
         } catch (const std::exception& e) {
-            ui->set_busy(build.valid() || loading.valid());
+            ui->set_busy(build.valid() || loading.valid() || saving.valid());
             error(e);
         }
     });
