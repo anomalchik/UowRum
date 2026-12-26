@@ -35,6 +35,19 @@ int main(int argc,char**) try {
     std::cout<<"ZIP64 restored "<<size<<" bytes\n";
     Bundle b;
     auto dir=temp.dir/"project";
+    if (argc==1) {
+        auto interrupted=temp.dir/"interrupted";
+        Bundle::Files files{{"images",{{"first",source}}},{"masks",{{"mask",temp.dir/"absent"}}}};
+        Json doc{{"input",{{"mode","object"}}}};
+        bool aborted=false;
+        try {Bundle().publish(interrupted,doc,files);} catch(const fs::filesystem_error&) {aborted=true;}
+        require(aborted && !fs::exists(interrupted/"project.json"));
+        auto journal=interrupted/"cache/import.pending.json";
+        auto entry=readJson(journal).at("completed").at("images");
+        files["masks"]["mask"]=source;
+        Bundle().publish(interrupted,doc,files);
+        require(!fs::exists(journal) && readJson(interrupted/"project.json").at("archives").at("images")==entry);
+    }
     b.publish(dir,Json::object(),{{"images",{{"first",source}}}});
     auto before=readJson(dir/"project.json");
     bool failed=false;

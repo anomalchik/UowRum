@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+import numpy as np
 from turntable_cli import create
 from texture_cli import validate
 
@@ -62,7 +63,10 @@ with tempfile.TemporaryDirectory() as td:
         assert json.loads(z.read(item["key"]+"/0"))["excluded"]>0
     glb=click(80,186)
     window(glb,click(375,48),(710,225,830,270),model,click(290,185),model,click(290,241),menu,save)
-    assert config()["layers"][-1]["placement"]["shift"]!=[0,0,0]
+    placement=config()["layers"][-1]["placement"]
+    assert placement["shift"]!=[0,0,0]
+    window(glb,model,click(290,325),model,click(290,269),menu,save)
+    assert config()["layers"][-1]["placement"]==placement
     window(glb,model,click(290,381))
     out,=project.glob("model-*.glb")
     out.rename(root/"model.glb")
@@ -70,4 +74,12 @@ with tempfile.TemporaryDirectory() as td:
     with zipfile.ZipFile(project/"cache"/atlas["file"]) as z:
         record=next(iter(atlas["files"].values()))
         (root/"texture.png").write_bytes(b"".join(z.read(n) for n in z.namelist() if n.startswith(record["key"]+"/")))
-    validate(root)
+    vertices,faces,_=validate(root)
+    with zipfile.ZipFile(project/"cache"/archive["file"]) as z:
+        item=next(v for k,v in archive["files"].items() if k.endswith("model.glb"))
+        (root/"model.glb").write_bytes(b"".join(z.read(n) for n in z.namelist() if n.startswith(item["key"]+"/")))
+    original,indices,_=validate(root)
+    assert faces==indices
+    rotation=np.array(placement["rows"])
+    np.testing.assert_allclose(rotation@rotation.T,np.eye(3),atol=1e-10)
+    np.testing.assert_allclose(np.array(original)[:,:3]@rotation.T+placement["shift"],np.array(vertices)[:,:3],atol=1e-6)

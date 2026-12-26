@@ -140,11 +140,24 @@ struct Bundle {
     }
     void publish(fs::path dest,Json doc,const Files& groups) {
         bool copy=dest!=root;
-        if (copy && fs::exists(dest) && !fs::is_empty(dest))
+        const auto journal=dest/"cache"/"import.pending.json";
+        const bool importing=copy && root.empty() && doc.contains("input");
+        const bool retry=importing && fs::is_regular_file(journal) && !fs::exists(dest/"project.json");
+        if (copy && !retry && fs::exists(dest) && !fs::is_empty(dest))
             throw std::runtime_error("Выберите новую или пустую папку проекта");
         if (!copy && readJson(dest/"project.json")!=config)
             throw std::runtime_error("Проект изменён извне. Используйте «Сохранить как…»");
         fs::create_directories(dest/"cache");
+        Json pending=Json::object();
+        if (importing) {
+            pending={{"input",doc.at("input")},{"completed",Json::object()}};
+            if (retry) {
+                auto old=readJson(journal);
+                if (old.at("input")!=pending.at("input"))
+                    throw std::runtime_error("Здесь начат другой импорт. Выберите пустую папку");
+                pending=std::move(old);
+            } else writeJson(journal,pending);
+        }
         auto previous=config.value("archives",Json::object());
         Json archives=previous;
         if (!groups.contains("edits")) archives.erase("edits");
@@ -155,6 +168,20 @@ struct Bundle {
                 signatures[key]={fs::file_size(path),fs::last_write_time(path).time_since_epoch().count()};
             if (!copy && previous.contains(group) && previous.at(group).at("signatures")==signatures &&
                 fs::exists(local(dest/"cache",previous.at(group).at("file")))) continue;
+            if (retry && pending.at("completed").contains(group)) {
+                auto& saved=pending.at("completed").at(group);
+                if (saved.at("signatures")==signatures) {
+                    auto archive=local(dest/"cache",saved.at("file"));
+                    if (fs::is_regular_file(archive)) {
+                        Archive(archive,false).verify(saved.at("files"));
+                        archives[group]=saved;continue;
+                    }
+                }
+            }
+            uintmax_t budget=1024*1024;
+            for (auto& [key,path]:files) budget+=fs::file_size(path)+4096;
+            if (budget>fs::space(dest/"cache").available)
+                throw std::runtime_error("Недостаточно места для архива "+group);
             auto name=group+"-"+stamp+".zip";
             auto final=dest/"cache"/name;
             auto tmp=final;tmp+=".tmp";
@@ -166,6 +193,10 @@ struct Bundle {
             Archive(tmp,false).verify(entries);
             fs::rename(tmp,final);
             archives[group]={{"file",name},{"files",entries},{"signatures",signatures}};
+            if (importing) {
+                pending["completed"][group]=archives[group];
+                writeJson(journal,pending);
+            }
         }
         if (copy) for (auto& [group,info]:previous.items()) if (!groups.contains(group) && archives.contains(group)) {
             auto name=info.at("file").get<std::string>();
@@ -188,6 +219,7 @@ struct Bundle {
         doc["archives"]=archives;
         doc["schema"]=3;
         writeJson(dest/"project.json",doc);
+        if (importing) {std::error_code ec;fs::remove(journal,ec);}
         root=dest;config=doc;
         // Remove only generations written by this instance after a successful switch.
         if (!copy) for (const auto& [group,info]:previous.items()) {

@@ -57,6 +57,13 @@ with tempfile.TemporaryDirectory() as td:
     assert b"checked=4" in shot(copy)
     cfg=json.loads((copy/"project.json").read_bytes())
     assert "mask-" in cfg["input"]["views"][0]["mask"]
+    masks=root/"замена"
+    masks.mkdir()
+    Image.new("L",(32,32),128).save(masks/"pre_1_end.png")
+    result=shot(copy,*menu,*click(115,157),*click(288,158),*apply,*apply,*save,
+                fields=dict(masks=masks,pattern="pre_{stem}_end.png"))
+    assert "Пропущено: 3".encode() in result and "Заменить: 1".encode() in result,result
+    assert json.loads((copy/"project.json").read_bytes())["input"]["views"][1]["mask"].endswith("pre_1_end.png")
     # Identical names and geometry from different directories remain independent.
     header=("ply\nformat ascii 1.0\nelement vertex 5\n"+
             "".join(f"property double {k}\n" for k in "xyz")+

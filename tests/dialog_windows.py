@@ -27,9 +27,10 @@ def find(pid):
     user.EnumWindows(visit,0)
     return windows
 
-def run(folder,clicks,target):
+def run(folder,clicks,target,current=None):
     dest=folder/f"dialog-{time.time_ns()}.png"
     args=[sys.argv[1],"--snapshot",dest]
+    if current: args.append(current)
     for x,y in clicks:
         args.extend(["--drag",str(x),str(y),str(x),str(y)])
     p=subprocess.Popen(args,stdout=subprocess.PIPE,env=dict(os.environ,SLINT_SCALE_FACTOR="1"))
@@ -73,6 +74,9 @@ if __name__=="__main__":
             target.write_text(json.dumps(dict(schema=2,mode="object",views=[
                 dict(photo="a.png",width=16,height=16,metadata=dict(orientation=1))])))
             assert b"checked=1" in run(root,clicks,target)
-            assert b"dialog=0" in run(root,clicks,None)
-            target.write_text("{")
-            assert b"checked=" not in run(root,clicks,target)
+            assert b"checked=1" in run(root,clicks,None,target)
+            broken=folder/"bad"/"project.json"
+            broken.parent.mkdir()
+            broken.write_text("{")
+            result=run(root,clicks,broken,target)
+            assert b"checked=1" in result and b"parse_error" in result,result

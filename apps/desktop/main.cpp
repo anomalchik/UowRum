@@ -84,7 +84,10 @@ fs::path reconstructProject(Document& job,Images p,fs::path run,int pause,std::a
     const bool table=p->mode==Mode::turntable;
     stage=1;
     if (completed<1) {
-        analyzeSeries(*p,{table?2u:5u,table},masks,run/"pairs");
+        PairOptions pairs{table?2u:5u,table};
+        const bool exhaustive=job.runs.back().value("pairWindow",5)==0;
+        if (exhaustive) pairs.window.reset();
+        analyzeSeries(*p,pairs,masks,run/"pairs",exhaustive?MatchProfile::thorough:MatchProfile::standard);
         job.checkpoint(1,p,run);
     }
     if (cancel) return {};
@@ -243,7 +246,7 @@ int main(int argc,char** argv) try {
         registration.restore(*ui,workspace,doc);
         browse(2);
     };
-    auto open=[&](fs::path path) {
+    auto open=[&](fs::path path,bool interactive=false) {
         if (path.empty() || build.valid() || loading.valid()) return;
         try {
             path=fs::absolute(path);
@@ -259,7 +262,10 @@ int main(int argc,char** argv) try {
                     path.extension()==".glb"?Glb(path).load():loadPreview(path,true));});
             }
             if (!project) ui->set_name(Text(utf8(path.parent_path().filename()/path.filename())));
-        } catch (const std::exception& e) { error(e); }
+        } catch (const std::exception& e) {
+            if (interactive) throw;
+            error(e);
+        }
     };
     auto save=[&](fs::path dest) {
         if (!project) throw std::runtime_error("Сначала создайте проект");
@@ -300,8 +306,9 @@ int main(int argc,char** argv) try {
                 output=local(directory,prev.at("id"));resume=true;
             }
         }
+        int window=project->mode==Mode::turntable?2:inputs.size()<=24?0:5;
         if (!resume) job.runs.push_back({{"id",utf8(output.filename())},{"stage",0},{"inputs",inputs},
-            {"revision",doc.revision},{"pairWindow",project->mode==Mode::turntable?2:5},{"masks",count>0},
+            {"revision",doc.revision},{"pairWindow",window},{"thorough",window==0},{"masks",count>0},
             {"detail",true},{"patchmatch",true},{"shadows",true},{"texture",2048}});
         build=std::async(std::launch::async,reconstructProject,std::ref(job),selected,output,pause,std::ref(stage),std::ref(cancel));
     };
@@ -513,7 +520,7 @@ int main(int argc,char** argv) try {
         if (id==1 || id==5 || (id==7 && project) || (id>=10 && id<=12)) {
             auto paths=choose(id);
             if (paths.empty()) return;
-            if (id==1 || id==5) {open(paths.front());return;}
+            if (id==1 || id==5) {open(paths.front(),true);return;}
             if (id==7 && project) {
                 ui->set_dialog(0);ui->set_masks_dir("");ui->set_folder("");
                 auto p=review(*ui,project,paths);
@@ -576,6 +583,7 @@ int main(int argc,char** argv) try {
     ui->set_message("Готово");
     fs::path initial,extra,dense,settings,form;
     bool stopAtCloud=false,exercise=false,meshAfterEdit=false;
+    bool timing=false;
     std::vector<std::vector<float>> drags;
     bool overlay=false,requestedMasks=false;
     int selectedShot=-1,exclude=-1;
@@ -601,6 +609,7 @@ int main(int argc,char** argv) try {
             if (drag.size()<6 || drag.size()%2) throw std::invalid_argument("Expected stroke coordinates");
         }
         else if (arg=="--rotate") rotations=10;
+        else if (arg=="--timing") timing=true;
         else if (arg=="--masks") requestedMasks=true;
         else if (arg=="--shot" && i+1<argc) selectedShot=std::stoi(fs::path(argv[++i]).string())-1;
         else if (arg=="--exclude" && i+1<argc) exclude=std::stoi(fs::path(argv[++i]).string())-1;
@@ -609,6 +618,19 @@ int main(int argc,char** argv) try {
         else initial=arg;
     }
     if (settings.empty() && snapshot.empty()) settings=settingsPath();
+    std::optional<Clock::time_point> idle;
+    auto previousFrame=Clock::now();
+    if (timing && !snapshot.empty()) {
+        rotations=90;
+        auto unavailable=ui->window().set_rendering_notifier(
+            [previous=Clock::now()](slint::RenderingState state,slint::GraphicsAPI) mutable {
+                if (state!=slint::RenderingState::AfterRendering) return;
+                auto now=Clock::now();
+                std::cout<<"slint_us="<<std::chrono::duration_cast<std::chrono::microseconds>(now-previous).count()<<'\n';
+                previous=now;
+            });
+        if (unavailable) std::cout<<"Slint rendering notifier unavailable\n";
+    }
     panels(*ui,settings,false);
     bool pendingPhoto=false;
     slint::Timer tick(16ms,[&] {
@@ -727,6 +749,17 @@ int main(int argc,char** argv) try {
                 if (rendering==generation) {
                     auto copyStart=Clock::now();
                     ui->set_frame(display(result));
+                    if (timing && !pendingPhoto) {
+                        auto now=Clock::now();
+                        std::cout<<"handoff_us="<<std::chrono::duration_cast<std::chrono::microseconds>(now-previousFrame).count();
+                        previousFrame=now;
+#ifdef _WIN32
+                        DWM_TIMING_INFO info{};info.cbSize=sizeof(info);
+                        if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr,&info)))
+                            std::cout<<" refresh="<<info.cRefresh<<" composed="<<info.cFrame;
+#endif
+                        std::cout<<'\n';
+                    }
                     if (!snapshot.empty()) std::cout<<"frame_ms="<<result.ms<<" copy_us="
                         <<std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-copyStart).count()<<'\n';
                     if (!pendingPhoto) ui->set_performance(slint::SharedString("Vulkan   ·   "+std::to_string(result.ms)+" мс"));
@@ -796,6 +829,20 @@ int main(int argc,char** argv) try {
                 }
             } else if (!loading.valid() && !shown) shown=1;
             if (!snapshot.empty() && scanned && shown && !frame.valid() && !loading.valid() && !build.valid() && ++shown>5) {
+                if (timing) {
+                    if (!idle) idle=Clock::now();
+#ifdef _WIN32
+                    auto cpu=[](){
+                        FILETIME a,b,k,u;
+                        if (!GetProcessTimes(GetCurrentProcess(),&a,&b,&k,&u)) throw std::runtime_error("GetProcessTimes");
+                        return (uint64_t(k.dwHighDateTime)<<32)+k.dwLowDateTime+(uint64_t(u.dwHighDateTime)<<32)+u.dwLowDateTime;
+                    };
+                    static const auto initialCpu=cpu();
+                    double seconds=std::chrono::duration<double>(Clock::now()-*idle).count();
+                    if (seconds<3) return;
+                    std::cout<<"idle_core_percent="<<(cpu()-initialCpu)*1e-5/seconds<<" vsync="<<ui->get_vsync()<<'\n';
+#endif
+                }
                 auto image=ui->window().take_snapshot();
                 if (!image) throw std::runtime_error("Cannot snapshot Slint window");
                 if (project) std::cout<<"checked="<<ui->get_checked()<<" included="<<ui->get_included()
