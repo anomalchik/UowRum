@@ -68,6 +68,7 @@ if __name__=="__main__":
         root=Path(tmp)
         save=[(20,12),(70,102)]
         create=[(20,12),(70,46),(466,400)]
+        assert b"checked=0" in run(root,create+[(775,345)],None)
         assert b"checked=0" in run(root,create+save,None)
         path=root/"Первое сохранение"
         run(root,create+save,path)

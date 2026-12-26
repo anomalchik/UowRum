@@ -30,7 +30,8 @@ with tempfile.TemporaryDirectory() as td:
         im.save(photos/f"{i}.png")
         Image.new("L",(32,32),255).save(photos/f"{i}_msk.png")
     menu=click(24,12)
-    apply=click(840,549)
+    apply=click(840,510)
+    masks_btn=click(53,100)
     create=menu+click(70,46)
     save=menu+click(70,102)
     empty=root/"Улица.uow"
@@ -39,17 +40,17 @@ with tempfile.TemporaryDirectory() as td:
     shot(*create,*click(814,400),*save,fields=dict(target=empty))
     assert read_uow(empty)["input"]["mode"]=="environment"
     assert b"checked=0" in shot(empty)
-    draft=create+click(814,400)+click(775,345)+apply+apply
-    assert b"checked=4" in shot(*draft,*create,*click(466,400),*click(655,440),fields=dict(photos=photos,masks=photos))
-    assert b"checked=0" in shot(*draft,*create,*click(466,400),*click(501,440),fields=dict(photos=photos,masks=photos))
+    draft=create+click(814,400)+click(775,345)
+    assert b"checked=4" in shot(*draft,*create,*click(466,400),*click(655,440),fields=dict(photos=photos))
+    assert b"checked=0" in shot(*draft,*create,*click(466,400),*click(501,440),fields=dict(photos=photos))
     # Saving through the unsaved-project prompt must finish before switching modes.
     saved=root/"Черновик.uow"
     assert b"checked=0" in shot(*draft,*create,*click(466,400),*click(776,440),
-                              fields=dict(photos=photos,masks=photos,target=saved))
+                              fields=dict(photos=photos,target=saved))
     assert b"checked=4" in shot(saved)
     for table in (True,False):
         dest=root/f"{table}.uow"
-        result=shot(*create,*click(640 if table else 466,400),*click(775,345),*apply,*apply,
+        result=shot(*create,*click(640 if table else 466,400),*click(775,345),*masks_btn,*apply,*apply,
                     *save,fields=dict(target=dest,photos=photos,masks=photos))
         assert b"checked=4" in result,result
         info=read_uow(dest)
@@ -97,7 +98,7 @@ with tempfile.TemporaryDirectory() as td:
                 fields=dict(masks=masks,pattern="pre_{stem}_end.png"))
     assert "Пропущено: 3".encode() in result and "Заменить: 1".encode() in result,result
     assert read_uow(copy)["input"]["views"][1]["mask"].endswith("pre_1_end.png")
-    shot(copy,*menu,*click(115,157),*click(288,158),*click(700,549))
+    shot(copy,*menu,*click(115,157),*click(288,158),*click(712,510))
     from PIL import ImageChops
     def tooltip(x):
         shot(copy,"--hover",str(x),"100")

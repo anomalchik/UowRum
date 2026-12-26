@@ -206,7 +206,6 @@ export component Viewer inherits Window {
     callback open-file();
     callback command(int);
     in-out property <int> dialog;
-    in-out property <string> folder;
     in-out property <string> masks-dir;
     in-out property <string> pattern: "{stem}_msk.png";
     in-out property <string> notice;
@@ -748,28 +747,22 @@ export component Viewer inherits Window {
             Command { x: 304px; y: 78px; width: 136px; primary: true; label: "Сохранить…"; activate => {root.action(2);} }
         }
     }
-    if root.dialog==3 || root.dialog==4: Rectangle {
+    if root.dialog==3: Rectangle {
         z: 14;
         background: #0007; TouchArea {}
         Rectangle {
-            width: 586px; height: 346px; background: #2a2c30; border-color: #585b60; border-width: 1px;
-            Label { x: 22px; y: 14px; height: 26px; font-weight: 600; font-size: 16px;
-                text: root.dialog==3 ? "Импорт масок" : "Добавить папку"; }
-            if root.dialog==4: Rectangle { y: 132px; height: 30px;
-                Label { x: 22px; text: "Папка фото"; }
-                Entry { x: 144px; width: 362px; value <=> root.folder; }
-                Command { x: 514px; width: 50px; label: "…"; activate => {root.action(11);} }
-            }
-            Rectangle { y: 170px; height: 68px;
-                Label { x: 22px; y: 0; height: 29px; text: "Маски (опция)"; }
+            width: 586px; height: 268px; background: #2a2c30; border-color: #585b60; border-width: 1px;
+            Label { x: 22px; y: 14px; height: 26px; font-weight: 600; font-size: 16px; text: "Импорт масок"; }
+            Rectangle { y: 64px; height: 68px;
+                Label { x: 22px; y: 0; height: 29px; text: "Папка масок"; }
                 Entry { y: 0; x: 144px; width: 362px; value <=> root.masks-dir; }
                 Command { y: 0; x: 514px; width: 50px; label: "…"; activate => {root.action(12);} }
                 Label { x: 22px; y: 38px; height: 29px; text: "Шаблон маски"; }
                 Entry { y: 38px; x: 144px; width: 420px; value <=> root.pattern; }
             }
-            Text { x: 22px; y: 246px; width: 542px; height: 46px; color: #c3ccda; font-size: 13px; text: root.notice; wrap: word-wrap; overflow: elide; }
-            Command { x: 310px; y: 298px; width: 110px; label: "Отмена"; activate => {root.dialog=0;} }
-            Command { x: 430px; y: 298px; width: 134px; primary: true;
+            Text { x: 22px; y: 152px; width: 542px; height: 46px; color: #c3ccda; font-size: 13px; text: root.notice; wrap: word-wrap; overflow: elide; }
+            Command { x: 310px; y: 220px; width: 110px; label: "Отмена"; activate => {root.dialog=0;} }
+            Command { x: 430px; y: 220px; width: 134px; primary: true;
                 label: root.reviewed ? "Применить" : "Проверить";
                 activate => {root.action(13);} }
         }

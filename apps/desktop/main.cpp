@@ -684,21 +684,33 @@ int main(int argc,char** argv) try {
             }
             refreshMesh();return;
         }
-        if (id==1 || id==5 || (id==7 && project) || id==11 || id==12) {
+        if (id==1 || id==5 || (id==7 && project) || id==12) {
             auto paths=choose(id);
             if (paths.empty()) return;
             if (id==1 || id==5) {open(paths.front(),true);return;}
             if (id==7 && project) {
-                ui->set_dialog(0);ui->set_masks_dir("");ui->set_folder("");
+                ui->set_dialog(0);ui->set_masks_dir("");
                 auto p=review(*ui,project,paths);
                 auto state=workspace.excluded();
                 project=doc.photos=p;++doc.revision;refreshSteps=true;
                 workspace.reset(project,state);registration.restore(*ui,workspace,doc);browse(2);ui->set_message(ui->get_notice());
                 return;
             }
-            if (id==11) ui->set_folder(Text(utf8(paths.front())));
             if (id==12) ui->set_masks_dir(Text(utf8(paths.front())));
             ui->set_reviewed(false);return;
+        }
+        if (id==8) {
+            if (!project) throw std::runtime_error("Сначала создайте или откройте проект");
+            fs::path folder;
+            if (!snapshot.empty() && !form.empty()) folder=pathFromUtf8(readJson(form).value("photos",""));
+            else if (auto paths=choose(8); !paths.empty()) folder=paths.front();
+            if (folder.empty()) return;
+            ui->set_dialog(0);ui->set_masks_dir("");
+            auto p=review(*ui,project,{},folder);
+            auto state=workspace.excluded();
+            project=doc.photos=p;++doc.revision;refreshSteps=true;
+            workspace.reset(project,state);registration.restore(*ui,workspace,doc);browse(2);ui->set_message(ui->get_notice());
+            return;
         }
         if (id>=40 && id<=42) {
             Document next;
@@ -721,7 +733,7 @@ int main(int argc,char** argv) try {
         }
         if (id==13) {
             auto p=review(*ui,project);
-            std::string key=str(ui->get_folder())+"\n"+str(ui->get_masks_dir())+"\n"+str(ui->get_pattern())+str(ui->get_notice());
+            std::string key=str(ui->get_masks_dir())+"\n"+str(ui->get_pattern())+str(ui->get_notice());
             if (!ui->get_reviewed() || confirmed!=key) {
                 confirmed=key;ui->set_reviewed(true);return;
             }
@@ -729,9 +741,9 @@ int main(int argc,char** argv) try {
             workspace.reset(project,state);registration.restore(*ui,workspace,doc);browse(2);ui->set_message("Изменения применены. Сохраните проект.");
             ui->set_dialog(0);return;
         }
-        ui->set_dialog(id==6?3:id==8 && project?4:1);
-        ui->set_folder("");ui->set_masks_dir("");ui->set_reviewed(false);
-        ui->set_notice("Выберите папки или введите пути. Для масок используйте шаблон с {stem}.");
+        ui->set_dialog(id==6?3:1);
+        ui->set_masks_dir("");ui->set_reviewed(false);
+        ui->set_notice("Выберите папку масок и укажите шаблон с {stem}.");
     };
     ui->on_browse(browse);
     ui->on_select_shot([&](int i) {
@@ -917,9 +929,8 @@ int main(int argc,char** argv) try {
                     ui->set_reviewed(false);ui->set_notice(e.what());ui->set_message(e.what());
                     std::cerr<<e.what()<<'\n';
                 }
-                if (ui->get_dialog()>1 && ui->get_dialog()<5 && id!=13 && !form.empty() && !snapshot.empty()) {
+                if (ui->get_dialog()==3 && id!=13 && !form.empty() && !snapshot.empty()) {
                     auto fields=readJson(form);
-                    ui->set_folder(Text(fields.value("photos","")));
                     ui->set_masks_dir(Text(fields.value("masks","")));
                     ui->set_pattern(Text(fields.value("pattern","{stem}_msk.png")));
                 }

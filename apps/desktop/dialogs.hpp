@@ -38,12 +38,12 @@ inline fs::path saveDialog(const Document& doc) {
 }
 inline std::vector<fs::path> choose(int command) {
 #ifdef _WIN32
-    if (command>=10) {
+    if (command==8 || command>=10) {
         IFileOpenDialog* dlg=nullptr;
         auto hr=CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dlg));
         if (FAILED(hr)) throw std::runtime_error("Диалог папки недоступен");
         dlg->SetOptions(FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST|FOS_NOCHANGEDIR);
-        dlg->SetTitle(command==11?L"Папка фотографий":L"Папка масок");
+        dlg->SetTitle(command==8?L"Папка фотографий":L"Папка масок");
         IShellItem* item=nullptr;
         fs::path result;
         if (SUCCEEDED(dlg->Show(GetActiveWindow())) && SUCCEEDED(dlg->GetResult(&item))) {
@@ -74,14 +74,27 @@ inline std::vector<fs::path> choose(int command) {
         }
         if (auto code=CommDlgExtendedError()) throw std::runtime_error("Ошибка выбора файла: "+std::to_string(code));
     }
+#else
+    if (command==8 || command>=10) {
+        auto dialog=popen("zenity --file-selection --directory","r");
+        if (!dialog) throw std::runtime_error("Диалог папки недоступен");
+        std::string result;
+        char buf[1024];
+        while (fgets(buf,sizeof(buf),dialog)) result+=buf;
+        int status=pclose(dialog);
+        if (status==256) return {};
+        if (status!=0) throw std::runtime_error("Для выбора папки установите Zenity");
+        if (!result.empty() && result.back()=='\n') result.pop_back();
+        if (!result.empty()) return {pathFromUtf8(result)};
+    }
 #endif
     return {};
 }
-inline Images review(Viewer& ui,Images original,const std::vector<fs::path>& selected={}) {
+inline Images review(Viewer& ui,Images original,const std::vector<fs::path>& selected={},const fs::path& folder={}) {
     auto action=ui.get_dialog();
     auto p=std::make_shared<Project>(*original);
     ScanOptions options;
-    options.photos=pathOf(ui.get_folder());
+    options.photos=folder;
     options.pattern=str(ui.get_pattern());
     if (!str(ui.get_masks_dir()).empty()) options.masks=pathOf(ui.get_masks_dir());
     size_t added=0,matched=0,missing=0,replacing=0;

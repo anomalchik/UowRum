@@ -82,9 +82,9 @@ with tempfile.TemporaryDirectory() as td:
     menu=click(20,12)
     model=click(234,13)
     save=click(70,101)
-    apply=click(840,549)
+    apply=click(840,510)
     play=click(612,48)
-    matched=window(menu,click(70,46),click(640,400),click(775,345),apply,apply,
+    matched=window(menu,click(70,46),click(640,400),click(775,345),click(53,100),apply,apply,
                    play,menu,save,new=True,progress=1)
     shutil.rmtree(photos)
     assert b"goal=1 completed=1" in matched and b"camera_scene=1 pins=24" in matched
