@@ -84,15 +84,19 @@ with tempfile.TemporaryDirectory() as td:
     # Save As migrates schema 2 without writing to its sources.
     old=root/"legacy"
     old.mkdir()
-    Image.new("RGB",(20,20)).save(old/"a.png")
+    image=Image.new("RGB",(20,20))
+    image.putpixel((0,0),(255,255,255))
+    image.save(old/"a.png")
     legacy=json.dumps(dict(schema=2,mode="object",views=[dict(photo="a.png",width=20,height=20,
-                      metadata=dict(orientation=1))]))
+                      metadata=dict(orientation=1,equivalent_35mm=35))]))
     (old/"project.json").write_text(legacy)
     dest=root/"migrated"
     shot(old,*menu,*click(65,130),*apply,fields=dict(target=dest))
     assert (old/"project.json").read_text()==legacy and not (old/"cache").exists()
     shutil.rmtree(old)
-    assert b"checked=1" in shot(dest)
+    assert b"checked=1 included=1" in shot(dest)
+    shot(dest,"--exclude","1",*save)
+    assert b"checked=1 included=0" in shot(dest)
     broken=copy/"cache"/cfg["archives"]["images"]["file"]
     broken.write_bytes(broken.read_bytes()[:-32])
     shot(copy,ok=False)

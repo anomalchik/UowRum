@@ -103,9 +103,15 @@ with tempfile.TemporaryDirectory() as temp:
     shot("точки",cloud,"--exercise-edit",report=b"rectangle=3 deleted=3 undo=0 ellipse=1")
     cx,cy=(w+269)//2,(h+74)//2
     select=click(408,48)+drag(cx-20,cy-20,cx+20,cy+20)
-    shot("выделить",cloud,*select,report=b"layers=1 marked=1 removed=0")
-    shot("удалить",cloud,*select,*click(507,48),report=b"layers=1 marked=0 removed=1")
-    shot("отменить",cloud,*select,*click(507,48),*click(540,48),report=b"layers=1 marked=0 removed=0")
+    before=shot("выделить",cloud,*select,report=b"layers=1 marked=1 removed=0")
+    deleted=shot("удалить",cloud,*select,*click(507,48),report=b"layers=1 marked=0 removed=1")
+    restored=shot("отменить",cloud,*select,*click(507,48),*click(540,48),report=b"layers=1 marked=0 removed=0")
+    counter=(182,100,253,120)
+    assert ImageChops.difference(before,deleted).crop(counter).getbbox()
+    assert not ImageChops.difference(before,restored).crop(counter).getbbox()
+    shot("масштаб-сдвиг",cloud,*drag(266,400,326,400),*click(139,48),*drag(cx,cy,cx+35,cy+20),
+         *click(105,48),*drag(cx,cy,cx+50,cy+60),*click(375,48),*drag(cx+65,cy+45,cx+95,cy+75),
+         scale="1.5",report=b"marked=1 removed=0")
     shot("объём",cloud,*select,*click(145,13),*click(200,157),report=b"layers=1 marked=0 removed=4")
     # A concave outline captures the two neighbours but leaves the centre out.
     radius=int((h-124)*.47*.75)
@@ -120,6 +126,8 @@ with tempfile.TemporaryDirectory() as temp:
     (root/"sparse.ply").write_bytes(original)
     (root/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=views*9)))
     shot("дерево",root,*click(110,110),report=b"layers=2")
+    shot("свернуть",root,*click(13,160),report=b"rows=11")
+    shot("раскрыть",root,*click(13,160),*click(13,160),report=b"rows=38")
     shot("прокрутка",root,*click(w-22,h-250),*click(315,h-160),
          report=b"checked=36 included=27 selected=9")
     # Rebuild from an edited plane, checking both the source and the hole in the result.
