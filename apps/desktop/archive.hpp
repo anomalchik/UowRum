@@ -206,6 +206,27 @@ struct Bundle {
         }
         progress(1);
     }
+    uint64_t trimScratch(const fs::path& keepFile={}) const {
+        if (manifest.empty() || !config.contains("archives")) return 0;
+        const auto& archives=config.at("archives");
+        const auto keepDir=!keepFile.empty() && keepFile.filename()=="mesh.ply"?keepFile.parent_path():fs::path{};
+        uint64_t freed=0;
+        for (const char* group:{"depth","dense","models","sparse"}) {
+            if (!archives.contains(group)) continue;
+            const auto& info=archives.at(group);
+            if (!fs::is_regular_file(local(manifest.parent_path()/"cache",info.at("file")))) continue;
+            for (const auto& [relative,entry]:info.at("files").items()) {
+                auto target=local(work(),relative);
+                if (target==keepFile || (!keepDir.empty() && target.parent_path()==keepDir)) continue;
+                std::error_code ec;
+                if (fs::is_regular_file(target,ec)) {
+                    auto size=fs::file_size(target,ec);
+                    if (fs::remove(target,ec) && !ec) freed+=size;
+                }
+            }
+        }
+        return freed;
+    }
     void publish(fs::path file,Json doc,const Files& groups,Progress progress={}) {
         if (!isProjectFile(file)) throw std::runtime_error("Выберите файл .uow");
         const auto dest=file.parent_path();

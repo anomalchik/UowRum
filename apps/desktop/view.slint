@@ -684,15 +684,15 @@ export component Viewer inherits Window {
     if root.project-menu: Rectangle {
         z: 12;
         TouchArea { clicked => { root.project-menu=false;root.import-menu=false; } }
-        Rectangle { x: 3px; y: 28px; width: 228px; height: 176px; background: #323438;
+        Rectangle { x: 3px; y: 28px; width: 228px; height: 204px; background: #323438;
             border-width: 1px; border-color: #18191b;
-            for title[i] in ["Создать проект…","Открыть проект…","Сохранить","Сохранить как…","Импортировать                 ›","Открыть модель или PLY…"]: Rectangle {
+            for title[i] in ["Создать проект…","Открыть проект…","Сохранить","Сохранить как…","Импортировать                 ›","Открыть модель или PLY…","Очистить временный кэш"]: Rectangle {
                 x: 4px; y: 4px + i*28px; height: 28px; width: 220px;
                 background: item.has-hover || (i==4 && root.import-menu) ? #405367 : transparent;
                 Label { x: 10px; text: title; }
                 item := TouchArea {
                     changed has-hover => { if self.has-hover {root.import-menu=i==4;} }
-                    clicked => { if i==4 {root.import-menu=true;} else {root.action(i);} }
+                    clicked => { if i==4 {root.import-menu=true;} else {root.action(i==6 ? 35 : i);} }
                 }
             }
         }

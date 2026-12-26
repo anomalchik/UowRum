@@ -163,6 +163,9 @@ struct Document {
             if (!fs::exists(file)) store.restore("imported",key);
         }
     }
+    uint64_t trimScratch(const fs::path& keepFile={}) const {
+        return managed()?store.trimScratch(keepFile):0;
+    }
     void save(fs::path dest,Progress progress={}) {
         if (!photos) throw std::runtime_error("Сначала создайте проект");
         auto dir=store.work();

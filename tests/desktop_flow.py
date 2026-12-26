@@ -160,3 +160,9 @@ with tempfile.TemporaryDirectory() as td:
     assert b"completed=6" in window(menu,save)
     filename="converted.uow"
     assert [r["stage"] for r in config()["runs"]]==[4,6]
+    # Toggling a shot off invalidates completed stages; toggling it back restores all 6 without recomputation.
+    assert b"completed=0" in window(click(290,655))
+    assert b"completed=6" in window(click(290,655),click(290,655))
+    # Clearing temporary cache keeps the active layer usable and restores others on demand.
+    cleaned=window(glb,menu,click(70,214),click(85,154))
+    assert b"layers=4" in cleaned and b"completed=6" in cleaned

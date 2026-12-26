@@ -66,6 +66,19 @@ int main(int argc,char**) try {
         b.restore("images",{},{[&](double p){progress.push_back(p);}});
         require(progress.front()>0 && progress.front()<1 && progress.back()==1);
         require(std::is_sorted(progress.begin(),progress.end()) && fs::file_size(b.work()/"first")==size);
+        // Trimming scratch removes archived depth/dense files while keeping images and the active layer.
+        Bundle trimStore;
+        trimStore.publish(temp.dir/"trim.uow",Json::object(),
+            {{"images",{{"img",source}}},{"depth",{{"run-1/dense/frame-1.pfm",source}}},{"models",{{"run-1/mesh/mesh.ply",source}}}});
+        trimStore.restore("images");
+        trimStore.restore("depth");
+        trimStore.restore("models");
+        auto keep=trimStore.work()/"run-1/mesh/mesh.ply";
+        auto freed=trimStore.trimScratch(keep);
+        require(freed==size && fs::exists(trimStore.work()/"img") && fs::exists(keep));
+        require(!fs::exists(trimStore.work()/"run-1/dense/frame-1.pfm"));
+        trimStore.restore("depth","run-1/dense/");
+        require(fs::file_size(trimStore.work()/"run-1/dense/frame-1.pfm")==size);
     }
     bool failed=false;
     try {b.publish(dir,Json::object(),{{"images",{{"bad",temp.dir/"missing"}}}});} catch (std::exception&) {failed=true;}

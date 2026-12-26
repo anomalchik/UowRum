@@ -90,6 +90,7 @@ fs::path surfaceFrom(Document& job,Images p,fs::path poses,fs::path dense,fs::pa
     stage=6;
     textureMesh(*p,poses,dense,run/"mesh",run/"export",2048,stage.work(6));
     job.checkpoint(6,p,run);
+    job.trimScratch(run/"export/model.glb");
     return run;
 }
 fs::path reconstructProject(Document& job,Images p,fs::path run,int pause,StageProgress& stage,std::atomic<bool>& cancel) {
@@ -98,7 +99,13 @@ fs::path reconstructProject(Document& job,Images p,fs::path run,int pause,StageP
         if (!fs::create_directory(run)) throw std::runtime_error("Cannot create result folder");
         saveProject(*p,run/"input");
     } else {
-        if (job.managed()) for (auto group:{"dense","depth","models","sparse"}) job.store.restore(group,utf8(run.filename())+"/");
+        if (job.managed()) {
+            auto prefix=utf8(run.filename())+"/";
+            if (completed==2 || completed==3) job.store.restore("sparse",prefix);
+            if (completed>=3) job.store.restore("depth",prefix);
+            if (completed==4) job.store.restore("dense",prefix);
+            if (completed==5) job.store.restore("models",prefix);
+        }
         stage=completed+1;
     }
     const bool masks=std::ranges::all_of(p->views,[](auto& v){return bool(v.mask);});
@@ -400,10 +407,19 @@ int main(int argc,char** argv) try {
         auto inputs=job.ids(selected);
         bool resume=false;
         if ((doc.managed() || doc.draft()) && !job.runs.empty()) {
-            const auto& prev=job.runs.back();
-            if (!prev.contains("source") && prev.at("stage")>0 && prev.at("stage")<pause &&
-                prev.value("revision",0u)==doc.revision && prev.at("inputs")==inputs) {
-                output=local(directory,prev.at("id"));resume=true;
+            int best=-1;
+            for (int i=int(job.runs.size())-1;i>=0;--i) {
+                const auto& prev=job.runs[i];
+                if (!prev.contains("source") && prev.at("stage")>0 && prev.at("stage")<pause &&
+                    prev.value("revision",0u)==doc.revision && prev.at("inputs")==inputs) {
+                    if (best<0 || prev.at("stage")>job.runs[best].at("stage")) best=i;
+                }
+            }
+            if (best>=0) {
+                auto found=job.runs[best];
+                job.runs.erase(job.runs.begin()+best);
+                job.runs.push_back(std::move(found));
+                output=local(directory,job.runs.back().at("id"));resume=true;
             }
         }
         int window=project->mode==Mode::turntable?2:inputs.size()<=24?0:project->mode==Mode::environment?10:5;
@@ -544,15 +560,16 @@ int main(int argc,char** argv) try {
             if (action==1 && e.marked) ui->set_message("Нельзя удалить все точки");
         });
     });
-    auto meshFrom=[&](Layer& source,int goal,bool resume){
+    auto meshFrom=[&](Layer& source,int goal,int resumeIndex){
         if (ui->get_busy()) return;
         if (!source.input) return;
         if (doc.managed() || doc.draft()) for (const auto& run:doc.runs)
             if (run.at("id")==utf8(source.dense.parent_path().filename()) && run.value("revision",0u)!=doc.revision) {
                 error(std::runtime_error("Изменились входные данные. Перестройте плотное облако"));return;
             }
+        const bool resume=resumeIndex>=0;
         if (resume) {
-            output=local(directory,doc.runs.back().at("id"));
+            output=local(directory,doc.runs[resumeIndex].at("id"));
         } else {
             output=directory/("surface-"+std::to_string(Clock::now().time_since_epoch().count()));
             std::error_code ec;
@@ -561,14 +578,18 @@ int main(int argc,char** argv) try {
         fromCloud=true;targetStep=goal;openingFile=false;meshQueued=false;cancel=false;stage=resume?-6:-5;
         ui->set_completed(resume?5:4);ui->set_stopped_step(0);
         snapshotJob();
-        if (!resume) job.runs.push_back({{"id",utf8(output.filename())},{"pipeline",2},{"stage",4},{"source",source.id},{"revision",doc.revision},
+        if (resume) {
+            auto found=job.runs[resumeIndex];
+            job.runs.erase(job.runs.begin()+resumeIndex);
+            job.runs.push_back(std::move(found));
+        } else job.runs.push_back({{"id",utf8(output.filename())},{"pipeline",2},{"stage",4},{"source",source.id},{"revision",doc.revision},
                             {"inputs",job.ids(source.input)},{"editRevision",source.edits.revision},{"texture",2048}});
         ui->set_busy(true);ui->set_tool(0);
         build=std::async(std::launch::async,surfaceFrom,std::ref(job),source.input,source.poses,source.dense,output,
                          source.edits.erased,goal,std::ref(stage),std::ref(cancel));
     };
     ui->on_make_mesh([&]{
-        if (cloud && layers.active>=0) meshFrom(layers.items[layers.active],6,false);
+        if (cloud && layers.active>=0) meshFrom(layers.items[layers.active],6,-1);
     });
     fs::path form;
     int request=-1;
@@ -594,6 +615,14 @@ int main(int argc,char** argv) try {
         if (id==33) {
             auto& history=maskHistory[index];
             if (!history.empty()) {replaceMask(history.back());history.pop_back();}
+            return;
+        }
+        if (id==35) {
+            if (!doc.managed()) {ui->set_message("Временный кэш очищается только для сохранённых проектов .uow");return;}
+            auto keep=layers.active>=0?layers.items[layers.active].file:fs::path{};
+            auto freed=doc.trimScratch(keep);
+            auto mb=int((freed+524288)/1048576);
+            ui->set_message(freed?Text("Временный кэш очищен: освобождено "+std::to_string(mb)+" МиБ"):Text("Временный кэш уже пуст"));
             return;
         }
         if (id==34) {
@@ -718,43 +747,65 @@ int main(int argc,char** argv) try {
             last.reset();
         }
     });
-    auto compatible=[&]{
-        return !doc.runs.empty() && doc.runs.back().value("revision",0u)==doc.revision &&
-               doc.runs.back().at("inputs")==doc.ids(workspace.selected());
-    };
-    auto denseSource=[&]() -> Layer* {
-        const auto& run=doc.runs.back();
-        for (auto& layer:layers.items) if (layer.input) {
-            if (run.contains("source") ? run.at("source")==layer.id :
-                run.at("id")==utf8(layer.dense.parent_path().filename())) return &layer;
+    auto findBaseRun=[&](const std::vector<size_t>& inputs) {
+        int best=-1;
+        for (int i=int(doc.runs.size())-1;i>=0;--i) {
+            const auto& r=doc.runs[i];
+            if (!r.contains("source") && r.value("revision",0u)==doc.revision && r.at("inputs")==inputs)
+                if (best<0 || r.value("stage",0)>doc.runs[best].value("stage",0)) best=i;
         }
+        return best;
+    };
+    auto denseLayerFor=[&](int baseIndex) -> Layer* {
+        if (baseIndex<0) return nullptr;
+        const auto& id=doc.runs[baseIndex].at("id");
+        for (auto& layer:layers.items) if (layer.input && id==utf8(layer.dense.parent_path().filename())) return &layer;
         return nullptr;
     };
+    auto findSurfaceRun=[&](const Layer& source,const std::vector<size_t>& inputs) {
+        int best=-1;
+        for (int i=int(doc.runs.size())-1;i>=0;--i) {
+            const auto& r=doc.runs[i];
+            if (r.contains("source") && r.value("revision",0u)==doc.revision && r.at("inputs")==inputs &&
+                r.at("source")==source.id && r.value("editRevision","legacy")==source.edits.revision)
+                if (best<0 || r.value("stage",0)>doc.runs[best].value("stage",0)) best=i;
+        }
+        return best;
+    };
     auto completedSteps=[&]{
-        if (!compatible()) return 0;
-        const auto& run=doc.runs.back();
-        int completed=run.value("stage",0);
-        if (completed>=5) {
-            auto source=denseSource();
-            if (source && source->edits.revision!=run.value("editRevision",run.contains("source")?"legacy":""))
-                return 4;
+        if (!project || doc.runs.empty()) return 0;
+        auto inputs=doc.ids(workspace.selected());
+        int base=findBaseRun(inputs);
+        if (base<0) return 0;
+        int completed=doc.runs[base].value("stage",0);
+        if (auto source=denseLayerFor(base)) {
+            int surface=findSurfaceRun(*source,inputs);
+            if (surface>=0) return std::max(completed>=5 && source->edits.revision.empty()?completed:4,
+                                            doc.runs[surface].value("stage",4));
+            if (completed>=5 && !source->edits.revision.empty()) return 4;
         }
         return completed;
     };
     ui->on_build([&](int goal){
         try {
+            auto inputs=doc.ids(workspace.selected());
             if (goal>=5 && ui->get_meshable() && cloud && !ui->get_photo() && layers.active>=0) {
                 auto& source=layers.items[layers.active];
-                if (doc.ids(source.input)==doc.ids(workspace.selected()) || ui->get_included()<3)
-                    return meshFrom(source,goal,false);
+                if (doc.ids(source.input)==inputs || ui->get_included()<3) {
+                    int surface=findSurfaceRun(source,doc.ids(source.input));
+                    if (surface>=0 && doc.runs[surface].value("stage",0)==5 && goal==6)
+                        return meshFrom(source,goal,surface);
+                    return meshFrom(source,goal,-1);
+                }
             }
             if (goal>=5) {
-                int completed=completedSteps();
-                if (completed>=4) if (auto source=denseSource()) {
-                    if (completed==4 && (source->edits.removed || doc.runs.back().contains("source")))
-                        return meshFrom(*source,goal,false);
-                    if (goal==6 && completed==5 && doc.runs.back().contains("source"))
-                        return meshFrom(*source,goal,true);
+                int base=findBaseRun(inputs);
+                if (base>=0 && doc.runs[base].value("stage",0)>=4) if (auto source=denseLayerFor(base)) {
+                    int surface=findSurfaceRun(*source,inputs);
+                    if (surface>=0 && doc.runs[surface].value("stage",0)==5 && goal==6)
+                        return meshFrom(*source,goal,surface);
+                    if (source->edits.removed || !source->edits.revision.empty())
+                        return meshFrom(*source,goal,-1);
                 }
             }
             start(goal);
@@ -1026,8 +1077,13 @@ int main(int argc,char** argv) try {
                         previousFrame=now;
 #ifdef _WIN32
                         DWM_TIMING_INFO info{};info.cbSize=sizeof(info);
-                        if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr,&info)))
-                            std::cout<<" refresh="<<info.cRefresh<<" composed="<<info.cFrame;
+                        if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr,&info))) {
+                            LARGE_INTEGER freq{}; QueryPerformanceFrequency(&freq);
+                            double periodUs=freq.QuadPart?info.qpcRefreshPeriod*1e6/freq.QuadPart:0;
+                            std::cout<<" refresh="<<info.cRefresh<<" composed="<<info.cFrame
+                                     <<" displayed="<<info.cFramesDisplayed<<" dropped="<<info.cFramesDropped
+                                     <<" missed="<<info.cFramesMissed<<" period_us="<<periodUs;
+                        }
 #endif
                         std::cout<<'\n';
                     }

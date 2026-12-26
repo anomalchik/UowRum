@@ -99,3 +99,18 @@ if __name__=="__main__":
         (folder/"cameras.json").write_text("{")
         result=run(root,[(22,48)],target,project)
         assert b"checked=0" in result and b"parse_error" in result,result
+        # Test register-uow.ps1 against an isolated HKCU test key and clean it up.
+        import winreg
+        script=Path(__file__).resolve().parents[1]/"tools/register-uow.ps1"
+        subkey=r"Software\UowRumTestClasses"
+        try:
+            subprocess.run(["powershell","-NoProfile","-ExecutionPolicy","Bypass","-File",str(script),
+                            "-Executable",sys.argv[1],"-RegistryRoot",f"HKCU:\\{subkey}"],check=True,timeout=30)
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,rf"{subkey}\.uow") as k:
+                assert winreg.QueryValue(k,"")=="UowRum.Project"
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,rf"{subkey}\UowRum.Project\shell\open\command") as k:
+                assert winreg.QueryValue(k,"")==f'"{Path(sys.argv[1]).resolve()}" "%1"'
+        finally:
+            subprocess.run(["powershell","-NoProfile","-Command",
+                            f"Remove-Item -LiteralPath 'HKCU:\\{subkey}' -Recurse -Force -ErrorAction SilentlyContinue"],
+                           timeout=15)

@@ -1,8 +1,11 @@
 [CmdletBinding(SupportsShouldProcess)]
-param([string]$Executable = (Join-Path $PSScriptRoot 'uowrum-desktop.exe'))
+param(
+    [string]$Executable = (Join-Path $PSScriptRoot 'uowrum-desktop.exe'),
+    [string]$RegistryRoot = 'HKCU:\Software\Classes'
+)
 $ErrorActionPreference = 'Stop'
 $exe = (Get-Item -LiteralPath $Executable).FullName
-$classes = 'HKCU:\Software\Classes'
+$classes = $RegistryRoot
 $id = 'UowRum.Project'
 if ($PSCmdlet.ShouldProcess($exe, 'Register .uow for the current Windows user')) {
     function Set-DefaultValue($key, $data) {
