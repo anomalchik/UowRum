@@ -53,37 +53,66 @@ Segmenter::~Segmenter()=default;
 std::vector<uint8_t> Segmenter::mask(Size size,std::span<const uint8_t> rgb,int orientation) {
     if (!size.width || !size.height || rgb.size()!=size_t(3)*size.width*size.height)
         throw std::invalid_argument("Invalid photo");
-    const cv::Mat photo(int(size.height),int(size.width),CV_8UC3,const_cast<uint8_t*>(rgb.data()));
-    cv::Mat small;
-    cv::resize(upright(photo,orientation),small,{side,side},0,0,cv::INTER_AREA);
-    if (!small.isContinuous()) small=small.clone();
-    auto input=ncnn::Mat::from_pixels(small.data,ncnn::Mat::PIXEL_RGB,side,side);
-    const float mean[3]{127.5f,127.5f,127.5f},scale[3]{1/255.f,1/255.f,1/255.f};
-    input.substract_mean_normalize(mean,scale);
-    auto run=impl->net.create_extractor();
-    ncnn::Mat output;
-    if (run.input("in0",input) || run.extract("out0",output) || output.w!=side || output.h!=side)
-        throw std::runtime_error("Network inference failed");
-    cv::Mat score(side,side,CV_32F,output.channel(0).data);
-    double lo,hi;
-    cv::minMaxLoc(score,&lo,&hi);
-    if (!std::isfinite(lo) || !std::isfinite(hi)) throw std::runtime_error("Invalid network output");
-    cv::Mat binary=score>(lo+hi)/2;
+    const cv::Mat raw(int(size.height),int(size.width),CV_8UC3,const_cast<uint8_t*>(rgb.data()));
+    const auto photo=upright(raw,orientation);
+    // Normalized score of one region, resized to the region.
+    auto infer=[&](const cv::Rect& region,bool mirror) {
+        cv::Mat small;
+        cv::resize(photo(region),small,{side,side},0,0,cv::INTER_AREA);
+        if (mirror) {cv::Mat t;cv::flip(small,t,1);small=t;}
+        auto input=ncnn::Mat::from_pixels(small.data,ncnn::Mat::PIXEL_RGB,side,side);
+        const float mean[3]{127.5f,127.5f,127.5f},scale[3]{1/255.f,1/255.f,1/255.f};
+        input.substract_mean_normalize(mean,scale);
+        auto run=impl->net.create_extractor();
+        ncnn::Mat output;
+        if (run.input("in0",input) || run.extract("out0",output) || output.w!=side || output.h!=side)
+            throw std::runtime_error("Network inference failed");
+        cv::Mat score=cv::Mat(side,side,CV_32F,output.channel(0).data).clone();
+        double lo,hi;
+        cv::minMaxLoc(score,&lo,&hi);
+        if (!std::isfinite(lo) || !std::isfinite(hi)) throw std::runtime_error("Invalid network output");
+        if (hi-lo<.2) score.setTo(0);
+        else score=(score-lo)/(hi-lo);
+        if (mirror) {cv::Mat t;cv::flip(score,t,1);score=t;}
+        return score;
+    };
+    auto score=[&](const cv::Rect& r) {
+        cv::Mat s=(infer(r,false)+infer(r,true))*.5;
+        return s;
+    };
     // Drop specks; keep separate parts comparable to the main one.
-    cv::Mat labels,stats,centres;
-    const int count=cv::connectedComponentsWithStats(binary,labels,stats,centres);
-    int largest=0;
-    for (int i=1;i<count;++i) largest=std::max(largest,stats.at<int>(i,cv::CC_STAT_AREA));
-    cv::Mat confidence=(score-lo)/std::max(1e-6,hi-lo);
-    for (int y=0;y<side;++y) for (int x=0;x<side;++x) {
-        const int id=labels.at<int>(y,x);
-        if (id && stats.at<int>(id,cv::CC_STAT_AREA)*20<largest) confidence.at<float>(y,x)=0;
-    }
-    auto raw=restore(confidence,orientation);
+    auto clean=[](cv::Mat& s) {
+        cv::Mat labels,stats,centres,binary=s>.5;
+        const int count=cv::connectedComponentsWithStats(binary,labels,stats,centres);
+        int largest=0;
+        for (int i=1;i<count;++i) largest=std::max(largest,stats.at<int>(i,cv::CC_STAT_AREA));
+        for (int y=0;y<s.rows;++y) for (int x=0;x<s.cols;++x) {
+            const int id=labels.at<int>(y,x);
+            if (id && stats.at<int>(id,cv::CC_STAT_AREA)*20<largest) s.at<float>(y,x)=0;
+        }
+        return largest;
+    };
+    const cv::Rect whole(0,0,photo.cols,photo.rows);
+    auto first=score(whole);
+    const int area=clean(first);
     cv::Mat full;
-    cv::resize(raw,full,photo.size(),0,0,cv::INTER_LINEAR);
-    cv::Mat result=full>.5;
-    if (hi-lo<.2) result.setTo(0);
+    cv::resize(first,full,photo.size(),0,0,cv::INTER_LINEAR);
+    if (area) {
+        // A closer look recovers details lost when the whole photo is reduced.
+        const auto box=cv::boundingRect(first>.5);
+        const double sx=double(photo.cols)/side,sy=double(photo.rows)/side;
+        const double pad=.3*std::max(box.width*sx,box.height*sy);
+        cv::Rect region(cv::Point(int(box.x*sx-pad),int(box.y*sy-pad)),
+                        cv::Point(int((box.x+box.width)*sx+pad),int((box.y+box.height)*sy+pad)));
+        region&=whole;
+        auto second=score(region);
+        if (clean(second)) {
+            cv::Mat fine,part=full(region);
+            cv::resize(second,fine,region.size(),0,0,cv::INTER_LINEAR);
+            cv::max(part,fine,part);
+        }
+    }
+    cv::Mat result=restore(full,orientation)>.5;
     return {result.begin<uint8_t>(),result.end<uint8_t>()};
 }
 Project segmentPhotos(Project project,const fs::path& output,const fs::path& model,Progress progress) {

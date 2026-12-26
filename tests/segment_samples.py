@@ -31,4 +31,4 @@ with tempfile.TemporaryDirectory() as td:
         assert mask.shape==truth.shape
         scores.append((mask&truth).sum()/(mask|truth).sum())
     print("IoU",[round(s,3) for s in scores],f"{seconds:.1f} s")
-    assert statistics.median(scores)>.9 and min(scores)>.6
+    assert statistics.median(scores)>.93 and min(scores)>.7
