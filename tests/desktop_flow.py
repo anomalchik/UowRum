@@ -117,7 +117,8 @@ with tempfile.TemporaryDirectory() as td:
     assert b"completed=4" in window(click(85,154),click(507,48))
     assert b"goal=6 completed=6" in window(click(1150,72),play,progress=6)
     with Image.open(root/"frame.png") as image:
-        assert all(image.getpixel((x,72))[:3]==(87,199,137) for x in (110,320,530,740,950,1150))
+        colors=[image.getpixel((x,72))[:3] for x in (110,320,530,740,950,1150)]
+        assert all(c==(87,199,137) for c in colors),colors
     data=config()
     assert data["runs"][-1]["id"]==surface["id"]
     assert data["runs"][-1]["status"]=="done" and data["runs"][-1]["source"]==dense["layers"][1]["id"]
@@ -166,3 +167,6 @@ with tempfile.TemporaryDirectory() as td:
     # Clearing temporary cache keeps the active layer usable and restores others on demand.
     cleaned=window(glb,menu,click(70,214),click(85,154))
     assert b"layers=4" in cleaned and b"completed=6" in cleaned
+    # Double-clicking stage 6 opens its quality dialog and persists changes into .uow.
+    window(click(1150,72),click(1150,72),click(462,381),click(838,538),menu,save)
+    assert config()["quality"]["texture"]==1024

@@ -21,6 +21,7 @@ struct Document {
     std::vector<bool> disabled;
     std::vector<Layer> layers;
     Json runs=Json::array();
+    Json quality=Json::object();
     unsigned revision{};
     std::vector<size_t> ids(const Images& input) const {
         std::vector<size_t> values;
@@ -98,6 +99,7 @@ struct Document {
             throw std::runtime_error("В архиве отсутствует снимок или маска");
         disabled=config.at("disabled").get<std::vector<bool>>();
         runs=config.at("runs");
+        quality=config.value("quality",Json::object());
         revision=config.value("revision",0u);
         for (auto& r:runs) {
             auto key=r.at("id").get<std::string>();
@@ -186,6 +188,7 @@ struct Document {
             if (view.mask) row["mask"]=add("masks",*view.mask);
         }
         Json doc{{"input",manifest},{"disabled",disabled},{"revision",revision},{"runs",runs},{"layers",Json::array()}};
+        if (!quality.empty()) doc["quality"]=quality;
         auto collect=[&](const fs::path& folder,const std::string& key) {
             if (!fs::is_directory(folder)) return;
             for (auto& e:fs::recursive_directory_iterator(folder)) if (!e.is_symlink() && e.is_regular_file()) {

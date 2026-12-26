@@ -66,7 +66,7 @@ component MenuText inherits Rectangle {
     name := Label { x: 10px; text: root.label; overflow: clip; }
     menu-hit := TouchArea { clicked => { Menus.opened=Menus.opened==root.label ? "" : root.label; } }
     if Menus.opened==root.label: Rectangle {
-        x: 0; y: 27px; width: 218px; height: 8px + 28px * root.entries.length;
+        x: 0; y: 27px; width: 248px; height: 8px + 28px * root.entries.length;
         Rectangle { background: #323438; border-width: 1px; border-color: #18191b; }
         for item[i] in root.entries: Rectangle {
             x: 4px; width: parent.width - 8px; height: 28px; y: 4px + i*28px;
@@ -206,7 +206,24 @@ export component Viewer inherits Window {
     callback open-file();
     callback command(int);
     in-out property <int> dialog;
+    in-out property <int> quality-step: 1;
+    in-out property <int> q-match: 1;
+    in-out property <bool> q-refine-focal: false;
+    in-out property <int> q-table-solver: 0;
+    in-out property <int> q-depth: 2;
+    in-out property <int> q-dense: 1;
+    in-out property <int> q-mesh: 1;
+    in-out property <bool> q-denoise: true;
+    in-out property <bool> q-photo-colors: true;
+    in-out property <int> q-texture: 1;
     in-out property <string> masks-dir;
+    callback quality-changed();
+    function open-quality(step: int) {
+        if !root.busy && root.running-step == 0 && step >= 1 && step <= 6 {
+            root.quality-step = step;
+            root.dialog = 6;
+        }
+    }
     in-out property <string> pattern: "{stem}_msk.png";
     in-out property <string> notice;
     in-out property <bool> reviewed;
@@ -266,12 +283,20 @@ export component Viewer inherits Window {
                     else if i==7 {root.show-pairs=true;}
                     else { root.side-size=264px; root.film-size=246px; root.info-size=236px; root.sidebar=true; root.film=true; root.right-side=false; }
                 } }
-            MenuText { label: "Обработка"; entries: [root.cancellable ? (root.running-step==0 ? "Отменить открытие" : "Стоп после этапа") : "Полный расчёт", "До плотного облака", "Сетка из облака", "До разреженного облака","Ограничить объём выделением"];
-                choose(i) => { if root.cancellable { root.cancel(); } else if i == 2 && root.editing && root.meshable { root.make-mesh(); }
+            MenuText { label: "Обработка"; entries: [
+                    root.cancellable ? (root.running-step==0 ? "Отменить открытие" : "Стоп после этапа") : "Полный расчёт",
+                    "До плотного облака", "Сетка из облака", "До разреженного облака", "Ограничить объём выделением",
+                    "Настройки: Сопоставление…", "Настройки: Разреженное облако…", "Настройки: Карты глубины…",
+                    "Настройки: Плотное облако…", "Настройки: Сетка…", "Настройки: Текстура и GLB…"];
+                choose(i) => {
+                    if i >= 5 { root.open-quality(i - 4); }
+                    else if root.cancellable { root.cancel(); }
+                    else if i == 2 && root.editing && root.meshable { root.make-mesh(); }
                     else if root.can-run && i == 3 { root.sparse-only(); }
-                    else if root.editing && i == 4 {root.action(34);}
+                    else if root.editing && i == 4 { root.action(34); }
                     else if root.can-run && i < 2 { if i == 1 { root.cloud-only(); } else { root.build(6); } }
-                    else { root.tip = "Проверьте снимки или выберите плотное облако проекта"; } } }
+                    else { root.tip = "Проверьте снимки или выберите плотное облако проекта"; }
+                } }
             MenuText { label: "Модель"; entries: ["Цвет / текстура","Рельеф","Точки","Основание → X = 0","Основание → Y = 0","Основание → Z = 0","Перевернуть опору","Применить выравнивание","Отменить / сбросить","Крупнейшая часть / все","Масштаб × 2","Масштаб ÷ 2","Экспорт GLB в папку проекта"];
                 choose(i) => { if i<3 {root.model-view(i);} else {root.action(17+i);} } }
             MenuText { label: "Снимок"; entries: ["Предыдущий","Следующий","Показать / скрыть маски","Включить / исключить","Маска: скрыть область","Маска: вернуть область","Отменить правку маски"];
@@ -336,8 +361,12 @@ export component Viewer inherits Window {
                     height: parent.height - 2px; background: #f3a241; border-radius: 1px;
                 }
             }
-            pick := TouchArea { enabled: !root.busy; clicked => {root.goal=i+1;}
-                changed has-hover => {root.tip=self.has-hover ? title : "";} }
+            pick := TouchArea {
+                enabled: !root.busy;
+                clicked => { root.goal = i + 1; }
+                double-clicked => { root.open-quality(i + 1); }
+                changed has-hover => { root.tip = self.has-hover ? title + "   ·   двойной щелчок — настройки" : ""; }
+            }
             if pick.has-hover && !root.busy: Rectangle {
                 y: 11px; height: 24px; width: min(parent.width,caption.preferred-width + 18px);
                 background: #1d1f22; border-radius: 3px; border-width: 1px; border-color: #5c626a;
@@ -745,6 +774,138 @@ export component Viewer inherits Window {
             Command { x: 20px; y: 78px; width: 152px; label: "Не сохранять"; activate => {root.action(44);} }
             Command { x: 196px; y: 78px; width: 100px; label: "Отмена"; activate => {root.dialog=0;} }
             Command { x: 304px; y: 78px; width: 136px; primary: true; label: "Сохранить…"; activate => {root.action(2);} }
+        }
+    }
+    if root.dialog==6: Rectangle {
+        z: 14;
+        background: #0007; TouchArea {}
+        Rectangle {
+            width: 560px; height: 320px; background: #2a2c30; border-color: #585b60; border-width: 1px;
+            Label { x: 22px; y: 14px; height: 26px; font-weight: 600; font-size: 16px;
+                text: "Настройки качества · " + root.stages[root.quality-step - 1]; }
+            HorizontalLayout {
+                x: 22px; y: 48px; width: 516px; height: 26px; spacing: 4px;
+                for n[i] in ["1 · Пары","2 · Разреж.","3 · Глубина","4 · Плотное","5 · Сетка","6 · Текстура"]: Rectangle {
+                    border-radius: 3px;
+                    background: root.quality-step==i+1 ? #395571 : st.has-hover ? #414448 : #232528;
+                    border-width: 1px; border-color: root.quality-step==i+1 ? #89b2da : #3e4146;
+                    Label { text: n; font-size: 11px; horizontal-alignment: center; }
+                    st := TouchArea { clicked => { root.quality-step = i + 1; } }
+                }
+            }
+            if root.quality-step==1 || root.quality-step==2: Rectangle {
+                x: 22px; y: 88px; width: 516px; height: 170px;
+                Label { y: 0; height: 24px; text: "Профиль признаков и поиска пар"; color: #c3ccda; }
+                HorizontalLayout {
+                    y: 28px; height: 30px; spacing: 8px;
+                    for t[i] in ["Быстрый","Стандартный (авто)","Высокий (RootSIFT)"]: Command {
+                        label: t; primary: root.q-match==i;
+                        activate => { root.q-match = i; root.quality-changed(); }
+                    }
+                }
+                if root.quality-step==1: Rectangle {
+                    y: 72px; height: 96px;
+                    Command { x: 0; y: 0; width: 254px;
+                        label: root.q-refine-focal ? "✓ Уточнять фокусное расстояние" : "Уточнять фокусное расстояние";
+                        primary: root.q-refine-focal;
+                        activate => { root.q-refine-focal = !root.q-refine-focal; root.quality-changed(); }
+                    }
+                    Label { y: 40px; height: 22px; text: "Решатель поворотного стола"; color: #c3ccda; }
+                    HorizontalLayout {
+                        y: 66px; height: 29px; spacing: 8px;
+                        for t[i] in ["Авто (гибрид)","Свободный","Жёсткий"]: Command {
+                            label: t; primary: root.q-table-solver==i;
+                            activate => { root.q-table-solver = i; root.quality-changed(); }
+                        }
+                    }
+                }
+                if root.quality-step==2: Text {
+                    y: 72px; width: 516px; height: 64px; color: #b5b8bd; font-size: 13px; wrap: word-wrap;
+                    text: "Разреженное облако формируется из опорных точек этапа сопоставления. Изменение профиля признаков пересчитает привязку и увеличит или уменьшит плотность облака.";
+                }
+            }
+            if root.quality-step==3: Rectangle {
+                x: 22px; y: 88px; width: 516px; height: 170px;
+                Label { y: 0; height: 24px; text: "Качество карт глубины"; color: #c3ccda; }
+                HorizontalLayout {
+                    y: 28px; height: 30px; spacing: 8px;
+                    for t[i] in ["Быстрое (640 px)","Среднее (PatchMatch)","Высокое (1600 px + тени)"]: Command {
+                        label: t; primary: root.q-depth==i;
+                        activate => { root.q-depth = i; root.quality-changed(); }
+                    }
+                }
+                Text {
+                    y: 74px; width: 516px; height: 64px; color: #b5b8bd; font-size: 13px; wrap: word-wrap;
+                    text: root.q-depth==0 ? "Быстрый проход до 640 px без PatchMatch. Подходит для черновой проверки сцены." :
+                          root.q-depth==1 ? "PatchMatch с учётом теней до 640 px. Сбалансировано по скорости и памяти." :
+                          "Подробный PatchMatch с учётом теней до 1600 px по длинной стороне. Максимальная детализация.";
+                }
+            }
+            if root.quality-step==4: Rectangle {
+                x: 22px; y: 88px; width: 516px; height: 170px;
+                Label { y: 0; height: 24px; text: "Слияние плотного облака"; color: #c3ccda; }
+                HorizontalLayout {
+                    y: 28px; height: 30px; spacing: 8px;
+                    for t[i] in ["Быстрое (640 px)","Подробное (до 1600 px)"]: Command {
+                        label: t; primary: root.q-dense==i;
+                        activate => { root.q-dense = i; root.quality-changed(); }
+                    }
+                }
+                Text {
+                    y: 74px; width: 516px; height: 64px; color: #b5b8bd; font-size: 13px; wrap: word-wrap;
+                    text: "Определяет детализацию объединения сохранённых карт глубины в плотное облако точек.";
+                }
+            }
+            if root.quality-step==5: Rectangle {
+                x: 22px; y: 88px; width: 516px; height: 170px;
+                Label { y: 0; height: 24px; text: "Построение поверхности"; color: #c3ccda; }
+                HorizontalLayout {
+                    y: 28px; height: 30px; spacing: 8px;
+                    for t[i] in ["Быстрая","Стандартная","Рельеф","TSDF"]: Command {
+                        label: t; primary: root.q-mesh==i;
+                        activate => { root.q-mesh = i; root.quality-changed(); }
+                    }
+                }
+                HorizontalLayout {
+                    y: 74px; height: 30px; spacing: 8px;
+                    Command { label: root.q-denoise ? "✓ Сглаживание" : "Сглаживание"; primary: root.q-denoise;
+                        activate => { root.q-denoise = !root.q-denoise; root.quality-changed(); } }
+                    Command { label: root.q-photo-colors ? "✓ Цвет вершин по фото" : "Цвет вершин по фото"; primary: root.q-photo-colors;
+                        activate => { root.q-photo-colors = !root.q-photo-colors; root.quality-changed(); } }
+                }
+                Text {
+                    y: 116px; width: 516px; height: 48px; color: #b5b8bd; font-size: 13px; wrap: word-wrap;
+                    text: root.q-mesh==0 ? "Равномерный шаг без адаптивного уточнения." :
+                          root.q-mesh==1 ? "Адаптивные локальные плоскости — рекомендуемый баланс качества и чистоты." :
+                          root.q-mesh==2 ? "Экспериментальный профиль рельефа: сохраняет мелкие выступы, возможен дополнительный шум." :
+                          "Объёмное слияние карт глубины TSDF.";
+                }
+            }
+            if root.quality-step==6: Rectangle {
+                x: 22px; y: 88px; width: 516px; height: 170px;
+                Label { y: 0; height: 24px; text: "Разрешение текстуры GLB"; color: #c3ccda; }
+                HorizontalLayout {
+                    y: 28px; height: 30px; spacing: 8px;
+                    for t[i] in ["1024 × 1024","2048 × 2048","4096 × 4096"]: Command {
+                        label: t; primary: root.q-texture==i;
+                        activate => { root.q-texture = i; root.quality-changed(); }
+                    }
+                }
+                Text {
+                    y: 74px; width: 516px; height: 64px; color: #b5b8bd; font-size: 13px; wrap: word-wrap;
+                    text: "Более высокое разрешение сохраняет мелкие детали текстуры, но увеличивает размер GLB и время запекания.";
+                }
+            }
+            Command { x: 22px; y: 274px; width: 130px; label: "По умолчанию";
+                activate => {
+                    if root.quality-step<=2 { root.q-match=1; root.q-refine-focal=false; root.q-table-solver=0; }
+                    else if root.quality-step==3 { root.q-depth=2; }
+                    else if root.quality-step==4 { root.q-dense=1; }
+                    else if root.quality-step==5 { root.q-mesh=1; root.q-denoise=true; root.q-photo-colors=true; }
+                    else { root.q-texture=1; }
+                    root.quality-changed();
+                } }
+            Command { x: 418px; y: 274px; width: 120px; primary: true; label: "Готово"; activate => { root.dialog = 0; } }
         }
     }
     if root.dialog==3: Rectangle {

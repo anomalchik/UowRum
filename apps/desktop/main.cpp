@@ -76,25 +76,33 @@ fs::path surfaceFrom(Document& job,Images p,fs::path poses,fs::path dense,fs::pa
         if (job.runs.back().at("stage")==5) job.store.restore("models",utf8(run.filename())+"/");
     }
     // A positive stage lets the UI start reading the restored preview.
-    stage=job.runs.back().at("stage")<5?5:6;
+    const auto& cfg=job.runs.back();
+    stage=cfg.at("stage")<5?5:6;
     MeshOptions surface;
     surface.excluded=std::move(excluded);
-    surface.adaptive=surface.denoise=surface.photoColors=true;
+    const int mq=cfg.value("meshQuality",1);
+    surface.adaptive=mq==1 || mq==2;
+    surface.relief=mq==2;
+    surface.tsdf=mq==3;
+    surface.denoise=cfg.value("denoise",true);
+    surface.photoColors=cfg.value("photoColors",true);
     surface.progress=stage.work(5);
-    if (job.runs.back().at("stage")<5) {
+    if (cfg.at("stage")<5) {
         reconstructMesh(*p,poses,dense,run/"mesh",surface);
         job.checkpoint(5,p,run);
     }
     if (cancel) return {};
     if (goal==5) return run;
     stage=6;
-    textureMesh(*p,poses,dense,run/"mesh",run/"export",2048,stage.work(6));
+    const size_t texSize=cfg.value("texture",2048);
+    textureMesh(*p,poses,dense,run/"mesh",run/"export",texSize,stage.work(6));
     job.checkpoint(6,p,run);
     job.trimScratch(run/"export/model.glb");
     return run;
 }
 fs::path reconstructProject(Document& job,Images p,fs::path run,int pause,StageProgress& stage,std::atomic<bool>& cancel) {
-    const auto completed=job.runs.back().at("stage").get<int>();
+    const auto& cfg=job.runs.back();
+    const auto completed=cfg.at("stage").get<int>();
     if (!completed) {
         if (!fs::create_directory(run)) throw std::runtime_error("Cannot create result folder");
         saveProject(*p,run/"input");
@@ -114,14 +122,18 @@ fs::path reconstructProject(Document& job,Images p,fs::path run,int pause,StageP
     const bool table=p->mode==Mode::turntable;
     if (completed<1) {
         stage=1;
-        PairOptions pairs{job.runs.back().value("pairWindow",5u),table};
-        const bool exhaustive=job.runs.back().value("pairWindow",5)==0;
+        PairOptions pairs{cfg.value("pairWindow",5u),table};
+        const bool exhaustive=cfg.value("pairWindow",5)==0;
         if (exhaustive) pairs.window.reset();
-        analyzeSeries(*p,pairs,masks,run/"pairs",exhaustive?MatchProfile::thorough:MatchProfile::standard,
+        const bool thorough=cfg.value("thorough",exhaustive);
+        analyzeSeries(*p,pairs,masks,run/"pairs",thorough?MatchProfile::thorough:MatchProfile::standard,
                       stage.work(1).range(0,.65));
         AlignOptions options;
         options.progress=stage.work(1).range(.65,1);
         options.guideMasks=masks;
+        options.refineFocal=cfg.value("refineFocal",false);
+        const int ts=cfg.value("tableSolver",0);
+        if (table) options.solver=ts==1?TableSolver::free:ts==2?TableSolver::constrained:TableSolver::hybrid;
         options.deferCloud=true;
         alignProject(*p,run/"pairs",run/"poses",options);
         stage.work(1)(1);
@@ -136,16 +148,20 @@ fs::path reconstructProject(Document& job,Images p,fs::path run,int pause,StageP
     }
     if (cancel) return {};
     if (pause==2) return run;
+    const bool detail=cfg.value("detail",true);
+    const bool patchmatch=cfg.value("patchmatch",true);
+    const bool shadows=cfg.value("shadows",true);
+    const bool denseDetail=cfg.value("denseDetail",detail);
     if (completed<3) {
         stage=3;
-        reconstructDense(*p,run/"poses",run/"dense",masks,true,false,false,true,true,DensePass::maps,stage.work(3));
+        reconstructDense(*p,run/"poses",run/"dense",masks,detail,false,false,patchmatch,shadows,DensePass::maps,stage.work(3));
         job.checkpoint(3,p,run);
     }
     if (cancel) return {};
     if (pause==3) return run;
     if (completed<4) {
         stage=4;
-        reconstructDense(*p,run/"poses",run/"dense",masks,true,false,false,true,true,DensePass::fusion,stage.work(4));
+        reconstructDense(*p,run/"poses",run/"dense",masks,denseDetail,false,false,patchmatch,shadows,DensePass::fusion,stage.work(4));
         job.checkpoint(4,p,run);
     }
     if (cancel) return {};
@@ -298,13 +314,38 @@ int main(int argc,char** argv) try {
         ui->set_frame({});
         ui->set_performance("");
     };
+    auto readQuality=[&]() -> Json {
+        const int tex[]{1024,2048,4096};
+        return {{"match",ui->get_q_match()},{"refineFocal",ui->get_q_refine_focal()},
+                {"tableSolver",ui->get_q_table_solver()},{"depth",ui->get_q_depth()},
+                {"dense",ui->get_q_dense()},{"mesh",ui->get_q_mesh()},
+                {"denoise",ui->get_q_denoise()},{"photoColors",ui->get_q_photo_colors()},
+                {"texture",tex[std::clamp(ui->get_q_texture(),0,2)]}};
+    };
+    auto applyQuality=[&](const Json& q) {
+        ui->set_q_match(q.value("match",1));
+        ui->set_q_refine_focal(q.value("refineFocal",false));
+        ui->set_q_table_solver(q.value("tableSolver",0));
+        ui->set_q_depth(q.value("depth",2));
+        ui->set_q_dense(q.value("dense",1));
+        ui->set_q_mesh(q.value("mesh",1));
+        ui->set_q_denoise(q.value("denoise",true));
+        ui->set_q_photo_colors(q.value("photoColors",true));
+        int tex=q.value("texture",2048);
+        ui->set_q_texture(tex<=1024?0:tex>=4096?2:1);
+    };
     bool refreshSteps=false;
+    ui->on_quality_changed([&]{
+        doc.quality=readQuality();
+        refreshSteps=true;
+    });
     auto install=[&](Document next,Registration poses) {
         shown=0;
         ui->set_goal(1);ui->set_completed(0);ui->set_stopped_step(0);refreshSteps=true;
         maskHistory.clear();
         ui->set_camera_scene(false);
         doc=std::move(next);project=doc.photos;
+        applyQuality(doc.quality);
         ++generation;ui->set_frame({});ui->set_photo(false);ui->set_tool(0);ui->set_performance("");
         ui->set_pending_base(false);preview.reset();selectedFaces.clear();
         workspace.reset(project,doc.disabled);
@@ -365,6 +406,7 @@ int main(int argc,char** argv) try {
     auto save=[&](fs::path dest) {
         if (!project) throw std::runtime_error("Сначала создайте проект");
         Document next=doc;
+        next.quality=readQuality();
         next.photos=project;next.disabled=workspace.excluded();
         // Selection and undo stacks belong to the viewer and can be very large.
         for (const auto& layer:layers.items) {
@@ -422,10 +464,31 @@ int main(int argc,char** argv) try {
                 output=local(directory,job.runs.back().at("id"));resume=true;
             }
         }
-        int window=project->mode==Mode::turntable?2:inputs.size()<=24?0:project->mode==Mode::environment?10:5;
+        const auto q=readQuality();
+        doc.quality=q;
+        const int qMatch=q.at("match"),qDepth=q.at("depth");
+        int baseWin=project->mode==Mode::turntable?2:project->mode==Mode::environment?10:5;
+        int window=project->mode==Mode::turntable?2:
+            qMatch==0?baseWin:
+            qMatch==2?(inputs.size()<=40?0:baseWin*2):
+            (inputs.size()<=24?0:baseWin);
+        bool thorough=qMatch==2 || (qMatch==1 && window==0);
+        bool depthDetail=qDepth>=2,depthPm=qDepth>=1,depthShadows=qDepth>=1;
+        bool denseDetail=q.at("dense").get<int>()>=1;
         if (!resume) job.runs.push_back({{"id",utf8(output.filename())},{"pipeline",2},{"stage",0},{"inputs",inputs},
-            {"revision",doc.revision},{"pairWindow",window},{"thorough",window==0},{"masks",count>0},
-            {"detail",true},{"patchmatch",true},{"shadows",true},{"texture",2048}});
+            {"revision",doc.revision},{"pairWindow",window},{"thorough",thorough},
+            {"refineFocal",q.at("refineFocal")},{"tableSolver",q.at("tableSolver")},{"masks",count>0},
+            {"detail",depthDetail},{"patchmatch",depthPm},{"shadows",depthShadows},{"denseDetail",denseDetail},
+            {"meshQuality",q.at("mesh")},{"denoise",q.at("denoise")},{"photoColors",q.at("photoColors")},
+            {"texture",q.at("texture")}});
+        else {
+            auto& cur=job.runs.back();
+            int st=cur.value("stage",0);
+            if (st<3) {cur["detail"]=depthDetail;cur["patchmatch"]=depthPm;cur["shadows"]=depthShadows;}
+            if (st<4) cur["denseDetail"]=denseDetail;
+            if (st<5) {cur["meshQuality"]=q.at("mesh");cur["denoise"]=q.at("denoise");cur["photoColors"]=q.at("photoColors");}
+            if (st<6) cur["texture"]=q.at("texture");
+        }
         const int completed=job.runs.back().value("stage",0);
         // Negative while restoring: do not preview files still being extracted.
         stage=resume?-(completed+1):1;
@@ -578,12 +641,17 @@ int main(int argc,char** argv) try {
         fromCloud=true;targetStep=goal;openingFile=false;meshQueued=false;cancel=false;stage=resume?-6:-5;
         ui->set_completed(resume?5:4);ui->set_stopped_step(0);
         snapshotJob();
+        const auto q=readQuality();
+        doc.quality=q;
         if (resume) {
             auto found=job.runs[resumeIndex];
+            found["texture"]=q.at("texture");
             job.runs.erase(job.runs.begin()+resumeIndex);
             job.runs.push_back(std::move(found));
         } else job.runs.push_back({{"id",utf8(output.filename())},{"pipeline",2},{"stage",4},{"source",source.id},{"revision",doc.revision},
-                            {"inputs",job.ids(source.input)},{"editRevision",source.edits.revision},{"texture",2048}});
+                            {"inputs",job.ids(source.input)},{"editRevision",source.edits.revision},
+                            {"meshQuality",q.at("mesh")},{"denoise",q.at("denoise")},{"photoColors",q.at("photoColors")},
+                            {"texture",q.at("texture")}});
         ui->set_busy(true);ui->set_tool(0);
         build=std::async(std::launch::async,surfaceFrom,std::ref(job),source.input,source.poses,source.dense,output,
                          source.edits.erased,goal,std::ref(stage),std::ref(cancel));
@@ -1196,7 +1264,8 @@ int main(int argc,char** argv) try {
                 std::cout<<"pan="<<ui->get_dx()<<","<<ui->get_dy()<<'\n';
                 std::cout<<"goal="<<ui->get_goal()<<" completed="<<ui->get_completed()<<" stopped="<<ui->get_stopped_step()<<'\n';
                 std::cout<<"camera_scene="<<ui->get_camera_scene()<<" pins="<<(ui->get_pins()?ui->get_pins()->row_count():0)<<'\n';
-                std::cout<<"dialog="<<ui->get_dialog()<<" notice="<<str(ui->get_notice())<<" message="<<str(ui->get_message())<<'\n';
+                std::cout<<"dialog="<<ui->get_dialog()<<" quality_step="<<ui->get_quality_step()
+                         <<" notice="<<str(ui->get_notice())<<" message="<<str(ui->get_message())<<'\n';
                 std::cout<<"registered="<<registration.cams.size()<<" pairs="<<(ui->get_pairs()?ui->get_pairs()->row_count():0)<<'\n';
                 if (project) for (size_t i=0;i<project->views.size();++i) {
                     auto row=*ui->get_shots()->row_data(i);
