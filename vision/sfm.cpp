@@ -142,11 +142,11 @@ void addFrame(Scene& s,const References& refs,const std::vector<Track>& tracks,s
     for (const auto& ref : refs[frame]) extend(s,s.points[ref.track],tracks[ref.track],frame);
 }
 SparseModel grow(Scene& s,const References& refs,const std::vector<Track>& tracks,bool refineFocal,
-                 const std::vector<Edge>& edges);
+                 const std::vector<Edge>& edges,Progress registration);
 }
 
 SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges,bool refineFocal,
-                        std::span<const Silhouette> masks) {
+                        std::span<const Silhouette> masks,Progress progress) {
     using namespace sfm;
     if (cameras.size()<2 || cameras.size()>500) throw std::invalid_argument("Expected 2 to 500 cameras");
     if (!masks.empty() && masks.size()!=cameras.size()) throw std::invalid_argument("Mask count mismatch");
@@ -185,7 +185,7 @@ SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges
         if (!fitsMask(s,s.anchor) || !fitsMask(s,s.second)) continue;
         if (std::count_if(s.points.begin(),s.points.end(),[](auto& p){return !p.inliers.empty();})<15)
             continue;
-        auto candidate=grow(s,refs,tracks,refineFocal,edges);
+        auto candidate=grow(s,refs,tracks,refineFocal,edges,progress.range(.05,.92));
         size_t count=0;
         for (size_t i=0;i<cameras.size();++i) if (candidate.poses[i]) {
             visited[i]=true;
@@ -261,7 +261,7 @@ void rebuild(Scene& s,const std::vector<Edge>& edges,SparseModel& result,bool re
     s=std::move(trial);
 }
 SparseModel grow(Scene& s,const References& refs,const std::vector<Track>& tracks,bool refineFocal,
-                 const std::vector<Edge>& edges) {
+                 const std::vector<Edge>& edges,Progress registration) {
     const auto& cameras=s.cameras;
     SparseModel result;
     result.seedA=s.anchor;
@@ -283,6 +283,7 @@ SparseModel grow(Scene& s,const References& refs,const std::vector<Track>& track
             if (!registerFrame(s,frame,refs[frame])) continue;
             addFrame(s,refs,tracks,frame);
             ++registered;
+            registration.count(registered,cameras.size());
             pending=progress=true;
             break;
         }

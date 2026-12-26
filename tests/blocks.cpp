@@ -15,6 +15,8 @@ int main() try {
     auto front=ur::renderPreview(mesh,129,127,0,0,1,false,false);
     auto moved=ur::renderPreview(mesh,129,127,0,0,3,false,true,90,90);
     if (!moved[63*129+64]) throw std::runtime_error("Pan must reveal offscreen points");
+    auto zoomed=ur::renderPreview(mesh,129,127,0,0,64,false,true,1910,1910);
+    if (!zoomed[63*129+64]) throw std::runtime_error("High zoom point preview mismatch");
     if (front[63*129+64]!=0xff0000ff || front[0]) throw std::runtime_error("Incorrect preview depth or bounds");
     std::vector<uint32_t> pixels(1025);
     try {

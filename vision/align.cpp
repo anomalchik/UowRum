@@ -173,6 +173,7 @@ void writeModel(const Project& project,const std::vector<Pinhole>& cameras,
             if (checkMasks) model.maskWarnings+=checkMask(item,model,pose,k,loadImage(v,true).mask);
         }
         poses.push_back(std::move(item));
+        options.progress(.8+.19*(i+1)/cameras.size());
     }
     auto landmarks=create(output/"landmarks.csv");
     landmarks<<"x,y,z\n";
@@ -221,7 +222,7 @@ void writeModel(const Project& project,const std::vector<Pinhole>& cameras,
     camerasFile.close();
 }
 }
-void buildSparseCloud(const Project& project,const fs::path& output) {
+void buildSparseCloud(const Project& project,const fs::path& output,Progress progress) {
     Csv landmarks(output/"landmarks.csv","x,y,z");
     std::vector<Point3> points;
     while (landmarks.next()) {
@@ -239,6 +240,7 @@ void buildSparseCloud(const Project& project,const fs::path& output) {
             throw std::runtime_error("Invalid landmark observation");
         samples[frame-1].emplace_back(id,pixel);
     }
+    progress(.05);
     for (size_t i=0;i<samples.size();++i) if (!samples[i].empty()) {
         const auto& v=project.views[i];
         auto image=loadImage(v,false);
@@ -248,12 +250,14 @@ void buildSparseCloud(const Project& project,const fs::path& output) {
             for (int c=0;c<3;++c) colors[id][c]+=image.rgb[3*(y*v.size.width+x)+c];
             ++colors[id][3];
         }
+        progress(.05+.85*(i+1)/samples.size());
     }
     auto cloud=create(output/"sparse.ply");
     cloud<<"ply\nformat ascii 1.0\nelement vertex "<<points.size()
          <<"\nproperty double x\nproperty double y\nproperty double z\n"
          <<"property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n";
     for (size_t i=0;i<points.size();++i) {
+        if (i%4096==0) progress(.9+.1*i/points.size());
         auto& p=points[i];
         if (!colors[i][3]) throw std::runtime_error("Missing landmark observations");
         cloud<<p.x<<' '<<p.y<<' '<<p.z;
@@ -261,6 +265,7 @@ void buildSparseCloud(const Project& project,const fs::path& output) {
         cloud<<'\n';
     }
     cloud.close();
+    progress(1);
 }
 SparseModel alignProject(const Project& project,const fs::path& matches,const fs::path& output,AlignOptions options) {
     if (fs::exists(output)) throw std::runtime_error("Choose a new result directory");
@@ -315,9 +320,11 @@ SparseModel alignProject(const Project& project,const fs::path& matches,const fs
     if (project.mode!=Mode::turntable && options.solver)
         throw std::invalid_argument("--solver requires a turntable project");
     auto edges=readEdges(project,matches,excluded,options.guideMasks);
+    options.progress(.1);
     auto result=project.mode==Mode::turntable?
-        alignTable(cameras,std::move(edges),refineFocal,masks,options.solver.value_or(TableSolver::hybrid)):
-        reconstruct(cameras,std::move(edges),refineFocal,masks);
+        alignTable(cameras,std::move(edges),refineFocal,masks,options.solver.value_or(TableSolver::hybrid),options.progress.range(.1,.8)):
+        reconstruct(cameras,std::move(edges),refineFocal,masks,options.progress.range(.1,.8));
+    options.progress(.8);
     for (auto& k : cameras) {
         k.fx*=result.focalScale;
         k.fy*=result.focalScale;

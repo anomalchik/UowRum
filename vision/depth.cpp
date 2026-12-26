@@ -537,7 +537,7 @@ struct MapList {
 MapList checkMaps(const fs::path&,const Json&,const std::vector<Camera>&);
 }
 DenseReport reconstructDense(const Project& project,const fs::path& alignment,const fs::path& out,bool masks,
-                             bool detail,bool slanted,bool guideDepth,bool patchmatch,bool shadows,DensePass pass) {
+                             bool detail,bool slanted,bool guideDepth,bool patchmatch,bool shadows,DensePass pass,Progress progress) {
     if (pass!=DensePass::fusion && fs::exists(out)) throw std::runtime_error("Choose a new dense directory");
     std::ifstream f(alignment/"cameras.json");
     const auto doc=Json::parse(f);
@@ -549,6 +549,8 @@ DenseReport reconstructDense(const Project& project,const fs::path& alignment,co
     std::vector<std::vector<bool>> used(cams.size());
     DenseReport result;
     Json skipped=Json::array();
+    const auto mapsProgress=progress.range(0,pass==DensePass::all?.8:1.);
+    const auto fusionProgress=progress.range(pass==DensePass::all?.8:0.,1.);
     if (pass==DensePass::fusion) {
         std::ifstream input(out/"maps.json");
         const auto meta=Json::parse(input);
@@ -580,6 +582,7 @@ DenseReport reconstructDense(const Project& project,const fs::path& alignment,co
             } catch (const UnsupportedView& e) {
                 skipped.push_back({{"frame",i+1},{"reason",e.what()}});
             }
+            mapsProgress.count(i+1,cams.size());
         }
     }
     if (result.maps<2) throw std::runtime_error("Not enough depth maps for fusion");
@@ -598,6 +601,7 @@ DenseReport reconstructDense(const Project& project,const fs::path& alignment,co
     properties(cloud);
     // Stream one reference and at most three neighbors. Only usage bits persist.
     for (size_t i=0;i<cams.size();++i) {
+        fusionProgress.count(i,cams.size());
         if (!reports[i].valid) continue;
         const auto& report=reports[i];
         const auto z=readDepth(folder(i)/"depth.pfm",report.size);
@@ -638,6 +642,7 @@ DenseReport reconstructDense(const Project& project,const fs::path& alignment,co
                    {"skipped",skipped},{"use_masks",masks},{"detail",detail},{"slanted",slanted},{"shadows",shadows},
                   {"guide_depth",guideDepth},{"patchmatch",patchmatch}}.dump(2)<<'\n';
     summary.close();
+    fusionProgress(1);
     return result;
 }
 
@@ -772,7 +777,7 @@ struct GapIndex {
 }
 
 TextureReport textureMesh(const Project& project,const fs::path& alignment,const fs::path& dense,
-                          const fs::path& mesh,const fs::path& out,size_t resolution) {
+                          const fs::path& mesh,const fs::path& out,size_t resolution,Progress progress) {
     if (resolution<256 || resolution>4096 || !std::has_single_bit(resolution) || fs::exists(out))
         throw std::invalid_argument("Choose a new directory and a power of two from 256 to 4096");
     std::ifstream cameras(alignment/"cameras.json"),summary(dense/"dense.json");
@@ -785,7 +790,7 @@ TextureReport textureMesh(const Project& project,const fs::path& alignment,const
         auto z=readDepth(dense/("frame-"+std::to_string(i+1))/"depth.pfm",cams[i].k.size);
         for (auto d:z) if (!(d>=0 && std::isfinite(d))) throw std::runtime_error("Invalid depth map");
         return z;
-    },meta.value("use_masks",false),mesh,out,uint32_t(resolution));
+    },meta.value("use_masks",false),mesh,out,uint32_t(resolution),progress);
 }
 
 MeshReport reconstructMesh(const Project& project,const fs::path& alignment,const fs::path& dense,
@@ -819,6 +824,7 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
         return z;
     };
     double step=options.voxel;
+    const auto& progress=options.progress;
     if (step==0) {
         std::vector<double> scales;
         for (auto i:maps) {
@@ -839,6 +845,7 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
         std::unordered_map<Cell,size_t,CellHash> bins;
         std::string row;
         for (size_t i=0;i<count;++i) {
+            if (i%8192==0) progress(.05+.15*i/count);
             V rgb;
             const auto p=readVertex(input,row,&rgb);
             if (!options.excluded.empty() && options.excluded[i]) continue;
@@ -859,6 +866,7 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
     }
     for (auto& s:samples) { s.point/=double(s.count); s.color/=double(s.count); }
     surface::DepthInput inputMaps{cams,maps,depths};
+    size_t oriented=0;
     for (auto i:maps) {
         auto z=depths(i);
         const auto& a=cams[i];
@@ -878,6 +886,7 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
             if (!(x>=0 && y>=0 && x<k.size.width && y<k.size.height)) continue;
             if (std::abs(z[size_t(y)*k.size.width+size_t(x)]-p[2])<.004*p[2]) s.direction+=direction;
         }
+        progress(.2+.2*++oriented/maps.size());
     }
     std::erase_if(samples,[](const auto& s){return cv::norm(s.direction)<1e-8;});
     for (auto& s:samples) { s.direction=cv::normalize(s.direction); s.point/=step; }
@@ -886,6 +895,7 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
         // Keep only the three best depth-supported projections per vertex.
         struct Pick { float score{}; cv::Vec3b rgb{}; };
         std::vector<std::array<Pick,3>> best(vertices.size());
+        size_t painted=0;
         for (auto i:maps) {
             const auto& c=cams[i];
             const auto& k=c.k;
@@ -909,6 +919,7 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
                 auto worst=std::min_element(picks.begin(),picks.end(),[](auto a,auto b){return a.score<b.score;});
                 if (score>worst->score) *worst={score,rgb.at<cv::Vec3b>(int(y),int(x))};
             }
+            progress(.8+.18*++painted/maps.size());
         }
         size_t changed=0;
         for (size_t j=0;j<vertices.size();++j) {
@@ -930,6 +941,7 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
         }
     }
     const auto result=surface::extract(samples,step,options,out/"mesh.ply",paint,inputMaps);
+    progress(1);
     auto report=outputFile(out/"mesh.json");
     report<<Json{{"schema",1},{"points",count-removed},{"excluded",removed},{"samples",samples.size()},{"maps",maps.size()},
         {"verified_poses",verified},{"voxel",step},{"min_faces",options.minFaces},

@@ -236,7 +236,7 @@ std::vector<uint32_t> renderPreview(const PreviewMesh& mesh,uint32_t w,uint32_t 
                                     float yaw,float pitch,float zoom,bool shaded,bool points,float dx,float dy) {
     const size_t n=mesh.vertices.size(),m=mesh.triangles.size();
     if (!n || n>2000000 || m>3000000 || !w || !h || w>2048 || h>2048 ||
-        !std::isfinite(yaw) || !std::isfinite(pitch) || !std::isfinite(dx) || !std::isfinite(dy) || !(zoom>0 && zoom<=5))
+        !std::isfinite(yaw) || !std::isfinite(pitch) || !std::isfinite(dx) || !std::isfinite(dy) || !(zoom>0 && zoom<=(points?64:5)))
         throw std::invalid_argument("Invalid preview dimensions");
     for (auto f:mesh.triangles) for (auto i:f) if (i>=n) throw std::invalid_argument("Bad preview index");
     for (auto p:mesh.vertices) if (!(p.x*p.x+p.y*p.y+p.z*p.z<=1.01f))

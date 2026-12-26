@@ -1,5 +1,6 @@
 #pragma once
 #include <uowrum/project.hpp>
+#include <uowrum/progress.hpp>
 #include <array>
 #include <span>
 
@@ -54,15 +55,16 @@ struct AlignOptions {
     bool refineFocal=false,checkMasks=false,guideMasks=false;
     std::optional<fs::path> excludePairs;
     bool deferCloud=false;
+    Progress progress;
 };
 struct Silhouette {
     static constexpr size_t side=256;
     std::array<uint8_t,side*side> pixels{};
 };
 SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges,bool refineFocal=false,
-                        std::span<const Silhouette> masks={});
+                        std::span<const Silhouette> masks={},Progress progress={});
 SparseModel alignProject(const Project&,const fs::path& matches,const fs::path& output,AlignOptions options={});
-void buildSparseCloud(const Project&,const fs::path& alignment);
+void buildSparseCloud(const Project&,const fs::path& alignment,Progress progress={});
 void calibrate(const Project&,const fs::path& alignment,const fs::path& output);
 void subtractBackground(Project,const fs::path& output,const std::optional<fs::path>& empty);
 }

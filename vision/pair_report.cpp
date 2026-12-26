@@ -108,7 +108,7 @@ PairReport analyzePair(const Project& project,size_t first,size_t second,bool us
 }
 
 SeriesReport analyzeSeries(const Project& project,PairOptions options,bool useMasks,
-                           const fs::path& output,MatchProfile profile) {
+                           const fs::path& output,MatchProfile profile,Progress progress) {
     const auto count=project.views.size();
     if (count<2 || count>500) throw std::invalid_argument("Expected 2 to 500 frames");
     if (options.closedLoop && !options.window)
@@ -119,6 +119,7 @@ SeriesReport analyzeSeries(const Project& project,PairOptions options,bool useMa
     for (const auto& view : project.views) {
         auto input=loadImage(view,useMasks);
         views.push_back(sift(view.size,input.rgb,input.mask,profile));
+        progress(.4*views.size()/count);
     }
     if (!fs::create_directories(output)) throw std::runtime_error("Output directory exists");
     std::ofstream summary(output/"pairs.csv",std::ios::binary);
@@ -128,6 +129,9 @@ SeriesReport analyzeSeries(const Project& project,PairOptions options,bool useMa
     summary<<"frame1,frame2,features1,features2,mutual,f_inliers,h_inliers,status\n";
     observations<<"frame1,frame2,id1,id2,x1,y1,x2,y2,f_inlier,h_inlier\n"<<std::setprecision(12);
     SeriesReport report;
+    const auto total=progress.notify?visitPairs(count,options,[](CandidatePair){return true;}):0;
+    const auto matching=progress.range(.4,1);
+    size_t processed=0;
     withMatcher([&](const MatchFunction& match){
         report.pairs=visitPairs(count,options,[&](CandidatePair pair){
             const auto i=pair.first,j=pair.second;
@@ -149,6 +153,7 @@ SeriesReport analyzeSeries(const Project& project,PairOptions options,bool useMa
                             <<p.x<<','<<p.y<<','<<q.x<<','<<q.y<<','
                             <<m.fundamental<<','<<m.homography<<'\n';
             }
+            matching.count(++processed,total);
             return true;
         });
     });

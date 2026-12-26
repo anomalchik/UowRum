@@ -2,6 +2,7 @@
 #include <uowrum/project.hpp>
 #include <uowrum/matching.hpp>
 #include <uowrum/pairs.hpp>
+#include <uowrum/progress.hpp>
 
 namespace ur {
 struct PairReport {
@@ -15,5 +16,5 @@ struct SeriesReport {
     size_t pairs=0,epipolar=0,planar=0,insufficient=0;
 };
 SeriesReport analyzeSeries(const Project&,PairOptions,bool useMasks,const fs::path& output,
-                           MatchProfile profile=MatchProfile::standard);
+                           MatchProfile profile=MatchProfile::standard,Progress progress={});
 }

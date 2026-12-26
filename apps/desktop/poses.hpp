@@ -6,6 +6,8 @@ struct Registration {
     Json cams=Json::array();
     std::vector<size_t> ids;
     fs::path poses;
+    double cameraRadius=0;
+    double markerDepth=0;
     bool stale=false;
     void load(Viewer& ui,Workspace& workspace,Images photos,fs::path path,std::vector<size_t> inputs,bool outdated=false) {
         poses=path;ids=std::move(inputs);stale=outdated;
@@ -40,6 +42,21 @@ struct Registration {
             }
         }
         ui.set_pairs(std::make_shared<Rows<Field>>(std::move(pairs)));
+        auto rig=cameraScene();
+        cameraRadius=cams.empty()?0:rig->radius;
+        markerDepth=.14*cameraRadius;
+        if (cams.size()>2) {
+            std::vector<float> spacing;
+            for (const auto& a:rig->vertices) {
+                float nearest=2;
+                for (const auto& b:rig->vertices) if (&a!=&b)
+                    nearest=std::min(nearest,std::hypot(a.x-b.x,a.y-b.y,a.z-b.z));
+                spacing.push_back(nearest);
+            }
+            auto mid=spacing.begin()+spacing.size()/2;
+            std::nth_element(spacing.begin(),mid,spacing.end());
+            markerDepth=cameraRadius*std::clamp(.55*(*mid),.06,.14);
+        }
         workspace.poses(state);
     }
     void restore(Viewer& ui,Workspace& workspace,Document& doc) {
@@ -73,6 +90,32 @@ struct Registration {
         for (auto& v:scene->vertices) {v.x/=scene->radius;v.y/=scene->radius;v.z/=scene->radius;}
         return scene;
     }
+    float frameSparse(PreviewMesh& cloud) const {
+        if (cams.size()<2 || cameraRadius<1e-6 || cloud.vertices.empty() || cloud.radius<2*cameraRadius) return 1;
+        // Keep isolated triangulation outliers from shrinking the entire camera rig.
+        const auto rig=cameraScene();
+        const auto offset=[&](const PreviewVertex& v){
+            return std::array<double,3>{v.x*cloud.radius+cloud.center[0]-rig->center[0],
+                                        v.y*cloud.radius+cloud.center[1]-rig->center[1],
+                                        v.z*cloud.radius+cloud.center[2]-rig->center[2]};
+        };
+        double radius=0;
+        size_t nearby=0;
+        for (auto& v:cloud.vertices) {
+            auto [x,y,z]=offset(v);
+            double distance=std::hypot(x,y,z);
+            radius=std::max(radius,distance);
+            if (distance<=cameraRadius) ++nearby;
+        }
+        // A distant scene photographed from a small baseline should still fit the object.
+        if (nearby*5<cloud.vertices.size()) return 1;
+        for (auto& v:cloud.vertices) {
+            auto [x,y,z]=offset(v);
+            v.x=float(x/radius);v.y=float(y/radius);v.z=float(z/radius);
+        }
+        cloud.center=rig->center;cloud.radius=radius;
+        return float(std::clamp(radius/cameraRadius,1.,64.));
+    }
     void project(Viewer& ui,const PreviewMesh& model,const fs::path& layer) const {
         std::vector<CameraPin> pins;
         Projection p(ui.get_yaw(),ui.get_pitch());
@@ -90,11 +133,16 @@ struct Registration {
                 return std::array<float,2>{float(x),float(y)};
             };
             auto a=project(0,0,0);
-            double z=model.radius*.12;
-            double u=z*camera.value("width",1.)/(2*std::max(1.,camera.value("fx",1.)));
-            auto b=project(-u,0,z),c=project(u,0,z);
-            if (std::hypot(b[0]-c[0],b[1]-c[1])<3) {b=project(0,-u,z);c=project(0,u,z);}
-            pins.push_back({a[0],a[1],b[0],b[1],c[0],c[1],camera.at("index").get<int>()});
+            const double z=cameraRadius>1e-6?markerDepth:model.radius*.14;
+            const double width=camera.value("width",1.),height=camera.value("height",1.);
+            const double sx=z/std::max(1.,camera.value("fx",1.)),sy=z/std::max(1.,camera.value("fy",1.));
+            const double left=-(camera.value("cx",(width-1)/2)+.5)*sx,right=left+width*sx;
+            const double top=-(camera.value("cy",(height-1)/2)+.5)*sy,bottom=top+height*sy;
+            auto b=project(left,top,z),c=project(right,top,z);
+            auto d=project(right,bottom,z),e=project(left,bottom,z);
+            auto up=project((left+right)/2,top-.22*height*sy,z);
+            pins.push_back({a[0],a[1],b[0],b[1],c[0],c[1],d[0],d[1],e[0],e[1],
+                            up[0],up[1],camera.at("index").get<int>()});
         }
         ui.set_pins(std::make_shared<Rows<CameraPin>>(std::move(pins)));
     }

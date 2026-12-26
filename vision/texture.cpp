@@ -75,8 +75,14 @@ struct Layout {
     std::vector<uint32_t> original,indices;
     uint32_t charts{};
 };
-Layout unwrap(const Geometry& g,uint32_t size) {
+Layout unwrap(const Geometry& g,uint32_t size,Progress progress) {
     std::unique_ptr<xatlas::Atlas,decltype(&xatlas::Destroy)> atlas(xatlas::Create(),xatlas::Destroy);
+    if (progress.notify) xatlas::SetProgressCallback(atlas.get(),[](xatlas::ProgressCategory category,int percent,void* data){
+        constexpr double boundary[]={0,.05,.65,.95,1};
+        const auto i=static_cast<size_t>(category);
+        (*static_cast<Progress*>(data))(std::lerp(boundary[i],boundary[i+1],percent/100.));
+        return true;
+    },&progress);
     xatlas::MeshDecl d;
     d.vertexCount=uint32_t(g.points.size());
     d.vertexPositionData=g.points.front().position.val;
@@ -113,8 +119,9 @@ Layout unwrap(const Geometry& g,uint32_t size) {
 struct Pick { double score{}; size_t view{}; };
 using Picks=std::array<Pick,3>;
 std::vector<Picks> select(const Geometry& g,const std::vector<Camera>& cams,
-                          const std::vector<size_t>& maps,const DepthReader& depths) {
+                          const std::vector<size_t>& maps,const DepthReader& depths,Progress progress) {
     std::vector<Picks> choices(g.points.size());
+    size_t processed=0;
     for (size_t i:maps) {
         auto& cam=cams[i];
         const auto& k=cam.k;
@@ -134,6 +141,7 @@ std::vector<Picks> select(const Geometry& g,const std::vector<Camera>& cams,
             auto worst=std::min_element(list.begin(),list.end(),[](auto a,auto b){return a.score<b.score;});
             if (worst->score<s) *worst={s,i};
         }
+        progress.count(++processed,maps.size());
     }
     for (auto& list:choices) {
         double sum=0;
@@ -166,12 +174,13 @@ uint8_t srgb(double x) {
 struct Work { uint32_t face; cv::Vec3f weights; };
 std::vector<uint8_t> paint(const Project& project,const std::vector<Camera>& cams,
                            const std::vector<size_t>& maps,const DepthReader& depths,bool masks,
-                           const Geometry& g,const Layout& layout,int size,TextureReport& report) {
-    const auto picks=select(g,cams,maps,depths);
+                           const Geometry& g,const Layout& layout,int size,TextureReport& report,Progress progress) {
+    const auto picks=select(g,cams,maps,depths,progress.range(0,.2));
     std::vector<std::vector<Work>> jobs(cams.size());
     std::vector<cv::Vec4f> accum(size*size);
     std::vector<int> owner(size*size,-1);
     for (uint32_t i=0;i<g.faces.size();++i) {
+        if (i%4096==0) progress(.2+.1*i/g.faces.size());
         const auto& f=g.faces[i];
         raster(layout,i,size,[&](int k,V){owner[k]=int(i);});
         for (int j=0;j<3;++j) for (const auto& a:picks[f[j]]) if (a.score>0) {
@@ -182,7 +191,9 @@ std::vector<uint8_t> paint(const Project& project,const std::vector<Camera>& cam
     }
     std::array<double,256> lut;
     for (int j=0;j<256;++j) lut[j]=linear(j);
+    size_t processed=0;
     for (auto i:maps) {
+        progress(.3+.6*processed++/maps.size());
         if (jobs[i].empty()) continue;
         const auto& view=project.views[i];
         auto image=loadImage(view,masks);
@@ -223,6 +234,7 @@ std::vector<uint8_t> paint(const Project& project,const std::vector<Camera>& cam
     std::vector<uint8_t> rgb(size*size*3);
     std::vector<int> boundary;
     for (size_t i=0;i<g.faces.size();++i) {
+        if (i%4096==0) progress(.9+.1*i/g.faces.size());
         raster(layout,i,size,[&](int k,V b) {
             if (owner[k]!=int(i)) return;
             ++report.texels;
@@ -370,13 +382,15 @@ PreviewMesh loadPreview(const fs::path& ply,bool fullCloud) {
 }
 
 TextureReport bake(const Project& project,const std::vector<Camera>& cams,const std::vector<size_t>& maps,
-                   const DepthReader& depths,bool masks,const fs::path& mesh,const fs::path& out,uint32_t size) {
+                   const DepthReader& depths,bool masks,const fs::path& mesh,const fs::path& out,uint32_t size,Progress progress) {
     const auto g=load(mesh,maps.size());
-    auto layout=unwrap(g,size);
+    auto layout=unwrap(g,size,progress.range(.02,.4));
     TextureReport report{g.faces.size()};
-    auto rgb=paint(project,cams,maps,depths,masks,g,layout,int(size),report);
+    auto rgb=paint(project,cams,maps,depths,masks,g,layout,int(size),report,progress.range(.4,.93));
+    progress(.93);
     if (!fs::create_directories(out)) throw std::runtime_error("Texture directory exists");
     writePng(out/"texture.png",{size,size},rgb,3);
+    progress(.97);
     writeGlb(out,g,layout);
     std::ofstream file(out/"texture.json");
     file.exceptions(std::ios::badbit|std::ios::failbit);
@@ -385,6 +399,7 @@ TextureReport bake(const Project& project,const std::vector<Camera>& cams,const 
                {"fallback_texels",report.texels-report.photographic},{"use_masks",masks},
                {"metric_scale_known",false},{"metres_per_unit",1},{"axes","X,-Y,-Z"}}.dump(2)<<'\n';
     file.close();
+    progress(1);
     return report;
 }
 }

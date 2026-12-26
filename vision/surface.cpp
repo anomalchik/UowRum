@@ -424,7 +424,10 @@ MeshReport extract(const std::vector<Sample>& samples,double voxel,const MeshOpt
     std::vector<Node> detail(adaptive?grid.size():0),broad(detail.size());
     std::vector<Node> local(options.relief?grid.size():0);
     std::vector<Node> outer(options.multiscale?grid.size():0);
+    size_t processed=0;
+    const auto extraction=options.progress.range(.42,.75);
     for (const auto& [block,ids]:blocks) {
+        extraction.count(processed++,blocks.size());
         if (ids.size()<4) continue;
         std::fill(grid.begin(),grid.end(),Node{});
         std::fill(detail.begin(),detail.end(),Node{});

@@ -172,7 +172,7 @@ bool constrain(SparseModel& model,std::span<const Pinhole> k,const std::vector<T
 }
 
 SparseModel alignTable(std::span<const Pinhole> k,std::vector<Edge> edges,bool focal,
-                       std::span<const Silhouette> masks,TableSolver solver) {
+                       std::span<const Silhouette> masks,TableSolver solver,Progress progress) {
     TableReport report;
     std::set<Feature> stationary,validation;
     std::vector<Track> held;
@@ -189,13 +189,13 @@ SparseModel alignTable(std::span<const Pinhole> k,std::vector<Edge> edges,bool f
     }
     if (moving<16) throw std::runtime_error("BACKGROUND_LOCK: insufficient object motion");
     removeFeatures(edges,stationary);
-    auto fit=[&](auto links){return reconstruct(k,std::move(links),focal,masks);};
-    auto model=fit(edges);
+    const bool validate=solver==TableSolver::hybrid && held.size()>=10;
+    auto model=reconstruct(k,edges,focal,masks,progress.range(0,validate?.45:.9));
     report.reason="FREE";
-    if (solver==TableSolver::hybrid && held.size()>=10) {
+    if (validate) {
         removeFeatures(edges,validation);
         try {
-            auto trial=fit(std::move(edges));
+            auto trial=reconstruct(k,std::move(edges),focal,masks,progress.range(.45,.9));
             bool same=true;
             for (size_t i=0;i<k.size();++i) if (model.poses[i] && !trial.poses[i]) same=false;
             if (!same) report.reason="LOST_VALIDATION_FRAMES";

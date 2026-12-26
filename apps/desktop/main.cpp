@@ -54,12 +54,28 @@ Model demo() {
     }
     return mesh;
 }
+// Publish step and fraction together so a new segment never inherits the previous fill.
+struct StageProgress {
+    struct State { int step,permille; };
+    std::atomic<State> state{State{}};
+    void operator=(int step) { state.store({step,0}); }
+    Progress work(int step) {
+        return {[this,step](double value){
+            // Reserve the last few percent for writing and verifying the checkpoint.
+            State next{step,int(value*970)};
+            auto current=state.load();
+            while (current.step==step && current.permille<next.permille &&
+                   !state.compare_exchange_weak(current,next)) {}
+        }};
+    }
+};
 fs::path surfaceFrom(Document& job,Images p,fs::path poses,fs::path dense,fs::path run,std::vector<bool> excluded,int goal,
-                     std::atomic<int>& stage,std::atomic<bool>& cancel) {
+                     StageProgress& stage,std::atomic<bool>& cancel) {
     stage=job.runs.back().at("stage")<5?5:6;
     MeshOptions surface;
     surface.excluded=std::move(excluded);
     surface.adaptive=surface.denoise=surface.photoColors=true;
+    surface.progress=stage.work(5);
     if (job.runs.back().at("stage")<5) {
         reconstructMesh(*p,poses,dense,run/"mesh",surface);
         job.checkpoint(5,p,run);
@@ -67,11 +83,11 @@ fs::path surfaceFrom(Document& job,Images p,fs::path poses,fs::path dense,fs::pa
     if (cancel) return {};
     if (goal==5) return run;
     stage=6;
-    textureMesh(*p,poses,dense,run/"mesh",run/"export",2048);
+    textureMesh(*p,poses,dense,run/"mesh",run/"export",2048,stage.work(6));
     job.checkpoint(6,p,run);
     return run;
 }
-fs::path reconstructProject(Document& job,Images p,fs::path run,int pause,std::atomic<int>& stage,std::atomic<bool>& cancel) {
+fs::path reconstructProject(Document& job,Images p,fs::path run,int pause,StageProgress& stage,std::atomic<bool>& cancel) {
     const auto completed=job.runs.back().at("stage").get<int>();
     if (!completed) {
         if (!fs::create_directory(run)) throw std::runtime_error("Cannot create result folder");
@@ -89,32 +105,35 @@ fs::path reconstructProject(Document& job,Images p,fs::path run,int pause,std::a
         PairOptions pairs{table?2u:5u,table};
         const bool exhaustive=job.runs.back().value("pairWindow",5)==0;
         if (exhaustive) pairs.window.reset();
-        analyzeSeries(*p,pairs,masks,run/"pairs",exhaustive?MatchProfile::thorough:MatchProfile::standard);
+        analyzeSeries(*p,pairs,masks,run/"pairs",exhaustive?MatchProfile::thorough:MatchProfile::standard,
+                      stage.work(1).range(0,.65));
         AlignOptions options;
+        options.progress=stage.work(1).range(.65,1);
         options.guideMasks=masks;
         options.deferCloud=true;
         alignProject(*p,run/"pairs",run/"poses",options);
+        stage.work(1)(1);
         job.checkpoint(1,p,run);
     }
     if (cancel) return {};
     if (pause==1) return run;
     if (completed<2) {
         stage=2;
-        buildSparseCloud(*p,run/"poses");
+        buildSparseCloud(*p,run/"poses",stage.work(2));
         job.checkpoint(2,p,run);
     }
     if (cancel) return {};
     if (pause==2) return run;
     if (completed<3) {
         stage=3;
-        reconstructDense(*p,run/"poses",run/"dense",masks,true,false,false,true,true,DensePass::maps);
+        reconstructDense(*p,run/"poses",run/"dense",masks,true,false,false,true,true,DensePass::maps,stage.work(3));
         job.checkpoint(3,p,run);
     }
     if (cancel) return {};
     if (pause==3) return run;
     if (completed<4) {
         stage=4;
-        reconstructDense(*p,run/"poses",run/"dense",masks,true,false,false,true,true,DensePass::fusion);
+        reconstructDense(*p,run/"poses",run/"dense",masks,true,false,false,true,true,DensePass::fusion,stage.work(4));
         job.checkpoint(4,p,run);
     }
     if (cancel) return {};
@@ -151,7 +170,7 @@ int main(int argc,char** argv) try {
     std::map<size_t,std::vector<std::optional<fs::path>>> maskHistory;
     Images project;
     fs::path directory,snapshot,output;
-    std::atomic<int> stage{};
+    StageProgress stage;
     std::atomic<bool> cancel{};
     bool meshQueued=false,openingFile=false;
     std::future<fs::path> build;
@@ -223,8 +242,11 @@ int main(int argc,char** argv) try {
         ui->set_pending_base(false);
         ui->set_tool(0);
         cloud.reset();
+        float sparseZoom=1;
         if (m->triangles.empty()) {
             cloud=m;
+            if (layers.items.at(layers.active).file==registration.poses/"sparse.ply")
+                sparseZoom=registration.frameSparse(*cloud);
             model=layers.items.at(layers.active).edits.preview(*cloud);
         } else {
             original=model=std::move(m);
@@ -245,7 +267,8 @@ int main(int argc,char** argv) try {
                 }
                 radius=std::max(radius,std::sqrt(sum));
             }
-            ui->set_zoom(float(std::max(.25,cloud->radius/radius)));
+            ui->set_zoom(float(std::max(.25,sparseZoom*cloud->radius/radius)));
+            if (!registration.cams.empty()) {ui->set_yaw(.25f);ui->set_pitch(-.84f);}
         }
     };
     auto browse=[&](int dir) {
@@ -494,7 +517,7 @@ int main(int argc,char** argv) try {
             if (!fs::create_directory(output,ec)) {error(std::runtime_error("Не удалось создать каталог сетки"));return;}
         }
         fromCloud=true;targetStep=goal;openingFile=false;meshQueued=false;cancel=false;stage=resume?6:5;
-        ui->set_completed(stage.load()-1);ui->set_stopped_step(0);
+        ui->set_completed(stage.state.load().step-1);ui->set_stopped_step(0);
         snapshotJob();
         if (!resume) job.runs.push_back({{"id",utf8(output.filename())},{"pipeline",2},{"stage",4},{"source",source.id},{"revision",doc.revision},
                             {"inputs",job.ids(source.input)},{"editRevision",source.edits.revision},{"texture",2048}});
@@ -686,6 +709,7 @@ int main(int argc,char** argv) try {
     fs::path initial,extra,dense,settings,form;
     bool stopAtCloud=false,exercise=false,meshAfterEdit=false;
     bool timing=false;
+    fs::path progressSnapshot;
     struct Gesture {
         bool hold=false;
         std::vector<float> path;
@@ -700,6 +724,7 @@ int main(int argc,char** argv) try {
     for (int i=1;i<argc;++i) {
         fs::path arg(argv[i]);
         if (arg=="--snapshot" && i+1<argc) snapshot=argv[++i];
+        else if (arg=="--progress-snapshot" && i+1<argc) progressSnapshot=argv[++i];
         else if (arg=="--build") automate=true;
         else if (arg=="--cloud-only") automate=stopAtCloud=true;
         else if (arg=="--dense" && i+1<argc) dense=fs::absolute(argv[++i]);
@@ -792,9 +817,10 @@ int main(int argc,char** argv) try {
                 const char* steps[]{"","Сопоставление и привязка камер","Разреженное облако",
                                     "Карты глубины","Плотное облако","Сетка","Текстура и GLB"};
                 const bool done=ready(build);
-                const int progress=stage.load();
+                const auto [progress,permille]=stage.state.load();
                 const int current=std::abs(progress);
                 ui->set_running_step(current);ui->set_completed(current-1);
+                ui->set_step_progress(permille/1000.f);
                 if (!fromCloud && current>=2 && registration.poses!=output/"poses") {
                     registration.load(*ui,workspace,project,output/"poses",doc.ids(runInput));
                     if (!done) showCameras();
@@ -804,7 +830,17 @@ int main(int argc,char** argv) try {
                     loading=std::async(std::launch::async,[file=pendingFile]{return std::make_shared<PreviewMesh>(loadPreview(file,true));});
                 }
                 ui->set_cancellable(!cancel && current<6);
-                ui->set_message(cancel && current<6?"Остановка после текущего этапа…":steps[current]);
+                ui->set_message(cancel && current<6?Text("Остановка после текущего этапа…"):
+                    Text(std::string(steps[current])+"   "+std::to_string(permille/10)+"%"));
+                if (!done && !snapshot.empty() && !progressSnapshot.empty() && permille>=300 && permille<=800) {
+                    auto image=ui->window().take_snapshot();
+                    if (image) {
+                        auto w=image->width(),h=image->height();
+                        writePng(progressSnapshot,{w,h},{reinterpret_cast<const uint8_t*>(image->begin()),size_t(w)*h*4},4);
+                        std::cout<<"progress="<<current<<":"<<permille<<'\n';
+                        progressSnapshot.clear();
+                    }
+                }
                 if (progress==6 && !meshQueued && !loading.valid() && !done) {
                     meshQueued=true;
                     pendingFile=output/"mesh/mesh.ply";
