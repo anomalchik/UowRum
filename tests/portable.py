@@ -60,10 +60,17 @@ with tempfile.TemporaryDirectory() as td:
     masks=root/"замена"
     masks.mkdir()
     Image.new("L",(32,32),128).save(masks/"pre_1_end.png")
-    result=shot(copy,*menu,*click(115,157),*click(288,158),*apply,*apply,*save,
+    result=shot(copy,*click(53,82),*apply,*apply,*save,
                 fields=dict(masks=masks,pattern="pre_{stem}_end.png"))
     assert "Пропущено: 3".encode() in result and "Заменить: 1".encode() in result,result
     assert json.loads((copy/"project.json").read_bytes())["input"]["views"][1]["mask"].endswith("pre_1_end.png")
+    shot(copy,*menu,*click(115,157),*click(288,158),*click(700,549))
+    from PIL import ImageChops
+    def tooltip(x):
+        shot(copy,"--hover",str(x),"82")
+        with Image.open(root/"view.png") as im:
+            return im.convert("RGB").crop((8,100,120,124))
+    assert ImageChops.difference(tooltip(20),tooltip(53)).getbbox()
     # Identical names and geometry from different directories remain independent.
     header=("ply\nformat ascii 1.0\nelement vertex 5\n"+
             "".join(f"property double {k}\n" for k in "xyz")+
@@ -73,7 +80,7 @@ with tempfile.TemporaryDirectory() as td:
         folder.mkdir()
         file=folder/"points.ply"
         file.write_text(header+"".join(f"{x} 0 0 45 100 102\n" for x in range(5)))
-        actions=click(375,48)+["--drag","765","309","784","339"]+click(507,48) if not i else []
+        actions=click(342,48)+["--drag","765","309","784","339"]+click(474,48) if not i else []
         shot(copy,file,*actions,*save)
         file.unlink()
     assert b"layers=2 marked=0 removed=1" in shot(copy,*click(80,111))

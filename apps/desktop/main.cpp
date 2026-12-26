@@ -377,15 +377,20 @@ int main(int argc,char** argv) try {
             Projection p(ui->get_yaw(),ui->get_pitch());
             float w=ui->get_view_width(),h=ui->get_view_height(),s=.47f*std::min(w,h)*ui->get_zoom();
             float rx=std::max(1.f,std::abs(a-x)*.5f),ry=std::max(1.f,std::abs(b-y)*.5f);
+            const int operation=ui->get_selection_op();
+            auto previous=std::move(selectedFaces);
             selectedFaces.clear();
+            auto next=previous.begin();
             for (unsigned i=0;i<model->triangles.size();++i) {
                 float u=(w-x-a)/2,v=(h-y-b)/2;
                 for (auto j:model->triangles[i]) {
                     auto q=xyz(model->vertices[j]);
                     for (int k=0;k<3;++k) {u+=float(q[k])*p.x[k]*s/3;v+=float(q[k])*p.y[k]*s/3;}
                 }
-                if (ui->get_tool()==2?u*u/(rx*rx)+v*v/(ry*ry)<=1:std::abs(u)<=rx && std::abs(v)<=ry)
-                    selectedFaces.push_back(i);
+                bool inside=ui->get_tool()==2?u*u/(rx*rx)+v*v/(ry*ry)<=1:std::abs(u)<=rx && std::abs(v)<=ry;
+                bool wasSelected=next!=previous.end() && *next==i;
+                if (wasSelected) ++next;
+                if (combineSelection(operation,wasSelected,inside)) selectedFaces.push_back(i);
             }
             refreshMesh();return;
         }
@@ -584,7 +589,14 @@ int main(int argc,char** argv) try {
     fs::path initial,extra,dense,settings,form;
     bool stopAtCloud=false,exercise=false,meshAfterEdit=false;
     bool timing=false;
-    std::vector<std::vector<float>> drags;
+    struct Gesture {
+        std::vector<float> path;
+        slint::PointerEventButton button=slint::PointerEventButton::Left;
+        std::optional<Text> modifier;
+    };
+    std::vector<Gesture> drags;
+    Gesture gesture;
+    std::optional<Clock::time_point> hoverUntil;
     bool overlay=false,requestedMasks=false;
     int selectedShot=-1,exclude=-1;
     for (int i=1;i<argc;++i) {
@@ -597,13 +609,17 @@ int main(int argc,char** argv) try {
         else if (arg=="--form" && i+1<argc) form=argv[++i];
         else if (arg=="--exercise-edit") exercise=true;
         else if (arg=="--mesh-after-edit") meshAfterEdit=true;
-        else if (arg=="--drag" && i+4<argc) {
-            auto& drag=drags.emplace_back(4);
+        else if (arg=="--ctrl") gesture.modifier=Text(slint::platform::key_codes::Control);
+        else if (arg=="--shift") gesture.modifier=Text(slint::platform::key_codes::Shift);
+        else if (arg=="--middle") gesture.button=slint::PointerEventButton::Middle;
+        else if ((arg=="--drag" && i+4<argc) || (arg=="--hover" && i+2<argc)) {
+            auto& drag=drags.emplace_back(std::exchange(gesture,Gesture{})).path;
+            drag.resize(arg=="--hover"?2:4);
             for (auto& value:drag) value=std::stof(fs::path(argv[++i]).string());
         }
         else if (arg=="--stroke" && i+1<argc) {
             std::istringstream input(utf8(argv[++i]));
-            auto& drag=drags.emplace_back();
+            auto& drag=drags.emplace_back(std::exchange(gesture,Gesture{})).path;
             float value;
             while (input>>value) drag.push_back(value);
             if (drag.size()<6 || drag.size()%2) throw std::invalid_argument("Expected stroke coordinates");
@@ -767,18 +783,23 @@ int main(int argc,char** argv) try {
                 }
             }
             if (frame.valid()) return;
+            if (hoverUntil && Clock::now()<*hoverUntil) return;
             if (shown && scanned && !loading.valid() && !build.valid() && !drags.empty()) {
-                auto path=std::move(drags.front());
+                auto action=std::move(drags.front());
+                auto& path=action.path;
                 drags.erase(drags.begin());
                 auto& window=ui->window();
                 auto point=[&](size_t n){return slint::LogicalPosition({path[n],path[n+1]});};
                 auto first=point(0),end=point(path.size()-2);
                 window.dispatch_pointer_move_event(first);
-                window.dispatch_pointer_press_event(first,slint::PointerEventButton::Left);
+                if (path.size()==2) {hoverUntil=Clock::now()+650ms;return;}
+                if (action.modifier) window.dispatch_key_press_event(*action.modifier);
+                window.dispatch_pointer_press_event(first,action.button);
                 if (path.size()==4) window.dispatch_pointer_move_event(slint::LogicalPosition({
                     (path[0]+path[2])/2,(path[1]+path[3])/2}));
                 for (size_t j=2;j<path.size();j+=2) window.dispatch_pointer_move_event(point(j));
-                window.dispatch_pointer_release_event(end,slint::PointerEventButton::Left);
+                window.dispatch_pointer_release_event(end,action.button);
+                if (action.modifier) window.dispatch_key_release_event(*action.modifier);
                 shown=1;return;
             }
             if (rotations && shown && !loading.valid() && !ui->get_photo()) {
@@ -849,6 +870,7 @@ int main(int argc,char** argv) try {
                                       <<" selected="<<ui->get_current()+1<<" rows="<<ui->get_tree()->row_count()<<'\n';
                 std::cout<<"layers="<<layers.items.size()<<" marked="<<ui->get_selected_count()
                          <<" removed="<<ui->get_removed()<<" yaw="<<ui->get_yaw()<<'\n';
+                std::cout<<"pan="<<ui->get_dx()<<","<<ui->get_dy()<<'\n';
                 std::cout<<"dialog="<<ui->get_dialog()<<" notice="<<str(ui->get_notice())<<" message="<<str(ui->get_message())<<'\n';
                 std::cout<<"registered="<<registration.cams.size()<<" pairs="<<(ui->get_pairs()?ui->get_pairs()->row_count():0)<<'\n';
                 if (project) for (size_t i=0;i<project->views.size();++i) {

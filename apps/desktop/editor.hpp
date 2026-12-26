@@ -45,6 +45,11 @@ struct Lasso {
         return inside;
     }
 };
+inline bool combineSelection(int operation,bool previous,bool inside) {
+    if (operation>0) return previous || inside;
+    if (operation<0) return previous && !inside;
+    return inside;
+}
 struct Edits {
     std::vector<bool> erased,selected;
     std::vector<std::vector<unsigned>> undo;
@@ -54,6 +59,7 @@ struct Edits {
         float w=ui.get_view_width(),h=ui.get_view_height(),s=.47f*std::min(w,h)*ui.get_zoom();
         float rx=std::max(1.f,std::abs(x1-x0)/2),ry=std::max(1.f,std::abs(y1-y0)/2);
         bool ellipse=ui.get_tool()==2;
+        const int operation=ui.get_selection_op();
         float dx=ui.get_dx(),dy=ui.get_dy();
         marked=0;
         for (size_t i=0;i<cloud.vertices.size();++i) {
@@ -61,11 +67,13 @@ struct Edits {
             auto v=cloud.vertices[i];
             auto dot=[&](const float* a){return a[0]*v.x+a[1]*v.y+a[2]*v.z;};
             float x=s*dot(p.x)+w/2,y=s*dot(p.y)+h/2;
-            if (lasso) selected[i]=lasso->contains(x+dx,y+dy);
+            bool inside;
+            if (lasso) inside=lasso->contains(x+dx,y+dy);
             else {
                 x=(x-(x0+x1)/2)/rx;y=(y-(y0+y1)/2)/ry;
-                selected[i]=ellipse?x*x+y*y<=1:std::abs(x)<=1 && std::abs(y)<=1;
+                inside=ellipse?x*x+y*y<=1:std::abs(x)<=1 && std::abs(y)<=1;
             }
+            selected[i]=combineSelection(operation,selected[i],inside);
             marked+=selected[i];
         }
     }

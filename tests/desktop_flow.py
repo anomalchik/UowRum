@@ -50,10 +50,10 @@ with tempfile.TemporaryDirectory() as td:
     dense=config()
     assert len(dense["runs"])==1 and dense["runs"][0]["stage"]==3
     assert before["archives"]["matches"]==dense["archives"]["matches"]
-    window(click(85,136),click(408,48),(745,305,795,355),click(507,48),menu,save)
+    window(click(85,136),click(375,48),(745,305,795,355),click(474,48),menu,save)
     assert config()["layers"][1]["erased"]
     project=project.rename(root/"Перенос")
-    window(click(85,136),click(645,48))
+    window(click(85,136),click(612,48))
     data=config()
     assert data["runs"][-1]["status"]=="done" and data["runs"][-1]["source"]==dense["layers"][1]["id"]
     archive=data["archives"]["models"]
@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory() as td:
         item=next(v for k,v in archive["files"].items() if k.endswith("mesh.json"))
         assert json.loads(z.read(item["key"]+"/0"))["excluded"]>0
     glb=click(80,186)
-    window(glb,click(375,48),(710,225,830,270),model,click(290,185),model,click(290,241),menu,save)
+    window(glb,click(342,48),(710,225,830,270),model,click(290,185),model,click(290,241),menu,save)
     placement=config()["layers"][-1]["placement"]
     assert placement["shift"]!=[0,0,0]
     window(glb,model,click(290,325),model,click(290,269),menu,save)

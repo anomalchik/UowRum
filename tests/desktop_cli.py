@@ -102,26 +102,36 @@ with tempfile.TemporaryDirectory() as temp:
     original=cloud.read_bytes()
     shot("точки",cloud,"--exercise-edit",report=b"rectangle=3 deleted=3 undo=0 ellipse=1")
     cx,cy=(w+269)//2,(h+74)//2
-    select=click(408,48)+drag(cx-20,cy-20,cx+20,cy+20)
+    centre=drag(cx-20,cy-20,cx+20,cy+20)
+    select=click(375,48)+centre
     before=shot("выделить",cloud,*select,report=b"layers=1 marked=1 removed=0")
-    deleted=shot("удалить",cloud,*select,*click(507,48),report=b"layers=1 marked=0 removed=1")
-    restored=shot("отменить",cloud,*select,*click(507,48),*click(540,48),report=b"layers=1 marked=0 removed=0")
+    deleted=shot("удалить",cloud,*select,*click(474,48),report=b"layers=1 marked=0 removed=1")
+    restored=shot("отменить",cloud,*select,*click(474,48),*click(507,48),report=b"layers=1 marked=0 removed=0")
     counter=(182,100,253,120)
     assert ImageChops.difference(before,deleted).crop(counter).getbbox()
     assert not ImageChops.difference(before,restored).crop(counter).getbbox()
-    shot("масштаб-сдвиг",cloud,*drag(266,400,326,400),*click(139,48),*drag(cx,cy,cx+35,cy+20),
-         *click(105,48),*drag(cx,cy,cx+50,cy+60),*click(375,48),*drag(cx+65,cy+45,cx+95,cy+75),
+    shot("навигация",cloud,*drag(cx,cy,cx+80,cy),"--middle",*drag(cx,cy,cx+50,cy+60),
+         report=b"yaw=0.5\r\npan=50,60" if os.name=="nt" else b"yaw=0.5\npan=50,60")
+    shot("масштаб-сдвиг",cloud,*drag(266,400,326,400),*click(106,48),*drag(cx,cy,cx+35,cy+20),
+         "--middle",*drag(cx,cy,cx+50,cy+60),*click(342,48),*drag(cx+65,cy+45,cx+95,cy+75),
          scale="1.5",report=b"marked=1 removed=0")
     shot("объём",cloud,*select,*click(145,13),*click(200,157),report=b"layers=1 marked=0 removed=4")
     # A concave outline captures the two neighbours but leaves the centre out.
     radius=int((h-124)*.47*.75)
-    def lasso(dx=0,dy=0):
+    def lasso(dx=0,dy=0,modifier=None):
         outline=[(-radius,-40),(-30,-40),(-30,20),(30,20),(30,-40),(radius,-40),(radius,40),(-radius,40)]
-        return click(441,48)+["--stroke"," ".join(f"{cx+x+dx} {cy+y+dy}" for x,y in outline)]
+        return click(408,48)+([modifier] if modifier else [])+["--stroke"," ".join(f"{cx+x+dx} {cy+y+dy}" for x,y in outline)]
     shot("лассо",cloud,*lasso(),report=b"marked=2 removed=0")
-    shot("сдвиг",cloud,*click(105,48),*drag(cx,cy,cx+50,cy+60),*lasso(50,60),
-         *click(507,48),report=b"marked=0 removed=2")
-    shot("линия",cloud,*select,*click(441,48),*drag(cx,cy,cx+50,cy),report=b"marked=1 removed=0")
+    shot("сдвиг",cloud,"--middle",*drag(cx,cy,cx+50,cy+60),*lasso(50,60),
+         *click(474,48),report=b"marked=0 removed=2")
+    shot("линия",cloud,*select,*click(408,48),*drag(cx,cy,cx+50,cy),report=b"marked=1 removed=0")
+    combined=select+lasso(modifier="--ctrl")
+    shot("добавить",cloud,*combined,report=b"marked=3 removed=0")
+    shot("вычесть",cloud,*combined,*click(342,48),"--shift",*centre,report=b"marked=2 removed=0")
+    shot("вычесть-лассо",cloud,*combined,*lasso(modifier="--shift"),report=b"marked=1 removed=0")
+    shot("повтор",cloud,*select,"--ctrl",*centre,report=b"marked=1 removed=0")
+    shot("сдвиг-с-выбором",cloud,*combined,"--middle",*drag(cx,cy,cx+70,cy+80),report=b"marked=3 removed=0")
+    shot("заменить",cloud,*combined,*select,report=b"marked=1 removed=0")
     assert cloud.read_bytes()==original
     (root/"sparse.ply").write_bytes(original)
     (root/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=views*9)))
@@ -158,6 +168,11 @@ with tempfile.TemporaryDirectory() as temp:
     vertices=(result/"mesh/mesh.ply").read_bytes().split(b"end_header\n",1)[1][:15*mesh["vertices"]]
     assert all(x*x+y*y>.06**2 for x,y,*_ in struct.iter_unpack("<fffBBB",vertices))
     assert (result/"export/model.glb").read_bytes()[:4]==b"glTF"
+    model=result/"export/model.glb"
+    areas=click(342,48)+drag(cx-160,cy-100,cx,cy+100)+["--ctrl"]+drag(cx,cy-100,cx+160,cy+100)
+    chosen=shot("грани",model,*areas)
+    cleared=shot("снять-грани",model,*areas,"--shift",*drag(cx-170,cy-110,cx+170,cy+110),report=b"marked=0")
+    assert ImageChops.difference(chosen,cleared).crop((cx-160,cy-100,cx+160,cy+100)).getbbox()
     assert (plane/"dense.ply").read_bytes()==data
     bad=root/"broken.ply"
     bad.write_bytes(b"invalid")
