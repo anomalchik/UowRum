@@ -72,8 +72,8 @@ with tempfile.TemporaryDirectory() as temp:
     right=shot("справа",root,"--settings",layout)
     assert right.getpixel((w-326,300))==(31,32,34)
     assert right.getpixel((w//3,h-100))!=raw.getpixel((w//3,h-100))
-    shot("ось","--demo",*click(w-92,207),report=b"yaw=1.5708")
-    shot("куб","--demo",*drag(w-72,150,w-42,165),report=b"yaw=0.5")
+    shot("ось","--demo",*click(w-92,241),report=b"yaw=1.5708")
+    shot("куб","--demo",*drag(w-72,184,w-42,199),report=b"yaw=0.5")
     shot("профиль",root,report="Нет большинства".encode())
     for v in views[:3]:
         v["metadata"].update(model="A",focal_mm=20)
@@ -101,13 +101,17 @@ with tempfile.TemporaryDirectory() as temp:
                      "end_header\n"+"".join(f"{x} 0 0 30 90 170\n" for x in (-2,-1,0,1,2)))
     original=cloud.read_bytes()
     shot("точки",cloud,"--exercise-edit",report=b"rectangle=3 deleted=3 undo=0 ellipse=1")
-    cx,cy=(w+269)//2,(h+74)//2
+    cx,cy=(w+269)//2,(h+108)//2
     centre=drag(cx-20,cy-20,cx+20,cy+20)
     select=click(375,48)+centre
     before=shot("выделить",cloud,*select,report=b"layers=1 marked=1 removed=0")
+    wide=shot("эллипс",cloud,*click(375,48),"--hold",*drag(cx-180,cy-60,cx+180,cy+60))
+    diff=ImageChops.difference(before,wide)
+    assert diff.crop((cx-175,cy-10,cx-160,cy+10)).getbbox()
+    assert not diff.crop((cx-181,cy-61,cx-150,cy-40)).getbbox()
     deleted=shot("удалить",cloud,*select,*click(474,48),report=b"layers=1 marked=0 removed=1")
     restored=shot("отменить",cloud,*select,*click(474,48),*click(507,48),report=b"layers=1 marked=0 removed=0")
-    counter=(182,100,253,120)
+    counter=(182,134,253,154)
     assert ImageChops.difference(before,deleted).crop(counter).getbbox()
     assert not ImageChops.difference(before,restored).crop(counter).getbbox()
     shot("навигация",cloud,*drag(cx,cy,cx+80,cy),"--middle",*drag(cx,cy,cx+50,cy+60),
@@ -117,7 +121,7 @@ with tempfile.TemporaryDirectory() as temp:
          scale="1.5",report=b"marked=1 removed=0")
     shot("объём",cloud,*select,*click(145,13),*click(200,157),report=b"layers=1 marked=0 removed=4")
     # A concave outline captures the two neighbours but leaves the centre out.
-    radius=int((h-124)*.47*.75)
+    radius=int((h-158)*.47*.75)
     def lasso(dx=0,dy=0,modifier=None):
         outline=[(-radius,-40),(-30,-40),(-30,20),(30,20),(30,-40),(radius,-40),(radius,40),(-radius,40)]
         return click(408,48)+([modifier] if modifier else [])+["--stroke"," ".join(f"{cx+x+dx} {cy+y+dy}" for x,y in outline)]
@@ -135,9 +139,9 @@ with tempfile.TemporaryDirectory() as temp:
     assert cloud.read_bytes()==original
     (root/"sparse.ply").write_bytes(original)
     (root/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=views*9)))
-    shot("дерево",root,*click(110,110),report=b"layers=2")
-    shot("свернуть",root,*click(13,160),report=b"rows=11")
-    shot("раскрыть",root,*click(13,160),*click(13,160),report=b"rows=38")
+    shot("дерево",root,*click(110,144),report=b"layers=2")
+    shot("свернуть",root,*click(13,194),report=b"rows=11")
+    shot("раскрыть",root,*click(13,194),*click(13,194),report=b"rows=38")
     shot("прокрутка",root,*click(w-22,h-250),*click(315,h-160),
          report=b"checked=36 included=27 selected=9")
     # Rebuild from an edited plane, checking both the source and the hole in the result.
@@ -173,6 +177,10 @@ with tempfile.TemporaryDirectory() as temp:
     chosen=shot("грани",model,*areas)
     cleared=shot("снять-грани",model,*areas,"--shift",*drag(cx-170,cy-110,cx+170,cy+110),report=b"marked=0")
     assert ImageChops.difference(chosen,cleared).crop((cx-160,cy-100,cx+160,cy+100)).getbbox()
+    polygon=click(408,48)+["--stroke",f"{cx-160} {cy-100} {cx+160} {cy-100} {cx+160} {cy+100} {cx-160} {cy+100}"]
+    outlined=shot("лассо-модель",model,*polygon)
+    assert not ImageChops.difference(chosen,outlined).crop((cx-150,cy-90,cx+150,cy+90)).getbbox()
+    shot("снять-лассо",model,*areas,*click(408,48),"--shift",*polygon[-2:],report=b"marked=0")
     assert (plane/"dense.ply").read_bytes()==data
     bad=root/"broken.ply"
     bad.write_bytes(b"invalid")

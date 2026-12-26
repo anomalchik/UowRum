@@ -214,7 +214,12 @@ export component Viewer inherits Window {
         project-menu=false; import-menu=false;
         if !busy {root.command(id);}
     }
-    callback build();
+    callback build(int);
+    in-out property <int> goal: 1;
+    in property <int> completed;
+    in property <int> running-step;
+    in property <int> stopped-step;
+    private property <[string]> stages: ["Сопоставление", "Привязка камер", "Плотное облако", "Сетка", "Текстура и GLB"];
     callback cancel();
     callback browse(int);
     callback select-shot(int);
@@ -262,7 +267,7 @@ export component Viewer inherits Window {
                 choose(i) => { if root.cancellable { root.cancel(); } else if i == 2 && root.editing && root.meshable { root.make-mesh(); }
                     else if root.can-run && i == 3 { root.sparse-only(); }
                     else if root.editing && i == 4 {root.action(34);}
-                    else if root.can-run && i < 2 { if i == 1 { root.cloud-only(); } else { root.build(); } }
+                    else if root.can-run && i < 2 { if i == 1 { root.cloud-only(); } else { root.build(5); } }
                     else { root.tip = "Проверьте снимки или выберите плотное облако проекта"; } } }
             MenuText { label: "Модель"; entries: ["Цвет / текстура","Рельеф","Точки","Основание → X = 0","Основание → Y = 0","Основание → Z = 0","Перевернуть опору","Применить выравнивание","Отменить / сбросить","Крупнейшая часть / все","Масштаб × 2","Масштаб ÷ 2","Экспорт GLB в папку проекта"];
                 choose(i) => { if i<3 {root.model-view(i);} else {root.action(17+i);} } }
@@ -299,21 +304,36 @@ export component Viewer inherits Window {
             Rectangle { width: 16px; Divider { x: 7px; y: 5px; } }
             Tool { icon: @image-url("icons/rect.svg"); hint: "Выделить прямоугольником насквозь"; active: root.tool == 1; available: root.selecting; hover(t) => {root.tip=t;} activate => {root.tool=1;} }
             Tool { icon: @image-url("icons/ellipse.svg"); hint: "Выделить эллипсом насквозь"; active: root.tool == 2; available: root.selecting; hover(t) => {root.tip=t;} activate => {root.tool=2;} }
-            Tool { icon: @image-url("icons/lasso.svg"); hint: "Лассо — обвести точки произвольным контуром насквозь"; active: root.tool == 3; available: root.editing; hover(t) => {root.tip=t;} activate => {root.tool=3;} }
+            Tool { icon: @image-url("icons/lasso.svg"); hint: "Лассо — выделить точки или полигоны насквозь"; active: root.tool == 3; available: root.selecting; hover(t) => {root.tip=t;} activate => {root.tool=3;} }
             Tool { icon: @image-url("icons/cross.svg"); hint: "Снять выделение"; available: root.selecting && root.selected-count > 0; hover(t) => {root.tip=t;} activate => {root.edit(0);} }
             Tool { icon: @image-url("icons/trash.svg"); hint: "Удалить выделенные точки"; available: root.editing && root.selected-count > 0; hover(t) => {root.tip=t;} activate => {root.edit(1);} }
             Tool { icon: @image-url("icons/undo.svg"); hint: "Отменить удаление"; available: root.editing && root.removed > 0; hover(t) => {root.tip=t;} activate => {root.edit(2);} }
             Rectangle { width: 16px; Divider { x: 7px; y: 5px; } }
             Tool { width: 154px; icon: root.cancellable ? @image-url("icons/stop.svg") : @image-url("icons/play.svg");
-                label: root.cancellable ? "Остановить" : root.editing ? "Сетка из облака" : "Построить";
-                available: root.cancellable || (root.editing ? root.meshable : root.can-run);
-                hint: root.cancellable ? "Остановить после этапа" : root.editing ? "Построить по оставшимся точкам плотного облака" : "Полный расчёт. Для правок: Обработка → До плотного облака"; hover(t) => {root.tip=t;}
-                activate => { if root.cancellable { root.cancel(); } else if root.editing { root.make-mesh(); } else { root.build(); } } }
+                label: root.cancellable ? "Остановить" : "До этапа " + root.goal;
+                available: root.cancellable || root.can-run || (root.goal>=4 && root.editing && root.meshable);
+                hint: root.cancellable ? "Остановить после этапа" : "Рассчитать до этапа «" + root.stages[root.goal - 1] + "» включительно"; hover(t) => {root.tip=t;}
+                activate => { if root.cancellable { root.cancel(); } else { root.build(root.goal); } } }
         }
         Label { x: 730px; width: parent.width - 746px; horizontal-alignment: right; text: root.name; color: #acaeb2; }
     }
+    pipeline := Rectangle {
+        y: 68px; height: 34px; background: #25272a;
+        for title[i] in root.stages: Rectangle {
+            property <int> step: i+1;
+            property <color> status: root.stopped-step==step ? #e36761 : root.running-step==step ? #f3a241 : root.completed>=step ? #57c789 : #858b93;
+            width: (pipeline.width - 12px)/5 - 4px; x: 8px + i*(self.width + 4px); y: 3px; height: 27px;
+            border-radius: 3px; border-width: 1px; border-color: root.goal==step ? #a7cdf7 : transparent;
+            background: root.goal==step ? #374957 : pick.has-hover ? #414449 : #303337;
+            Rectangle { x: 5px; y: 5px; width: 17px; height: 17px; border-radius: 9px; background: parent.status;
+                Label { text: i+1; horizontal-alignment: center; color: #151718; font-weight: 700; font-size: 11px; }
+            }
+            Label { x: 28px; width: parent.width - 31px; text: title; font-size: 12px; }
+            pick := TouchArea { enabled: !root.busy; clicked => {root.goal=i+1;} }
+        }
+    }
     left := Rectangle {
-        x: root.right-side ? root.width - self.width : 0px; y: 68px; width: root.left-width; height: root.height - self.y - 25px;
+        x: root.right-side ? root.width - self.width : 0px; y: pipeline.y + pipeline.height; width: root.left-width; height: root.height - self.y - 25px;
         background: #292b2e; visible: root.sidebar; clip: true;
         Heading {
             Tool { x: 6px; y: 0; icon: @image-url("icons/photo.svg");
@@ -376,7 +396,7 @@ export component Viewer inherits Window {
         resize(v) => { root.side-size=clamp(v,220px,root.width - 440px); } }
     work := Rectangle {
         x: root.sidebar && !root.right-side ? left.width + 5px : 0px;
-        y: 68px; width: parent.width - left.width - (root.sidebar ? 5px : 0px); height: parent.height - self.y - 25px;
+        y: left.y; width: parent.width - left.width - (root.sidebar ? 5px : 0px); height: parent.height - self.y - 25px;
         Rectangle {
             y: 0; height: 30px; background: #292b2e;
             Tab { x: 0; label: "Модель"; selected: !root.photo && root.has-model; available: root.has-model; activate => { root.browse(0); } }
@@ -421,13 +441,13 @@ export component Viewer inherits Window {
                         self.start-x = root.dx; self.start-y = root.dy;
                         if self.left-down {
                             root.selection-op=ev.modifiers.shift ? -1 : ev.modifiers.control ? 1 : 0;
-                            if root.editing && root.tool == 3 {root.trace(0,self.mouse-x/1px,self.mouse-y/1px);}
+                            if root.selecting && root.tool == 3 {root.trace(0,self.mouse-x/1px,self.mouse-y/1px);}
                         }
                     }
                     if ev.kind == PointerEventKind.up && ev.button==PointerEventButton.middle {self.panning=false;}
                     if ev.kind == PointerEventKind.up && ev.button==PointerEventButton.left && self.left-down {
                         self.left-down=false;
-                        if root.editing && root.tool == 3 {
+                        if root.selecting && root.tool == 3 {
                             root.trace(2,self.mouse-x/1px,self.mouse-y/1px);
                         } else if root.mask-edit || (root.selecting && root.tool > 0) {
                             root.region((self.origin-x - root.dx)/1px,(self.origin-y - root.dy)/1px,
@@ -436,7 +456,7 @@ export component Viewer inherits Window {
                     }
                 }
                 moved => {
-                    if self.left-down && root.editing && root.tool == 3 {root.trace(1,self.mouse-x/1px,self.mouse-y/1px);}
+                    if self.left-down && root.selecting && root.tool == 3 {root.trace(1,self.mouse-x/1px,self.mouse-y/1px);}
                     if self.panning || (self.left-down && !root.mask-edit && !(root.selecting && root.tool > 0)) {
                         if self.panning || root.photo {
                             root.dx = self.start-x + self.mouse-x - self.origin-x;
@@ -452,7 +472,7 @@ export component Viewer inherits Window {
                     return accept;
                 }
             }
-            if root.editing && root.tool == 3 && drag.left-down: Rectangle {
+            if root.selecting && root.tool == 3 && drag.left-down: Rectangle {
                 for edge in root.stroke-edges: Path {
                     viewbox-width: canvas.width/1px; viewbox-height: canvas.height/1px;
                     stroke: #ffc06a; stroke-width: 2px;
@@ -484,10 +504,14 @@ export component Viewer inherits Window {
             if (root.mask-edit || (root.selecting && root.tool > 0 && root.tool < 3)) && drag.left-down: Rectangle {
                 x: min(drag.pressed-x,drag.mouse-x); y: min(drag.pressed-y,drag.mouse-y);
                 width: abs(drag.mouse-x - drag.pressed-x); height: abs(drag.mouse-y - drag.pressed-y);
-                border-width: 1px; border-color: #ffc06a; background: root.tool == 1 ? #ffc06a22 : transparent;
+                border-width: root.tool == 2 ? 0px : 1px; border-color: #ffc06a; background: root.tool == 1 ? #ffc06a22 : transparent;
                 if root.tool == 2: Path {
+                    property <float> rx: parent.width / 2px;
+                    property <float> ry: parent.height / 2px;
                     stroke: #ffc06a; stroke-width: 1px; fill: #ffc06a22;
-                    commands: "M0 50 A50 50 0 1 0 100 50 A50 50 0 1 0 0 50 Z";
+                    MoveTo { x: 0; y: ry; }
+                    ArcTo { radius-x: rx; radius-y: ry; x: 2*rx; y: ry; }
+                    ArcTo { radius-x: rx; radius-y: ry; x: 0; y: ry; }
                 }
             }
             if root.show-cameras && root.has-model && !root.photo && !root.has-faces: Rectangle {

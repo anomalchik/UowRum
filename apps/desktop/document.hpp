@@ -116,6 +116,7 @@ struct Document {
                 }
                 if (!l.count || l.count>100000000) throw std::runtime_error("Ошибка размера облака");
                 auto& e=l.edits;
+                e.revision=rec.value("editRevision","legacy");
                 e.erased.resize(l.count);e.selected.resize(l.count);
                 std::ifstream f(local(dir,rec.at("erased")),std::ios::binary);
                 f.exceptions(std::ios::badbit|std::ios::failbit);
@@ -206,6 +207,7 @@ struct Document {
                 }
             }
             if (layer.edits.removed) {
+                rec["editRevision"]=layer.edits.revision;
                 if (managed()) for (const auto& old:store.config.at("layers"))
                     if (old.at("id")==layer.id && old.contains("cloud_crc")) rec["cloud_crc"]=old.at("cloud_crc");
                 auto rel="edits/"+layer.id+".bin";

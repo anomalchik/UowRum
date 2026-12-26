@@ -54,6 +54,7 @@ struct Edits {
     std::vector<bool> erased,selected;
     std::vector<std::vector<unsigned>> undo;
     int marked{},removed{};
+    std::string revision;
     void select(const PreviewMesh& cloud,Viewer& ui,float x0,float y0,float x1,float y1,const Lasso* lasso=nullptr) {
         Projection p(ui.get_yaw(),ui.get_pitch());
         float w=ui.get_view_width(),h=ui.get_view_height(),s=.47f*std::min(w,h)*ui.get_zoom();
