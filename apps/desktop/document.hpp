@@ -50,20 +50,21 @@ struct Document {
         }
         runs.back()["stage"]=step;
         runs.back()["status"]=step==6?"done":"checkpoint";
-        if (managed()) save(location);
+        if (isProjectFile(store.manifest)) save(store.manifest);
     }
     fs::path location;
-    bool managed() const {return !store.root.empty();}
+    bool managed() const {return !store.manifest.empty();}
+    fs::path name() const {return isProjectFile(store.manifest)?store.manifest.stem():location.filename();}
     bool draft() const {return location.empty() && photos!=nullptr;}
     fs::path work() const {return managed() || draft()?store.work():location;}
     void load(fs::path source) {
-        location=source;
-        auto config=readJson(source/"project.json");
+        location=source.parent_path();
+        auto config=isProjectFile(source)?readUow(source):readJson(source);
         if (config.at("schema")!=3) {
-            photos=std::make_shared<Project>(loadProject(source));
+            photos=std::make_shared<Project>(loadProject(location));
             return;
         }
-        store.root=source;store.config=config;
+        store.manifest=source;store.config=config;
         auto dir=store.work();
         auto manifest=config.at("input");
         if (manifest.at("schema")!=2 || !manifest.at("views").is_array()) throw std::runtime_error("Ошибка списка снимков");
@@ -239,7 +240,7 @@ struct Document {
             }
         }
         store.publish(dest,doc,files);
-        location=dest;
+        location=dest.parent_path();
     }
 };
 }

@@ -34,26 +34,35 @@ int main(int argc,char**) try {
     require(fs::file_size(dest)==size && std::ifstream(dest,std::ios::binary).seekg(size-1).get()=='Z');
     std::cout<<"ZIP64 restored "<<size<<" bytes\n";
     Bundle b;
-    auto dir=temp.dir/"project";
+    auto dir=temp.dir/"project.uow";
     if (argc==1) {
-        auto interrupted=temp.dir/"interrupted";
+        auto interrupted=temp.dir/"interrupted.uow";
         Bundle::Files files{{"images",{{"first",source}}},{"masks",{{"mask",temp.dir/"absent"}}}};
         Json doc{{"input",{{"mode","object"}}}};
         bool aborted=false;
         try {Bundle().publish(interrupted,doc,files);} catch(const fs::filesystem_error&) {aborted=true;}
-        require(aborted && !fs::exists(interrupted/"project.json"));
-        auto journal=interrupted/"cache/import.pending.json";
+        require(aborted && !fs::exists(interrupted));
+        auto journal=temp.dir/"cache/interrupted.uow.pending.json";
         auto entry=readJson(journal).at("completed").at("images");
         files["masks"]["mask"]=source;
         Bundle().publish(interrupted,doc,files);
-        require(!fs::exists(journal) && readJson(interrupted/"project.json").at("archives").at("images")==entry);
+        require(!fs::exists(journal) && readUow(interrupted).at("archives").at("images")==entry);
     }
     b.publish(dir,Json::object(),{{"images",{{"first",source}}}});
-    auto before=readJson(dir/"project.json");
+    auto before=readUow(dir);
     bool failed=false;
     try {b.publish(dir,Json::object(),{{"images",{{"bad",temp.dir/"missing"}}}});} catch (std::exception&) {failed=true;}
-    require(failed && readJson(dir/"project.json")==before);
-    fs::remove(dir/"cache"/before.at("archives").at("images").at("file").get<std::string>());
+    require(failed && readUow(dir)==before);
+    for (int offset:{0,3,4,8}) {
+        auto bad=temp.dir/"bad.uow";
+        fs::copy_file(dir,bad,fs::copy_options::overwrite_existing);
+        std::fstream f(bad,std::ios::in|std::ios::out|std::ios::binary);
+        int byte=f.seekg(offset).get();f.seekp(offset).put(char(byte^1));f.close();
+        bool rejected=false;
+        try {readUow(bad);} catch (std::runtime_error&) {rejected=true;}
+        require(rejected);
+    }
+    fs::remove(temp.dir/"cache"/before.at("archives").at("images").at("file").get<std::string>());
     try {b.restore("images");} catch(std::runtime_error&) {return 0;}
     return 1;
 } catch(std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}

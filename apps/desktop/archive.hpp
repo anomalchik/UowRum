@@ -7,6 +7,7 @@
 #include <map>
 #include <set>
 #include <memory>
+#include <array>
 
 namespace desktop {
 using namespace ur;
@@ -18,6 +19,44 @@ inline Json readJson(const fs::path& path) {
     std::ifstream f(path,std::ios::binary);
     if (!f) throw std::runtime_error("Не удалось открыть "+utf8(path));
     return Json::parse(f);
+}
+inline bool isProjectFile(const fs::path& path) {
+    auto ext=utf8(path.extension());
+    return ext.size()==4 && ext[0]=='.' && (ext[1]=='u'||ext[1]=='U') &&
+        (ext[2]=='o'||ext[2]=='O') && (ext[3]=='w'||ext[3]=='W');
+}
+// UOW v1: magic, version, little-endian CRC32, then one MessagePack document.
+inline Json readUow(const fs::path& path) {
+    std::ifstream f(path,std::ios::binary);
+    std::array<unsigned char,8> h{};
+    if (!f.read(reinterpret_cast<char*>(h.data()),h.size()) || h[0]!='U' || h[1]!='O' || h[2]!='W')
+        throw std::runtime_error("Неверный заголовок проекта UowRum");
+    if (h[3]!=1) throw std::runtime_error("Неподдерживаемая версия файла .uow");
+    auto size=fs::file_size(path);
+    if (size<=8 || size>256*1024*1024) throw std::runtime_error("Некорректный размер файла .uow");
+    std::vector<uint8_t> data(size-8);
+    uint32_t crc=0;
+    for (int i=0;i<4;++i) crc|=uint32_t(h[4+i])<<(8*i);
+    if (!f.read(reinterpret_cast<char*>(data.data()),data.size()) || mz_crc32(0,data.data(),data.size())!=crc)
+        throw std::runtime_error("Повреждён файл проекта .uow");
+    auto doc=Json::from_msgpack(data);
+    if (doc.at("schema")!=3) throw std::runtime_error("Неподдерживаемая схема проекта");
+    return doc;
+}
+inline void writeUow(const fs::path& path,const Json& doc) {
+    auto data=Json::to_msgpack(doc);
+    auto crc=mz_crc32(0,data.data(),data.size());
+    auto temp=path;temp+="."+serial()+".tmp";
+    try {
+        std::ofstream f(temp,std::ios::binary);
+        f.exceptions(std::ios::badbit|std::ios::failbit);
+        f.write("UOW\1",4);
+        for (int i=0;i<4;++i) f.put(char(crc>>(8*i)));
+        f.write(reinterpret_cast<const char*>(data.data()),data.size());
+        f.close();
+        if (readUow(temp)!=doc) throw std::runtime_error("Ошибка проверки проекта");
+        fs::rename(temp,path);
+    } catch (...) {std::error_code ec;fs::remove(temp,ec);throw;}
 }
 inline void writeJson(const fs::path& path,const Json& value) {
     auto temp=path;
@@ -117,7 +156,7 @@ public:
 // Publish a new archive generation before changing the manifest. Old generations
 // stay valid until the manifest is replaced, even if the process is interrupted.
 struct Bundle {
-    fs::path root;
+    fs::path manifest;
     std::shared_ptr<TempFolder> scratch=std::make_shared<TempFolder>();
     Json config=Json::object();
     using Files=std::map<std::string,std::map<std::string,fs::path>>;
@@ -125,7 +164,7 @@ struct Bundle {
     void restore(const std::string& group,std::string prefix={}) const {
         if (!config.at("archives").contains(group)) return;
         const auto& info=config.at("archives").at(group);
-        auto archive=local(root/"cache",info.at("file"));
+        auto archive=local(manifest.parent_path()/"cache",info.at("file"));
         if (!fs::is_regular_file(archive)) throw std::runtime_error("Нет архива "+group+": "+utf8(archive.filename()));
         Archive input(archive,false);
         for (const auto& [relative,entry]:info.at("files").items()) {
@@ -138,14 +177,14 @@ struct Bundle {
             }
         }
     }
-    void publish(fs::path dest,Json doc,const Files& groups) {
-        bool copy=dest!=root;
-        const auto journal=dest/"cache"/"import.pending.json";
-        const bool importing=copy && root.empty() && doc.contains("input");
-        const bool retry=importing && fs::is_regular_file(journal) && !fs::exists(dest/"project.json");
-        if (copy && !retry && fs::exists(dest) && !fs::is_empty(dest))
-            throw std::runtime_error("Выберите новую или пустую папку проекта");
-        if (!copy && readJson(dest/"project.json")!=config)
+    void publish(fs::path file,Json doc,const Files& groups) {
+        if (!isProjectFile(file)) throw std::runtime_error("Выберите файл .uow");
+        const auto dest=file.parent_path();
+        const bool copy=file!=manifest;
+        auto journal=dest/"cache"/file.filename();journal+=".pending.json";
+        const bool importing=copy && manifest.empty() && doc.contains("input");
+        const bool retry=importing && fs::is_regular_file(journal) && !fs::exists(file);
+        if (!copy && readUow(file)!=config)
             throw std::runtime_error("Проект изменён извне. Используйте «Сохранить как…»");
         fs::create_directories(dest/"cache");
         Json pending=Json::object();
@@ -200,8 +239,11 @@ struct Bundle {
         }
         if (copy) for (auto& [group,info]:previous.items()) if (!groups.contains(group) && archives.contains(group)) {
             auto name=info.at("file").get<std::string>();
-            fs::copy_file(local(root/"cache",name),local(dest/"cache",name));
-            Archive(local(dest/"cache",name),false).verify(info.at("files"));
+            auto target=group+"-"+stamp+".zip";
+            auto path=local(dest/"cache",target);
+            fs::copy_file(local(manifest.parent_path()/"cache",name),path);
+            Archive(path,false).verify(info.at("files"));
+            archives[group]["file"]=target;
         }
         for (auto& layer:doc["layers"]) if (layer.contains("erased")) {
             bool found=false;
@@ -218,9 +260,9 @@ struct Bundle {
         }
         doc["archives"]=archives;
         doc["schema"]=3;
-        writeJson(dest/"project.json",doc);
+        writeUow(file,doc);
         if (importing) {std::error_code ec;fs::remove(journal,ec);}
-        root=dest;config=doc;
+        manifest=file;config=doc;
         // Remove only generations written by this instance after a successful switch.
         if (!copy) for (const auto& [group,info]:previous.items()) {
             if (archives.contains(group) && archives.at(group).at("file")==info.at("file")) continue;

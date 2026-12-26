@@ -298,7 +298,7 @@ int main(int argc,char** argv) try {
         ui->set_model_info("");
         index=0;
         ui->set_has_project(true);ui->set_message("Проект открыт");
-        ui->set_name(doc.draft()?Text("Без названия"):Text(utf8(doc.location.filename())));
+        ui->set_name(doc.draft()?Text("Без названия"):Text(utf8(doc.name())));
         if (project->views.empty()) {
             ui->set_model_info(project->mode==Mode::turntable?"Поворотный стол":
                 project->mode==Mode::environment?"Окружение":"Базовое сканирование");
@@ -313,10 +313,10 @@ int main(int argc,char** argv) try {
         try {
             path=fs::absolute(path);
             if (fs::is_directory(path)) path/=fs::exists(path/"project.json")?"project.json":"mesh.ply";
-            if (path.filename()=="project.json") {
-                Document next;next.load(path.parent_path());install(std::move(next));
+            if (isProjectFile(path) || path.filename()=="project.json") {
+                Document next;next.load(path);install(std::move(next));
             } else {
-                if (path.extension()==".json") throw std::runtime_error("Выберите project.json");
+                if (path.extension()==".json") throw std::runtime_error("Выберите .uow или project.json");
                 ui->set_message("Чтение модели…"); ui->set_busy(true);
                 openingFile=true;
                 pendingFile=path;
@@ -336,7 +336,7 @@ int main(int argc,char** argv) try {
         doc.save(fs::absolute(dest));
         doc.layers.clear();
         directory=doc.work();
-        ui->set_name(Text(utf8(doc.location.filename())));
+        ui->set_name(Text(utf8(doc.name())));
         ui->set_message("Проект сохранён");
     };
     auto snapshotJob=[&]{
@@ -535,6 +535,7 @@ int main(int argc,char** argv) try {
     ui->on_make_mesh([&]{
         if (cloud && layers.active>=0) meshFrom(layers.items[layers.active],6,false);
     });
+    fs::path form;
     int request=-1;
     int deferred=-1;
     auto protectDraft=[&](int action) {
@@ -618,7 +619,7 @@ int main(int argc,char** argv) try {
             }
             refreshMesh();return;
         }
-        if (id==1 || id==5 || (id==7 && project) || (id>=10 && id<=12)) {
+        if (id==1 || id==5 || (id==7 && project) || id==11 || id==12) {
             auto paths=choose(id);
             if (paths.empty()) return;
             if (id==1 || id==5) {open(paths.front(),true);return;}
@@ -630,7 +631,6 @@ int main(int argc,char** argv) try {
                 workspace.reset(project,state);registration.restore(*ui,workspace,doc);browse(2);ui->set_message(ui->get_notice());
                 return;
             }
-            if (id==10) ui->set_target(Text(utf8(paths.front())));
             if (id==11) ui->set_folder(Text(utf8(paths.front())));
             if (id==12) ui->set_masks_dir(Text(utf8(paths.front())));
             ui->set_reviewed(false);return;
@@ -641,17 +641,18 @@ int main(int argc,char** argv) try {
             next.photos->mode=id==40?Mode::object:id==41?Mode::turntable:Mode::environment;
             install(std::move(next));ui->set_dialog(0);return;
         }
-        if (id==2 && doc.managed()) {save(doc.location);return;}
+        if (!project && (id==2 || id==3 || id==6)) throw std::runtime_error("Сначала создайте или откройте проект");
+        if (id==2 || id==3) {
+            fs::path dest;
+            if (id==2 && isProjectFile(doc.store.manifest)) dest=doc.store.manifest;
+            else if (!snapshot.empty() && !form.empty()) {
+                dest=pathFromUtf8(readJson(form).value("target",""));
+                if (fs::exists(dest)) throw std::runtime_error("Test output already exists");
+            } else dest=saveDialog(doc);
+            if (dest.empty()) return;
+            save(dest);ui->set_dialog(0);return;
+        }
         if (id==13) {
-            int mode=ui->get_dialog();
-            auto dest=pathOf(ui->get_target());
-            if (mode==2) {
-                auto name=str(ui->get_project_name());
-                if (name.empty() || name.find_first_of("/\\:*?\"<>|")!=std::string::npos)
-                    throw std::runtime_error("Введите название проекта без разделителей пути");
-                if (dest.empty()) throw std::runtime_error("Выберите папку для сохранения");
-                save(local(dest,name));ui->set_dialog(0);return;
-            }
             auto p=review(*ui,project);
             std::string key=str(ui->get_folder())+"\n"+str(ui->get_masks_dir())+"\n"+str(ui->get_pattern())+str(ui->get_notice());
             if (!ui->get_reviewed() || confirmed!=key) {
@@ -661,14 +662,8 @@ int main(int argc,char** argv) try {
             workspace.reset(project,state);registration.restore(*ui,workspace,doc);browse(2);ui->set_message("Изменения применены. Сохраните проект.");
             ui->set_dialog(0);return;
         }
-        if (!project && (id==2 || id==3 || id==6)) throw std::runtime_error("Сначала создайте или откройте проект");
-        ui->set_dialog(id==2 || id==3?2:id==6?3:id==8 && project?4:1);
-        ui->set_target("");ui->set_folder("");ui->set_masks_dir("");ui->set_reviewed(false);
-        if (ui->get_dialog()==2) {
-            ui->set_project_name(Text(utf8(doc.location.filename())));
-            ui->set_target(Text(utf8(doc.location.parent_path())));
-            ui->set_notice("В выбранной папке будет создана подпапка с названием проекта.");return;
-        }
+        ui->set_dialog(id==6?3:id==8 && project?4:1);
+        ui->set_folder("");ui->set_masks_dir("");ui->set_reviewed(false);
         ui->set_notice("Выберите папки или введите пути. Для масок используйте шаблон с {stem}.");
     };
     ui->on_browse(browse);
@@ -736,7 +731,7 @@ int main(int argc,char** argv) try {
             slint::CloseRequestResponse::KeepWindowShown:slint::CloseRequestResponse::HideWindow;
     });
     ui->set_message("Готово");
-    fs::path initial,extra,dense,settings,form;
+    fs::path initial,extra,dense,settings;
     bool stopAtCloud=false,exercise=false,meshAfterEdit=false;
     bool timing=false;
     fs::path progressSnapshot;
@@ -813,9 +808,6 @@ int main(int argc,char** argv) try {
                 }
                 if (ui->get_dialog()>1 && ui->get_dialog()<5 && id!=13 && !form.empty() && !snapshot.empty()) {
                     auto fields=readJson(form);
-                    auto dest=pathFromUtf8(fields.value("target",""));
-                    ui->set_target(Text(utf8(dest.parent_path())));
-                    ui->set_project_name(Text(utf8(dest.filename())));
                     ui->set_folder(Text(fields.value("photos","")));
                     ui->set_masks_dir(Text(fields.value("masks","")));
                     ui->set_pattern(Text(fields.value("pattern","{stem}_msk.png")));
@@ -910,7 +902,7 @@ int main(int argc,char** argv) try {
                             pendingFile=dir/"export/model.glb";
                             loading=std::async(std::launch::async,[file=pendingFile]{return std::make_shared<PreviewMesh>(Glb(file).load());});
                             ui->set_busy(true);
-                            ui->set_message(doc.draft()?Text("Модель готова. Сохраните проект"):
+                            ui->set_message((doc.draft() || (doc.managed() && !isProjectFile(doc.store.manifest)))?Text("Модель готова. Сохраните проект"):
                                 doc.managed()?Text("Готово. Модель сохранена в проекте"):Text("Готово: "+utf8(dir/"export/model.glb")));
                         }
                     }

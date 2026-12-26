@@ -66,6 +66,17 @@ if __name__=="__main__":
     from PIL import Image
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
+        save=[(20,12),(70,102)]
+        create=[(20,12),(70,46),(466,400)]
+        assert b"checked=0" in run(root,create+save,None)
+        path=root/"Первое сохранение"
+        run(root,create+save,path)
+        project=path.with_suffix(".uow")
+        assert project.read_bytes()[:4]==b"UOW\x01"
+        assert b"checked=0" in run(root,[(22,48)],project)
+        copy=root/"Второй проект.uow"
+        run(root,[(20,12),(70,130)],copy,project)
+        assert copy.read_bytes()==project.read_bytes()
         for clicks,name in (([(20,12),(70,74)],"simple"),([(22,48)],"Новый проект")):
             folder=root/name
             folder.mkdir()

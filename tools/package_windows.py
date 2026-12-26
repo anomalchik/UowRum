@@ -40,6 +40,7 @@ with ZipFile(temp,"w",ZIP_DEFLATED) as z:
     for name in ["uowrum-desktop.exe","uowrum.exe","slint_cpp.dll"]:
         z.write(build/name,name)
     z.write(root/"README.md","README.md")
+    z.write(root/"tools/register-uow.ps1","register-uow.ps1")
     for name,path in notices.items():
         z.write(path,"licenses/"+name)
 with ZipFile(temp) as z:

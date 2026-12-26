@@ -206,12 +206,10 @@ export component Viewer inherits Window {
     callback open-file();
     callback command(int);
     in-out property <int> dialog;
-    in-out property <string> target;
     in-out property <string> folder;
     in-out property <string> masks-dir;
     in-out property <string> pattern: "{stem}_msk.png";
     in-out property <string> notice;
-    in-out property <string> project-name;
     in-out property <bool> reviewed;
     private property <bool> project-menu;
     private property <bool> import-menu;
@@ -724,12 +722,19 @@ export component Viewer inherits Window {
     if root.dialog==1: Rectangle {
         z: 14; background: #0007; TouchArea {}
         Rectangle {
-            width: 330px; height: 252px; background: #2a2c30; border-color: #585b60; border-width: 1px;
+            width: 554px; height: 280px; background: #2a2c30; border-color: #585b60; border-width: 1px;
             Label { x: 22px; y: 14px; height: 26px; font-weight: 600; font-size: 16px; text: "Новый проект"; }
-            for title[i] in ["Базовое сканирование","Поворотный стол","Окружение"]: Command {
-                x: 22px; width: 286px; height: 36px; y: 54px + i*44px; label: title; activate => {root.action(40+i);}
+            for title[i] in ["Базовое\nсканирование","Поворотный\nстол","Окружение"]: Rectangle {
+                x: 22px + i*174px; width: 162px; height: 162px; y: 52px;
+                background: choose-mode.pressed ? #374e64 : choose-mode.has-hover ? #394858 : #34373c;
+                border-radius: 6px; border-width: 1px; border-color: choose-mode.has-hover ? #98c8f5 : #51565d;
+                Image { y: 16px; width: 84px; height: 84px;
+                    source: [@image-url("icons/scan-object.svg"),@image-url("icons/scan-table.svg"),@image-url("icons/scan-scene.svg")][i]; }
+                Text { y: 103px; height: 42px; width: parent.width; text: title; font-size: 14px;
+                    horizontal-alignment: center; vertical-alignment: center; color: #edf0f4; }
+                choose-mode := TouchArea { clicked => {root.action(40+i);} }
             }
-            Command { x: 208px; width: 100px; y: 202px; label: "Отмена"; activate => {root.dialog=0;} }
+            Command { x: 432px; width: 100px; y: 232px; label: "Отмена"; activate => {root.dialog=0;} }
         }
     }
     if root.dialog==5: Rectangle {
@@ -743,28 +748,19 @@ export component Viewer inherits Window {
             Command { x: 304px; y: 78px; width: 136px; primary: true; label: "Сохранить…"; activate => {root.action(2);} }
         }
     }
-    if root.dialog > 1 && root.dialog < 5: Rectangle {
+    if root.dialog==3 || root.dialog==4: Rectangle {
         z: 14;
         background: #0007; TouchArea {}
         Rectangle {
             width: 586px; height: 346px; background: #2a2c30; border-color: #585b60; border-width: 1px;
             Label { x: 22px; y: 14px; height: 26px; font-weight: 600; font-size: 16px;
-                text: ["","Новый проект","Сохранить как","Импорт масок","Добавить папку"][root.dialog]; }
-            if root.dialog==2: Rectangle { y: 56px; height: 30px;
-                Label { x: 22px; text: "Название"; }
-                Entry { x: 144px; width: 420px; value <=> root.project-name; }
-            }
-            if root.dialog==2: Rectangle { y: 94px; height: 30px;
-                Label { x: 22px; text: "Папка"; }
-                Entry { x: 144px; width: 362px; value <=> root.target; }
-                Command { x: 514px; width: 50px; label: "…"; activate => {root.action(10);} }
-            }
+                text: root.dialog==3 ? "Импорт масок" : "Добавить папку"; }
             if root.dialog==4: Rectangle { y: 132px; height: 30px;
                 Label { x: 22px; text: "Папка фото"; }
                 Entry { x: 144px; width: 362px; value <=> root.folder; }
                 Command { x: 514px; width: 50px; label: "…"; activate => {root.action(11);} }
             }
-            if root.dialog!=2: Rectangle { y: 170px; height: 68px;
+            Rectangle { y: 170px; height: 68px;
                 Label { x: 22px; y: 0; height: 29px; text: "Маски (опция)"; }
                 Entry { y: 0; x: 144px; width: 362px; value <=> root.masks-dir; }
                 Command { y: 0; x: 514px; width: 50px; label: "…"; activate => {root.action(12);} }
@@ -774,7 +770,7 @@ export component Viewer inherits Window {
             Text { x: 22px; y: 246px; width: 542px; height: 46px; color: #c3ccda; font-size: 13px; text: root.notice; wrap: word-wrap; overflow: elide; }
             Command { x: 310px; y: 298px; width: 110px; label: "Отмена"; activate => {root.dialog=0;} }
             Command { x: 430px; y: 298px; width: 134px; primary: true;
-                label: root.dialog==2 ? "Сохранить" : root.reviewed ? "Применить" : "Проверить";
+                label: root.reviewed ? "Применить" : "Проверить";
                 activate => {root.action(13);} }
         }
     }

@@ -6,6 +6,36 @@
 #include <shobjidl.h>
 #endif
 namespace desktop {
+inline fs::path saveDialog(const Document& doc) {
+#ifdef _WIN32
+    std::vector<wchar_t> name(32768);
+    auto suggested=doc.name().wstring();
+    if (!suggested.empty()) suggested+=L".uow";
+    if (suggested.size()<name.size()) std::copy(suggested.begin(),suggested.end(),name.begin());
+    OPENFILENAMEW d{};
+    d.lStructSize=sizeof(d);d.hwndOwner=GetActiveWindow();
+    d.lpstrTitle=L"Сохранить проект как";
+    d.lpstrFilter=L"Проект UowRum (*.uow)\0*.uow\0\0";
+    d.lpstrDefExt=L"uow";
+    d.lpstrInitialDir=doc.location.empty()?nullptr:doc.location.c_str();
+    d.lpstrFile=name.data();d.nMaxFile=DWORD(name.size());
+    d.Flags=OFN_EXPLORER|OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
+    if (GetSaveFileNameW(&d)) return name.data();
+    if (CommDlgExtendedError()) throw std::runtime_error("Ошибка диалога сохранения");
+    return {};
+#else
+    auto dialog=popen("zenity --file-selection --save --confirm-overwrite --file-filter='*.uow'","r");
+    if (!dialog) throw std::runtime_error("Не удалось открыть диалог сохранения");
+    std::string result;
+    char buf[1024];
+    while (fgets(buf,sizeof(buf),dialog)) result+=buf;
+    int status=pclose(dialog);
+    if (status==256) return {};
+    if (status!=0) throw std::runtime_error("Для сохранения установите Zenity");
+    if (!result.empty() && result.back()=='\n') result.pop_back();
+    return pathFromUtf8(result);
+#endif
+}
 inline std::vector<fs::path> choose(int command) {
 #ifdef _WIN32
     if (command>=10) {
@@ -13,7 +43,7 @@ inline std::vector<fs::path> choose(int command) {
         auto hr=CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dlg));
         if (FAILED(hr)) throw std::runtime_error("Диалог папки недоступен");
         dlg->SetOptions(FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST|FOS_NOCHANGEDIR);
-        dlg->SetTitle(command==10?L"Где создать папку проекта":command==11?L"Папка фотографий":L"Папка масок");
+        dlg->SetTitle(command==11?L"Папка фотографий":L"Папка масок");
         IShellItem* item=nullptr;
         fs::path result;
         if (SUCCEEDED(dlg->Show(GetActiveWindow())) && SUCCEEDED(dlg->GetResult(&item))) {
@@ -30,7 +60,7 @@ inline std::vector<fs::path> choose(int command) {
         OPENFILENAMEW d{};
         d.lStructSize=sizeof(d);d.hwndOwner=GetActiveWindow();
         d.lpstrFile=buf.data();d.nMaxFile=DWORD(buf.size());
-        d.lpstrFilter=command==1?L"Проект UowRum (project.json)\0*.json\0\0":
+        d.lpstrFilter=command==1?L"Проекты UowRum (*.uow; project.json)\0*.uow;project.json\0\0":
                         command==7?L"Фотографии\0*.jpg;*.jpeg;*.png\0\0":L"Модель или облако\0*.ply;*.glb\0\0";
         d.Flags=OFN_EXPLORER|OFN_FILEMUSTEXIST|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST;
         if (command==7) d.Flags|=OFN_ALLOWMULTISELECT;

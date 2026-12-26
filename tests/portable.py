@@ -1,6 +1,7 @@
 """Slint project creation, portable copy, selection and corrupt archive handling."""
 from pathlib import Path
 from PIL import Image
+from uow_file import read_uow
 import json,os,subprocess,sys,tempfile,zipfile,shutil
 
 def click(x,y):
@@ -32,25 +33,25 @@ with tempfile.TemporaryDirectory() as td:
     apply=click(840,549)
     create=menu+click(70,46)
     save=menu+click(70,102)
-    empty=root/"Улица"
-    assert b"checked=0" in shot(*create,*click(640,444),*save,*click(700,549),fields=dict(target=empty))
+    empty=root/"Улица.uow"
+    assert b"checked=0" in shot(*create,*click(814,400),*save,fields=dict(target=""))
     assert not empty.exists()
-    shot(*create,*click(640,444),*save,*apply,fields=dict(target=empty))
-    assert json.loads((empty/"project.json").read_bytes())["input"]["mode"]=="environment"
+    shot(*create,*click(814,400),*save,fields=dict(target=empty))
+    assert read_uow(empty)["input"]["mode"]=="environment"
     assert b"checked=0" in shot(empty)
-    draft=create+click(640,444)+click(775,345)+apply+apply
-    assert b"checked=4" in shot(*draft,*create,*click(640,356),*click(655,440),fields=dict(photos=photos,masks=photos))
-    assert b"checked=0" in shot(*draft,*create,*click(640,356),*click(501,440),fields=dict(photos=photos,masks=photos))
+    draft=create+click(814,400)+click(775,345)+apply+apply
+    assert b"checked=4" in shot(*draft,*create,*click(466,400),*click(655,440),fields=dict(photos=photos,masks=photos))
+    assert b"checked=0" in shot(*draft,*create,*click(466,400),*click(501,440),fields=dict(photos=photos,masks=photos))
     for table in (True,False):
-        dest=root/str(table)
-        result=shot(*create,*click(640,400 if table else 356),*click(775,345),*apply,*apply,
-                    *save,*apply,fields=dict(target=dest,photos=photos,masks=photos))
+        dest=root/f"{table}.uow"
+        result=shot(*create,*click(640 if table else 466,400),*click(775,345),*apply,*apply,
+                    *save,fields=dict(target=dest,photos=photos,masks=photos))
         assert b"checked=4" in result,result
-        info=json.loads((dest/"project.json").read_bytes())
+        info=read_uow(dest)
         assert info["schema"]==3 and info["input"]["mode"]==("turntable" if table else "object")
         for group in ("images","masks"):
             archive=info["archives"][group]
-            with zipfile.ZipFile(dest/"cache"/archive["file"]) as z:
+            with zipfile.ZipFile(root/"cache"/archive["file"]) as z:
                 assert len(z.namelist())==4 and z.testzip() is None
                 for path,record in archive["files"].items():
                     assert z.read(record["key"]+"/0")== (photos/Path(path).name).read_bytes()
@@ -62,18 +63,22 @@ with tempfile.TemporaryDirectory() as td:
             assert any(r>180 and r>g+40 for _,(r,g,b) in badge.crop((0,0,18,18)).getcolors())
             assert any(b>160 for _,(r,g,b) in badge.crop((22,3,35,15)).getcolors())
     shutil.rmtree(photos)
-    copy=root/"Копия 1"
-    shot(dest,*menu,*click(65,130),*apply,fields=dict(target=copy))
-    shutil.rmtree(dest)
+    copy=root/"Копия 1.uow"
+    shot(dest,*menu,*click(65,130),fields=dict(target=copy))
+    assert not (root/"project.json").exists()
+    assert read_uow(copy)["archives"]["images"]["file"]!=info["archives"]["images"]["file"]
+    dest.unlink()
+    for archive in info["archives"].values():
+        (root/"cache"/archive["file"]).unlink()
     assert b"checked=4" in shot(copy)
     photo=click(302,13)
     hide=photo+click(345,157)+["--drag","735","300","800","360"]
     undo=photo+click(345,214)
     shot(copy,*hide,*undo,*save)
-    assert json.loads((copy/"project.json").read_bytes())["input"]["views"][0]["mask"].endswith("0_msk.png")
+    assert read_uow(copy)["input"]["views"][0]["mask"].endswith("0_msk.png")
     shot(copy,*hide,*save)
     assert b"checked=4" in shot(copy)
-    cfg=json.loads((copy/"project.json").read_bytes())
+    cfg=read_uow(copy)
     assert "mask-" in cfg["input"]["views"][0]["mask"]
     masks=root/"замена"
     masks.mkdir()
@@ -81,7 +86,7 @@ with tempfile.TemporaryDirectory() as td:
     result=shot(copy,*click(53,100),*apply,*apply,*save,
                 fields=dict(masks=masks,pattern="pre_{stem}_end.png"))
     assert "Пропущено: 3".encode() in result and "Заменить: 1".encode() in result,result
-    assert json.loads((copy/"project.json").read_bytes())["input"]["views"][1]["mask"].endswith("pre_1_end.png")
+    assert read_uow(copy)["input"]["views"][1]["mask"].endswith("pre_1_end.png")
     shot(copy,*menu,*click(115,157),*click(288,158),*click(700,549))
     from PIL import ImageChops
     def tooltip(x):
@@ -103,7 +108,7 @@ with tempfile.TemporaryDirectory() as td:
         file.unlink()
     assert b"layers=2 marked=0 removed=1" in shot(copy,*click(80,129))
     assert b"layers=2 marked=0 removed=0" in shot(copy,*click(80,154))
-    current=json.loads((copy/"project.json").read_bytes())
+    current=read_uow(copy)
     assert current["layers"][0]["id"]!=current["layers"][1]["id"]
     assert current["archives"]["images"]==cfg["archives"]["images"]
     # Save As migrates schema 2 without writing to its sources.
@@ -115,13 +120,13 @@ with tempfile.TemporaryDirectory() as td:
     legacy=json.dumps(dict(schema=2,mode="object",views=[dict(photo="a.png",width=20,height=20,
                       metadata=dict(orientation=1,equivalent_35mm=35))]))
     (old/"project.json").write_text(legacy)
-    dest=root/"migrated"
-    shot(old,*menu,*click(65,130),*apply,fields=dict(target=dest))
+    dest=root/"migrated.uow"
+    shot(old,*menu,*click(65,130),fields=dict(target=dest))
     assert (old/"project.json").read_text()==legacy and not (old/"cache").exists()
     shutil.rmtree(old)
     assert b"checked=1 included=1" in shot(dest)
     shot(dest,"--exclude","1",*save)
     assert b"checked=1 included=0" in shot(dest)
-    broken=copy/"cache"/cfg["archives"]["images"]["file"]
+    broken=root/"cache"/cfg["archives"]["images"]["file"]
     broken.write_bytes(broken.read_bytes()[:-32])
     shot(copy,ok=False)

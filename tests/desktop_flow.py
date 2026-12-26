@@ -12,6 +12,7 @@ import numpy as np
 from PIL import Image
 from turntable_cli import create
 from texture_cli import validate
+from uow_file import read_uow
 
 def click(x,y):
     return (x,y,x,y)
@@ -23,7 +24,9 @@ def window(*actions,new=False,progress=None):
     if progress:
         partial=root/f"partial-{progress}.png"
         args+=["--progress-snapshot",partial]
-    args+=["--form",form] if new else [project]
+    if not new:
+        args.append(project/filename)
+    args+=["--form",form]
     for a in actions:
         args+=["--drag",*map(str,a)]
     result=subprocess.run(args,timeout=210,capture_output=True,env=dict(os.environ,SLINT_SCALE_FACTOR="1"))
@@ -42,7 +45,7 @@ def window(*actions,new=False,progress=None):
     return result.stdout
 
 def config():
-    return json.loads((project/"project.json").read_bytes())
+    return read_uow(project/filename)
 
 def check_pyramids(image):
     archive=config()["archives"]["cameras"]
@@ -73,15 +76,16 @@ with tempfile.TemporaryDirectory() as td:
     photos=root/"фото"
     create(photos)
     project=root/"Обход"
+    filename="Сцена 1.uow"
     form=root/"form.json"
-    form.write_text(json.dumps(dict(photos=photos,masks=photos,target=project),default=str))
+    form.write_text(json.dumps(dict(photos=photos,masks=photos,target=project/filename),default=str))
     menu=click(20,12)
     model=click(234,13)
     save=click(70,101)
     apply=click(840,549)
     play=click(612,48)
     matched=window(menu,click(70,46),click(640,400),click(775,345),apply,apply,
-                   play,menu,save,apply,new=True,progress=1)
+                   play,menu,save,new=True,progress=1)
     shutil.rmtree(photos)
     assert b"goal=1 completed=1" in matched and b"camera_scene=1 pins=24" in matched
     assert b"registered=24 pairs=48" in matched and b"camera_scene=1 pins=24" in window()
@@ -150,6 +154,9 @@ with tempfile.TemporaryDirectory() as td:
         del run["pipeline"]
         if run["stage"]>=4:
             run["stage"]-=1
-    (project/"project.json").write_text(json.dumps(legacy))
+    filename="project.json"
+    (project/filename).write_text(json.dumps(legacy))
+    form.write_text(json.dumps(dict(target=project/"converted.uow"),default=str))
     assert b"completed=6" in window(menu,save)
+    filename="converted.uow"
     assert [r["stage"] for r in config()["runs"]]==[4,6]
