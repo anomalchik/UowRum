@@ -165,7 +165,7 @@ with tempfile.TemporaryDirectory() as td:
     assert b"completed=0" in window(click(290,655))
     assert b"completed=6" in window(click(290,655),click(290,655))
     # Clearing temporary cache keeps the active layer usable and restores others on demand.
-    cleaned=window(glb,menu,click(70,214),click(85,154))
+    cleaned=window(glb,menu,click(70,242),click(85,154))
     assert b"layers=4" in cleaned and b"completed=6" in cleaned
     # Double-clicking stage 6 opens its individual dialog; choosing 1024 and clicking OK persists into .uow.
     assert b"completed=5" in window(click(1150,72),click(1150,72),click(720,411),click(720,441),click(594,474),menu,save)

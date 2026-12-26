@@ -211,6 +211,11 @@ int main(int argc,char** argv) try {
     std::atomic<int> openedPercent{};
     std::future<std::pair<Document,Registration>> opening;
     bool interactiveOpen=false;
+    std::atomic<int> maskedPercent{};
+    std::future<Project> masking;
+    // Generated masks are shown for review before they replace the current ones.
+    struct MaskReview { Images before; std::vector<bool> excluded; fs::path folder; };
+    std::optional<MaskReview> maskReview;
     std::future<Model> loading;
     std::future<Frame> frame;
     std::optional<ViewState> last;
@@ -730,6 +735,39 @@ int main(int argc,char** argv) try {
             ui->set_tool(id-27);ui->set_masks(true);
             ui->set_message(tr(S::mask_select));return;
         }
+        if (id==14) {
+            if (!project) throw std::runtime_error(tr(S::err_need_project));
+            if (project->mode!=Mode::turntable) throw std::runtime_error(tr(S::err_masks_table));
+            if (ui->get_included()<3 || ui->get_checked()!=int(project->views.size()))
+                throw std::runtime_error(tr(S::err_three_shots));
+            ui->set_dialog(8);return;
+        }
+        if (id==15) {
+            std::vector<fs::path> file;
+            if (!snapshot.empty() && !form.empty()) file={pathFromUtf8(readJson(form).at("empty"))};
+            else file=choose(15);
+            if (!file.empty()) ui->set_empty_frame(Text(utf8(file.front())));
+            return;
+        }
+        if (id==16) {
+            const auto text=str(ui->get_empty_frame());
+            std::optional<fs::path> empty;
+            if (!text.empty()) {
+                empty=pathFromUtf8(text);
+                if (!fs::is_regular_file(*empty)) throw std::runtime_error(tr(S::err_open_file,text));
+            }
+            ui->set_dialog(0);
+            maskReview=MaskReview{project,workspace.excluded(),directory/("masks-"+serial())};
+            maskedPercent=0;cancel=false;
+            ui->set_busy(true);ui->set_cancellable(true);
+            masking=std::async(std::launch::async,[input=*workspace.selected(),dest=maskReview->folder,empty,&maskedPercent,&cancel] {
+                return subtractBackground(input,dest,empty,{[&](double p){
+                    if (cancel) throw std::runtime_error("cancelled");
+                    maskedPercent=int(p*100);
+                }});
+            });
+            return;
+        }
         if (id==33) {
             auto& history=maskHistory[index];
             if (!history.empty()) {replaceMask(history.back());history.pop_back();}
@@ -863,6 +901,23 @@ int main(int argc,char** argv) try {
         ui->set_masks_dir("");ui->set_reviewed(false);
         ui->set_notice(tr(S::mask_instructions));
     };
+    ui->on_review_masks([&](bool accept){
+        if (!maskReview || masking.valid()) return;
+        auto review=std::move(*maskReview);
+        maskReview.reset();
+        ui->set_mask_review(false);ui->set_busy(false);
+        if (accept) {
+            doc.photos=project;++doc.revision;refreshSteps=true;
+            maskHistory.clear();
+        } else {
+            project=review.before;
+            workspace.reset(project,review.excluded);
+            std::error_code ec;
+            fs::remove_all(review.folder,ec);
+        }
+        registration.restore(*ui,workspace,doc);browse(2);
+        ui->set_message(tr(accept?S::changes_applied:S::masks_discarded));
+    });
     ui->on_browse(browse);
     ui->on_select_shot([&](int i) {
         if (project && i>=0 && size_t(i)<project->views.size()) {index=i;browse(2);}
@@ -953,8 +1008,8 @@ int main(int argc,char** argv) try {
     });
     ui->on_cancel([&]{cancel=true;});
     ui->window().on_close_requested([&] {
-        if (build.valid() || opening.valid()) cancel=true;
-        return build.valid() || loading.valid() || saving.valid() || opening.valid() || protectDraft(43)?
+        if (build.valid() || opening.valid() || masking.valid()) cancel=true;
+        return masking.valid() || build.valid() || loading.valid() || saving.valid() || opening.valid() || protectDraft(43)?
             slint::CloseRequestResponse::KeepWindowShown:slint::CloseRequestResponse::HideWindow;
     });
     fs::path initial,extra,dense,settings;
@@ -1104,6 +1159,28 @@ int main(int argc,char** argv) try {
                         if (!extra.empty()) open(extra);
                         if (requestedMasks) ui->set_masks(ui->get_has_masks());
                         if (selectedShot>=0) ui->invoke_select_shot(selectedShot);
+                    }
+                }
+            }
+            if (masking.valid()) {
+                if (!ready(masking)) ui->set_message(Text(tr(S::masks_percent,maskedPercent.load())));
+                else {
+                    ui->set_cancellable(false);
+                    try {
+                        const auto result=masking.get();
+                        auto next=std::make_shared<Project>(*project);
+                        for (const auto& v:result.views)
+                            std::ranges::find(next->views,v.photo,&View::photo)->mask=v.mask;
+                        project=next;
+                        workspace.reset(project,maskReview->excluded);
+                        ui->set_masks(true);ui->set_mask_review(true);
+                        browse(2);
+                        ui->set_message(tr(S::masks_check));
+                    } catch (const std::exception& e) {
+                        std::error_code ec;
+                        fs::remove_all(maskReview->folder,ec);
+                        maskReview.reset();ui->set_busy(false);
+                        ui->set_message(cancel?Text(tr(S::masks_discarded)):Text(tr(S::masks_failed,std::string(e.what()))));
                     }
                 }
             }
@@ -1258,7 +1335,7 @@ int main(int argc,char** argv) try {
             }
             if (frame.valid()) return;
             if (hoverUntil && Clock::now()<*hoverUntil) return;
-            if (shown && scanned && !loading.valid() && !build.valid() && !saving.valid() && !drags.empty()) {
+            if (shown && scanned && !masking.valid() && !loading.valid() && !build.valid() && !saving.valid() && !drags.empty()) {
                 auto action=std::move(drags.front());
                 auto& path=action.path;
                 drags.erase(drags.begin());
@@ -1324,7 +1401,7 @@ int main(int argc,char** argv) try {
                     frame=std::async(std::launch::async,render,model,state);
                 }
             } else if (!opening.valid() && !loading.valid() && !shown) shown=1;
-            if (!snapshot.empty() && scanned && shown && !frame.valid() && !loading.valid() && !build.valid() && !saving.valid() && ++shown>5) {
+            if (!snapshot.empty() && scanned && shown && !masking.valid() && !frame.valid() && !loading.valid() && !build.valid() && !saving.valid() && ++shown>5) {
                 if (timing) {
                     if (!idle) idle=Clock::now();
 #ifdef _WIN32
@@ -1361,7 +1438,7 @@ int main(int argc,char** argv) try {
                 slint::quit_event_loop();
             }
         } catch (const std::exception& e) {
-            ui->set_busy(build.valid() || loading.valid() || saving.valid() || opening.valid());
+            ui->set_busy(build.valid() || loading.valid() || saving.valid() || opening.valid() || maskReview);
             error(e);
         }
     });

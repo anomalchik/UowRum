@@ -314,6 +314,9 @@ export component Viewer inherits Window {
     private property <int> set-side;
     private property <bool> set-vsync;
     callback settings-ok();
+    in-out property <string> empty-frame;
+    in property <bool> mask-review;
+    callback review-masks(bool);
     function open-settings() {
         Menus.opened = ""; Dropdowns.opened = "";
         root.set-language = root.language; root.set-side = root.right-side ? 1 : 0; root.set-vsync = root.vsync;
@@ -378,7 +381,7 @@ export component Viewer inherits Window {
                     else { root.side-size=264px; root.film-size=246px; root.info-size=236px; root.sidebar=true; root.film=true; root.right-side=false; }
                 } }
             MenuText { label: S.processing; entries: [
-                    root.cancellable ? (root.running-step==0 ? S.cancel_opening : S.stop_after_stage) : S.run,
+                    root.cancellable ? (root.running-step==0 ? S.cancel : S.stop_after_stage) : S.run,
                     S.limit_volume,
                     S.params_matching + "…",
                     S.params_sparse + "…",
@@ -432,7 +435,7 @@ export component Viewer inherits Window {
             Tool { width: 185px; icon: root.cancellable ? @image-url("icons/stop.svg") : @image-url("icons/play.svg");
                 label: root.cancellable ? S.stop : root.stages[root.goal - 1];
                 available: root.cancellable || root.can-run || (root.goal>=5 && root.editing && root.meshable);
-                hint: root.cancellable ? (root.running-step==0 ? S.cancel_opening : S.stop_after_stage) : S.fmt(S.calculate_to,root.stages[root.goal - 1],""); hover(t) => {root.tip=t;}
+                hint: root.cancellable ? (root.running-step==0 ? S.cancel : S.stop_after_stage) : S.fmt(S.calculate_to,root.stages[root.goal - 1],""); hover(t) => {root.tip=t;}
                 activate => { if root.cancellable { root.cancel(); } else { root.build(root.goal); } } }
         }
         Label { x: 730px; width: parent.width - 746px; horizontal-alignment: right; text: root.name; color: #acaeb2; }
@@ -812,16 +815,16 @@ export component Viewer inherits Window {
     if root.project-menu: Rectangle {
         z: 12;
         TouchArea { clicked => { root.project-menu=false;root.import-menu=false; } }
-        Rectangle { x: 3px; y: 28px; width: 228px; height: 204px; background: #323438;
+        Rectangle { x: 3px; y: 28px; width: 228px; height: 232px; background: #323438;
             border-width: 1px; border-color: #18191b;
-            for title[i] in [S.create_project + "…",S.open_project + "…",S.save,S.save_as + "…",S.import_data,S.open_model + "…",S.clear_cache]: Rectangle {
+            for title[i] in [S.create_project + "…",S.open_project + "…",S.save,S.save_as + "…",S.import_data,S.create_masks + "…",S.open_model + "…",S.clear_cache]: Rectangle {
                 x: 4px; y: 4px + i*28px; height: 28px; width: 220px;
                 background: item.has-hover || (i==4 && root.import-menu) ? #405367 : transparent;
                 Label { x: 10px; text: title; }
                 if i==4: Label { x: parent.width - 22px; width: 12px; text: "›"; }
                 item := TouchArea {
                     changed has-hover => { if self.has-hover {root.import-menu=i==4;} }
-                    clicked => { if i==4 {root.import-menu=true;} else {root.action(i==6 ? 35 : i);} }
+                    clicked => { if i==4 {root.import-menu=true;} else {root.action(i==5 ? 14 : i==6 ? 5 : i==7 ? 35 : i);} }
                 }
             }
         }
@@ -991,6 +994,27 @@ export component Viewer inherits Window {
             Label { x: 12px; y: 10px; height: 28px; text: S.language + ":"; }
             DropDown { id: "u-lang"; x: 236px; y: 10px; width: 194px; items: root.languages; current <=> root.set-language; }
         }
+    }
+    if root.dialog==8: ParamWindow {
+        title: S.create_masks; box-height: 216px;
+        accept => { root.action(16); }
+        reject => { root.dialog = 0; }
+        SectionTitle { y: 0; text: S.subtract_background; }
+        Rectangle {
+            y: 22px; height: 44px; border-width: 1px; border-color: #36393e; border-radius: 3px;
+            Label { x: 12px; y: 8px; height: 28px; width: 130px; text: S.empty_frame + ":"; }
+            Entry { x: 146px; y: 8px; width: 232px; height: 28px; value <=> root.empty-frame; }
+            Command { x: 384px; y: 8px; width: 46px; height: 28px; label: "…"; activate => {root.action(15);} }
+        }
+        Text { x: 2px; y: 74px; height: 52px; width: 438px; text: S.empty_frame_hint; color: #a9adb3; font-size: 12px; wrap: word-wrap; }
+    }
+    if root.mask-review: Rectangle {
+        z: 9; y: 104px; width: 440px; height: 40px; background: #26282b;
+        border-width: 1px; border-color: #5a5f66; border-radius: 3px;
+        TouchArea {}
+        Label { x: 14px; width: 200px; text: S.masks_check; }
+        Command { x: 222px; y: 6px; width: 100px; height: 28px; primary: true; label: S.apply; activate => {root.review-masks(true);} }
+        Command { x: 330px; y: 6px; width: 100px; height: 28px; label: S.cancel; activate => {root.review-masks(false);} }
     }
     if root.dialog==3: Rectangle {
         z: 14;

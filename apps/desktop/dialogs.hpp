@@ -45,7 +45,7 @@ inline fs::path saveDialog(const Document& doc) {
 }
 inline std::vector<fs::path> choose(int command) {
 #ifdef _WIN32
-    if (command==8 || command>=10) {
+    if (command==8 || command==12) {
         IFileOpenDialog* dlg=nullptr;
         auto hr=CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dlg));
         if (FAILED(hr)) throw std::runtime_error(tr(S::err_folder_dialog));
@@ -68,7 +68,7 @@ inline std::vector<fs::path> choose(int command) {
         d.lStructSize=sizeof(d);d.hwndOwner=GetActiveWindow();
         d.lpstrFile=buf.data();d.nMaxFile=DWORD(buf.size());
         const auto filter=command==1?fileFilter(L"UowRum (*.uow; project.json)",L"*.uow;project.json"):
-            command==7?fileFilter(wide(S::shots),L"*.jpg;*.jpeg;*.png"):fileFilter(wide(S::model_or_cloud),L"*.ply;*.glb");
+            command==7 || command==15?fileFilter(wide(S::shots),L"*.jpg;*.jpeg;*.png"):fileFilter(wide(S::model_or_cloud),L"*.ply;*.glb");
         d.lpstrFilter=filter.c_str();
         d.Flags=OFN_EXPLORER|OFN_FILEMUSTEXIST|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST;
         if (command==7) d.Flags|=OFN_ALLOWMULTISELECT;
@@ -83,7 +83,7 @@ inline std::vector<fs::path> choose(int command) {
         if (auto code=CommDlgExtendedError()) throw std::runtime_error(tr(S::err_file_dialog,code));
     }
 #else
-    if (command==8 || command>=10) {
+    if (command==8 || command==12) {
         auto dialog=popen("zenity --file-selection --directory","r");
         if (!dialog) throw std::runtime_error(tr(S::err_folder_dialog));
         std::string result;

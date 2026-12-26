@@ -38,6 +38,15 @@
   "mask_folder": "Mask folder",
   "mask_pattern": "Mask pattern",
   "import_masks": "Import masks",
+  "create_masks": "Create masks",
+  "subtract_background": "Background subtraction",
+  "empty_frame": "Empty scene",
+  "empty_frame_hint": "A photo without the object is optional. Otherwise the background is estimated from the series. The camera must stay still. Current masks are replaced only after you confirm.",
+  "masks_percent": "Creating masks   {0}%",
+  "masks_check": "Check the masks on the photos",
+  "masks_failed": "Could not separate the background: {0}",
+  "masks_discarded": "Masks unchanged",
+  "err_masks_table": "Background subtraction requires the Turntable mode",
   "point_cloud": "Point cloud",
   "model_or_cloud": "Model or point cloud",
 
@@ -60,7 +69,6 @@
   "settings_applied": "Settings applied",
 
   "run": "Start processing",
-  "cancel_opening": "Cancel opening",
   "stop_after_stage": "Stop after this stage",
   "calculate_to": "Process up to and including “{0}”",
   "stage_hint": "{0}   ·   double-click for parameters",

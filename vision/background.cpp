@@ -41,7 +41,7 @@ cv::Mat translate(const cv::Mat& src,int x,int y) {
     return dst;
 }
 }
-void subtractBackground(Project project,const fs::path& output,const std::optional<fs::path>& empty) {
+Project subtractBackground(Project project,const fs::path& output,const std::optional<fs::path>& empty,Progress progress) {
     if (project.mode!=Mode::turntable || project.views.size()<3 || fs::exists(output))
         throw std::invalid_argument("Expected a turntable series and a new destination");
     const auto raw=project.views.front().size;
@@ -58,6 +58,7 @@ void subtractBackground(Project project,const fs::path& output,const std::option
         auto f=image(project.views[i*(project.views.size()-1)/(n-1)],size);
         auto [x,y,bias]=registerFrame(ref,f);
         samples.push_back(translate(f+cv::Scalar::all(bias),-x,-y));
+        progress(.2*(i+1)/n);
     }
     cv::Mat uncertain(size,CV_8U,cv::Scalar(0));
     if (!empty) for (int j=0;j<size.height;++j) for (int i=0;i<size.width;++i) {
@@ -112,8 +113,10 @@ void subtractBackground(Project project,const fs::path& output,const std::option
         v.mask=save(mask,"mask-");
         if (!empty) save(unknown,"uncertain-");
         log<<i+1<<','<<x<<','<<y<<','<<bias<<','<<count<<','<<cv::countNonZero(unknown)<<'\n';
+        progress(.2+.8*(i+1)/project.views.size());
     }
     log.close();
     saveProject(project,dest/"project");
+    return project;
 }
 }
