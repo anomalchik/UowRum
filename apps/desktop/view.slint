@@ -316,6 +316,9 @@ export component Viewer inherits Window {
     callback settings-ok();
     in-out property <string> empty-frame;
     in property <bool> mask-review;
+    in-out property <int> mask-method;
+    in property <bool> model-ready;
+    private property <bool> neural: root.project-mode != 1 || root.mask-method == 1;
     callback review-masks(bool);
     function open-settings() {
         Menus.opened = ""; Dropdowns.opened = "";
@@ -404,7 +407,7 @@ export component Viewer inherits Window {
                 settings-hit := TouchArea { clicked => { root.open-settings(); } }
             }
             MenuText { label: S.help; entries: [S.controls, S.about];
-                choose(i) => { root.tip = i == 0 ? S.controls_text : "UowRum 0.5.0   ·   Vulkan Compute   ·   Made with Slint   ·   https://slint.dev"; } }
+                choose(i) => { root.tip = i == 0 ? S.controls_text : "UowRum 0.6.0   ·   Vulkan Compute   ·   Made with Slint   ·   https://slint.dev"; } }
         }
     }
     tools := Rectangle {
@@ -975,7 +978,7 @@ export component Viewer inherits Window {
         }
     }
     if root.dialog==7: ParamWindow {
-        title: S.settings; box-height: 270px;
+        title: S.settings; box-height: 344px;
         accept => {
             root.language = root.set-language; root.right-side = root.set-side == 1; root.vsync = root.set-vsync;
             root.dialog = 0; root.settings-ok();
@@ -994,19 +997,33 @@ export component Viewer inherits Window {
             Label { x: 12px; y: 10px; height: 28px; text: S.language + ":"; }
             DropDown { id: "u-lang"; x: 236px; y: 10px; width: 194px; items: root.languages; current <=> root.set-language; }
         }
+        SectionTitle { y: 192px; text: S.neural_section; }
+        Rectangle {
+            y: 214px; height: 48px; border-width: 1px; border-color: #36393e; border-radius: 3px;
+            Label { x: 12px; y: 10px; height: 28px; width: 190px; text: "IS-Net, 88 MB  ·  " + (root.model-ready ? S.model_present : S.model_absent); }
+            if !root.model-ready: Command { x: 206px; y: 10px; width: 110px; height: 28px; label: S.download; activate => {root.action(50);} }
+            if !root.model-ready: Command { x: 322px; y: 10px; width: 108px; height: 28px; label: S.from_file; activate => {root.action(51);} }
+            if root.model-ready: Command { x: 322px; y: 10px; width: 108px; height: 28px; label: S.remove; activate => {root.action(52);} }
+        }
     }
     if root.dialog==8: ParamWindow {
-        title: S.create_masks; box-height: 216px;
+        title: S.create_masks; box-height: 254px;
         accept => { root.action(16); }
         reject => { root.dialog = 0; }
-        SectionTitle { y: 0; text: S.subtract_background; }
         Rectangle {
-            y: 22px; height: 44px; border-width: 1px; border-color: #36393e; border-radius: 3px;
+            z: 2; y: 0; height: 44px; border-width: 1px; border-color: #36393e; border-radius: 3px;
+            Label { x: 12px; y: 8px; height: 28px; width: 130px; text: S.mask_method + ":"; }
+            DropDown { id: "m-method"; x: 146px; y: 8px; width: 284px;
+                items: root.project-mode == 1 ? [S.subtract_background,S.neural_network] : [S.neural_network]; current <=> root.mask-method; }
+        }
+        if !root.neural: Rectangle {
+            y: 52px; height: 44px; border-width: 1px; border-color: #36393e; border-radius: 3px;
             Label { x: 12px; y: 8px; height: 28px; width: 130px; text: S.empty_frame + ":"; }
             Entry { x: 146px; y: 8px; width: 232px; height: 28px; value <=> root.empty-frame; }
             Command { x: 384px; y: 8px; width: 46px; height: 28px; label: "…"; activate => {root.action(15);} }
         }
-        Text { x: 2px; y: 74px; height: 52px; width: 438px; text: S.empty_frame_hint; color: #a9adb3; font-size: 12px; wrap: word-wrap; }
+        Text { x: 2px; y: root.neural ? 54px : 104px; height: 62px; width: 438px; color: #a9adb3; font-size: 12px; wrap: word-wrap;
+            text: !root.neural ? S.empty_frame_hint : root.model-ready ? S.neural_hint : S.err_need_model; }
     }
     if root.mask-review: Rectangle {
         z: 9; y: 104px; width: 440px; height: 40px; background: #26282b;

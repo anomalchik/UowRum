@@ -33,6 +33,8 @@ notices={
     "json.txt":deps/"json-src/LICENSE.MIT",
     "miniz.txt":deps/"miniz-src/LICENSE",
     "stb.txt":deps/"stb-src/LICENSE",
+    "ncnn.txt":sdk/"ncnn-20261020/LICENSE.txt",
+    "glslang.txt":sdk/"ncnn-20261020/glslang/LICENSE.txt",
     "xatlas.txt":deps/"xatlas-src/LICENSE",
 }
 temp=target.with_suffix(".zip.tmp")

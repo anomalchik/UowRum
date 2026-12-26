@@ -76,14 +76,14 @@ with tempfile.TemporaryDirectory() as temp:
     assert right.getpixel((w//3,h-100))!=raw.getpixel((w//3,h-100))
     # Old layout files have no language. Change it live, then reopen; Cancel changes nothing.
     settings=click(315,13)
-    english=click(751,473)+click(690,529)
-    shot("отмена-настроек",root,"--settings",layout,*settings,*english,*click(690,520),report=b"language=ru vsync=1")
-    shot("язык",root,"--settings",layout,*settings,*english,*click(440,397),*click(594,520),
+    english=click(751,436)+click(690,492)
+    shot("отмена-настроек",root,"--settings",layout,*settings,*english,*click(690,557),report=b"language=ru vsync=1")
+    shot("язык",root,"--settings",layout,*settings,*english,*click(440,360),*click(594,557),
          report=b"language=en vsync=0")
     assert layout.read_text().split()==["1","0","1","324","276","296","0","en"],layout.read_text()
     shot("english",root,"--settings",layout,report=b"message=Project opened")
     shot("english-status",root,"--settings",layout,report=b"Accepted No majority")
-    shot("сторона",root,"--settings",layout,*settings,*click(751,363),*click(751,393),*click(594,520),
+    shot("сторона",root,"--settings",layout,*settings,*click(751,326),*click(751,356),*click(594,557),
          report=b"message=Settings applied")
     assert layout.read_text().split()[2]=="0"
     shot("ось","--demo",*click(w-92,225),report=b"yaw=1.5708")

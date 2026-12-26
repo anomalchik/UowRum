@@ -67,7 +67,7 @@ inline std::vector<fs::path> choose(int command) {
         OPENFILENAMEW d{};
         d.lStructSize=sizeof(d);d.hwndOwner=GetActiveWindow();
         d.lpstrFile=buf.data();d.nMaxFile=DWORD(buf.size());
-        const auto filter=command==1?fileFilter(L"UowRum (*.uow; project.json)",L"*.uow;project.json"):
+        const auto filter=command==51?fileFilter(L"UowRum (*.uwm)",L"*.uwm"):command==1?fileFilter(L"UowRum (*.uow; project.json)",L"*.uow;project.json"):
             command==7 || command==15?fileFilter(wide(S::shots),L"*.jpg;*.jpeg;*.png"):fileFilter(wide(S::model_or_cloud),L"*.ply;*.glb");
         d.lpstrFilter=filter.c_str();
         d.Flags=OFN_EXPLORER|OFN_FILEMUSTEXIST|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST;
