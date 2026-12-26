@@ -57,6 +57,35 @@ with tempfile.TemporaryDirectory() as td:
     assert b"checked=4" in shot(copy)
     cfg=json.loads((copy/"project.json").read_bytes())
     assert "mask-" in cfg["input"]["views"][0]["mask"]
+    # Identical names and geometry from different directories remain independent.
+    header=("ply\nformat ascii 1.0\nelement vertex 5\n"+
+            "".join(f"property double {k}\n" for k in "xyz")+
+            "".join(f"property uchar {k}\n" for k in ("red","green","blue"))+"end_header\n")
+    for i in range(2):
+        folder=root/f"source{i}"
+        folder.mkdir()
+        file=folder/"points.ply"
+        file.write_text(header+"".join(f"{x} 0 0 45 100 102\n" for x in range(5)))
+        actions=click(375,48)+["--drag","765","309","784","339"]+click(507,48) if not i else []
+        shot(copy,file,*actions,*save)
+        file.unlink()
+    assert b"layers=2 marked=0 removed=1" in shot(copy,*click(80,111))
+    assert b"layers=2 marked=0 removed=0" in shot(copy,*click(80,136))
+    current=json.loads((copy/"project.json").read_bytes())
+    assert current["layers"][0]["id"]!=current["layers"][1]["id"]
+    assert current["archives"]["images"]==cfg["archives"]["images"]
+    # Save As migrates schema 2 without writing to its sources.
+    old=root/"legacy"
+    old.mkdir()
+    Image.new("RGB",(20,20)).save(old/"a.png")
+    legacy=json.dumps(dict(schema=2,mode="object",views=[dict(photo="a.png",width=20,height=20,
+                      metadata=dict(orientation=1))]))
+    (old/"project.json").write_text(legacy)
+    dest=root/"migrated"
+    shot(old,*menu,*click(65,130),*apply,fields=dict(target=dest))
+    assert (old/"project.json").read_text()==legacy and not (old/"cache").exists()
+    shutil.rmtree(old)
+    assert b"checked=1" in shot(dest)
     broken=copy/"cache"/cfg["archives"]["images"]["file"]
     broken.write_bytes(broken.read_bytes()[:-32])
     shot(copy,ok=False)
