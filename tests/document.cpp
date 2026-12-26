@@ -55,6 +55,18 @@ int main(int argc,char**) try {
     require(std::ranges::any_of(progress,[](double p){return p>0 && p<.65;}));
     require(std::ranges::any_of(progress,[](double p){return p>.65 && p<.97;}));
     auto before=readUow(dir);
+    if (argc==1) {
+        require(b.unpackedSize("images")==size && !b.unpackedSize("masks"));
+        bool stopped=false;
+        try {
+            b.restore("images",{},{[](double p){if (p>0 && p<1) throw std::runtime_error("stop");}});
+        } catch (const std::runtime_error&) {stopped=true;}
+        require(stopped && fs::is_empty(b.work()));
+        progress.clear();
+        b.restore("images",{},{[&](double p){progress.push_back(p);}});
+        require(progress.front()>0 && progress.front()<1 && progress.back()==1);
+        require(std::is_sorted(progress.begin(),progress.end()) && fs::file_size(b.work()/"first")==size);
+    }
     bool failed=false;
     try {b.publish(dir,Json::object(),{{"images",{{"bad",temp.dir/"missing"}}}});} catch (std::exception&) {failed=true;}
     require(failed && readUow(dir)==before);

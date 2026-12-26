@@ -137,13 +137,17 @@ public:
     void extract(const Json& entry,const fs::path& dest,Progress progress={}) {
         auto size=entry.at("size").get<uint64_t>();
         auto key=entry.at("key").get<std::string>();
-        auto temp=dest;temp+="."+serial()+".tmp";
+        struct Partial {
+            fs::path file;
+            ~Partial() {if (!file.empty()) {std::error_code ec;fs::remove(file,ec);}}
+        } temp;
         std::ofstream out;
         if (!dest.empty()) {
             fs::create_directories(dest.parent_path());
             check(!fs::exists(dest) && size<=fs::space(dest.parent_path()).available);
             out.exceptions(std::ios::failbit|std::ios::badbit);
-            out.open(temp,std::ios::binary);
+            temp.file=dest;temp.file+="."+serial()+".tmp";
+            out.open(temp.file,std::ios::binary);
         }
         std::vector<char> bytes(std::min<uint64_t>(chunk,size));
         uint32_t crc=0;
@@ -159,7 +163,7 @@ public:
             progress.count(pos+n,size);
         }
         check(entry.at("crc")==crc);
-        if (out.is_open()) {out.close();fs::rename(temp,dest);}
+        if (out.is_open()) {out.close();fs::rename(temp.file,dest);temp.file.clear();}
     }
 };
 
@@ -171,21 +175,36 @@ struct Bundle {
     Json config=Json::object();
     using Files=std::map<std::string,std::map<std::string,fs::path>>;
     fs::path work() const {return scratch->dir;}
-    void restore(const std::string& group,std::string prefix={}) const {
+    uint64_t unpackedSize(const std::string& group) const {
+        if (!config.at("archives").contains(group)) return 0;
+        uint64_t bytes=0;
+        for (const auto& entry:config.at("archives").at(group).at("files")) {
+            auto size=entry.at("size").get<uint64_t>();
+            if (size>UINT64_MAX-bytes) throw std::runtime_error("Неверный суммарный размер архива");
+            bytes+=size;
+        }
+        return bytes;
+    }
+    void restore(const std::string& group,std::string prefix={},Progress progress={}) const {
         if (!config.at("archives").contains(group)) return;
         const auto& info=config.at("archives").at(group);
         auto archive=local(manifest.parent_path()/"cache",info.at("file"));
         if (!fs::is_regular_file(archive)) throw std::runtime_error("Нет архива "+group+": "+utf8(archive.filename()));
         Archive input(archive,false);
+        const uint64_t total=progress.notify?unpackedSize(group):0;
+        uint64_t done=0;
         for (const auto& [relative,entry]:info.at("files").items()) {
             if (!relative.starts_with(prefix)) continue;
             auto target=local(work(),relative);
+            const auto end=done+entry.at("size").get<uint64_t>();
             if (!fs::exists(target)) {
-                input.extract(entry,target);
+                input.extract(entry,target,total?progress.range(double(done)/total,double(end)/total):Progress{});
                 auto stamp=info.at("signatures").at(relative).at(1).get<int64_t>();
                 fs::last_write_time(target,fs::file_time_type(fs::file_time_type::duration(stamp)));
             }
+            done=end;
         }
+        progress(1);
     }
     void publish(fs::path file,Json doc,const Files& groups,Progress progress={}) {
         if (!isProjectFile(file)) throw std::runtime_error("Выберите файл .uow");

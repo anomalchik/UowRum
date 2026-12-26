@@ -57,16 +57,19 @@ struct Document {
     fs::path name() const {return isProjectFile(store.manifest)?store.manifest.stem():location.filename();}
     bool draft() const {return location.empty() && photos!=nullptr;}
     fs::path work() const {return managed() || draft()?store.work():location;}
-    void load(fs::path source) {
+    void load(fs::path source,Progress progress={}) {
         location=source.parent_path();
-        auto config=isProjectFile(source)?readUow(source):readJson(source);
+        store.config=isProjectFile(source)?readUow(source):readJson(source);
+        const auto& config=store.config;
         if (config.at("schema")!=3) {
             photos=std::make_shared<Project>(loadProject(location));
+            store.config=Json::object();
+            progress(1);
             return;
         }
-        store.manifest=source;store.config=config;
+        store.manifest=source;
         auto dir=store.work();
-        auto manifest=config.at("input");
+        const auto& manifest=config.at("input");
         if (manifest.at("schema")!=2 || !manifest.at("views").is_array()) throw std::runtime_error("Ошибка списка снимков");
         for (const auto& v:manifest.at("views")) {
             local(dir,v.at("photo"));
@@ -74,7 +77,21 @@ struct Document {
         }
         // Restore only referenced input and edit archives. Computation results
         // are materialized on first use by the file-based reconstruction APIs.
-        for (auto group:{"images","masks","edits","cameras","matches"}) store.restore(group);
+        constexpr const char* groups[]{"images","masks","edits","cameras","matches"};
+        uint64_t total=0,done=0;
+        const auto free=fs::space(dir).available;
+        for (auto group:groups) {
+            auto bytes=store.unpackedSize(group);
+            if (bytes>free-total) throw std::runtime_error("Не хватает места для распаковки проекта во временную папку");
+            total+=bytes;
+        }
+        progress(.01);
+        for (auto group:groups) {
+            auto end=done+store.unpackedSize(group);
+            auto range=total?progress.range(.01+.94*done/total,.01+.94*end/total):Progress{};
+            store.restore(group,{},range);
+            done=end;
+        }
         writeJson(dir/"project.json",manifest);
         photos=std::make_shared<Project>(loadProject(dir,true));
         for (auto& v:photos->views) if (!fs::is_regular_file(v.photo) || (v.mask && !fs::is_regular_file(*v.mask)))
@@ -136,15 +153,15 @@ struct Document {
             }
             layers.push_back(std::move(l));
         }
+        progress(1);
     }
-    void prepare(const Layer& layer,bool forMesh=false) {
+    void prepare(const fs::path& file) const {
         if (!managed()) return;
-        if (!fs::exists(layer.file)) {
-            auto key=utf8(layer.file.lexically_relative(store.work()));
-            store.restore(category(layer.file),utf8(layer.file.parent_path().lexically_relative(store.work()))+"/");
-            if (!fs::exists(layer.file)) store.restore("imported",key);
+        if (!fs::exists(file)) {
+            auto key=utf8(file.lexically_relative(store.work()));
+            store.restore(category(file),utf8(file.parent_path().lexically_relative(store.work()))+"/");
+            if (!fs::exists(file)) store.restore("imported",key);
         }
-        if (forMesh) store.restore("depth");
     }
     void save(fs::path dest,Progress progress={}) {
         if (!photos) throw std::runtime_error("Сначала создайте проект");

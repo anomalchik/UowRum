@@ -169,8 +169,17 @@ struct Layers {
         add({poses/"sparse.ply"});
         return add({dense/"dense.ply",poses,dense,std::move(p)});
     }
-    void reset(const fs::path& dir,Images p) {
-        items.clear();active=-1;refresh();
+    static std::vector<Layer> discover(const fs::path& dir,Images p) {
+        std::vector<Layer> items;
+        auto add=[&](Layer layer) {
+            if (!fs::is_regular_file(layer.file)) return;
+            layer.inspectCount();
+            items.push_back(std::move(layer));
+        };
+        auto results=[&](const fs::path& poses,const fs::path& dense,Images input) {
+            add({poses/"sparse.ply"});
+            add({dense/"dense.ply",poses,dense,std::move(input)});
+        };
         results(dir,dir,p);
         std::vector<fs::path> folders;
         for (auto& e:fs::directory_iterator(dir)) {
@@ -190,6 +199,7 @@ struct Layers {
                 add(std::move(glb));
             }
         }
+        return items;
     }
 };
 inline fs::path settingsPath() {

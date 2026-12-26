@@ -9,11 +9,13 @@ struct Registration {
     double cameraRadius=0;
     double markerDepth=0;
     bool stale=false;
-    void load(Viewer& ui,Workspace& workspace,Images photos,fs::path path,std::vector<size_t> inputs,bool outdated=false) {
+    std::vector<int> state;
+    std::vector<std::pair<std::string,std::string>> pairLabels;
+    void read(Images photos,fs::path path,std::vector<size_t> inputs,bool outdated=false) {
         poses=path;ids=std::move(inputs);stale=outdated;
         cams=Json::array();
-        std::vector<int> state(photos->views.size());
-        std::vector<Field> pairs;
+        state.assign(photos->views.size(),0);
+        pairLabels.clear();
         if (!poses.empty() && fs::is_regular_file(poses/"cameras.json")) {
             auto data=readJson(poses/"cameras.json").at("cameras");
             if (ids.empty() && data.size()==photos->views.size())
@@ -36,12 +38,11 @@ struct Registration {
                     std::replace(line.begin(),line.end(),',',' ');
                     size_t a,b,fa,fb,m,f;
                     if (!(std::istringstream(line)>>a>>b>>fa>>fb>>m>>f) || !a || !b || a>ids.size() || b>ids.size()) continue;
-                    pairs.push_back({Text(data[a-1].at("file").get<std::string>()+"  ↔  "+data[b-1].at("file").get<std::string>()),
-                                     Text(std::to_string(m)+" / "+std::to_string(f))});
+                    pairLabels.emplace_back(data[a-1].at("file").get<std::string>()+"  ↔  "+data[b-1].at("file").get<std::string>(),
+                                            std::to_string(m)+" / "+std::to_string(f));
                 }
             }
         }
-        ui.set_pairs(std::make_shared<Rows<Field>>(std::move(pairs)));
         auto rig=cameraScene();
         cameraRadius=cams.empty()?0:rig->radius;
         markerDepth=.14*cameraRadius;
@@ -57,18 +58,33 @@ struct Registration {
             std::nth_element(spacing.begin(),mid,spacing.end());
             markerDepth=cameraRadius*std::clamp(.55*(*mid),.06,.14);
         }
+    }
+    void apply(Viewer& ui,Workspace& workspace) {
+        std::vector<Field> pairs;
+        pairs.reserve(pairLabels.size());
+        for (const auto& [label,value]:pairLabels) pairs.push_back({Text(label),Text(value)});
+        pairLabels.clear();
+        ui.set_pairs(std::make_shared<Rows<Field>>(std::move(pairs)));
         workspace.poses(state);
     }
-    void restore(Viewer& ui,Workspace& workspace,Document& doc) {
+    void load(Viewer& ui,Workspace& workspace,Images photos,fs::path path,std::vector<size_t> inputs,bool outdated=false) {
+        read(photos,path,std::move(inputs),outdated);
+        apply(ui,workspace);
+    }
+    void readProject(const Document& doc) {
         for (auto it=doc.runs.rbegin();it!=doc.runs.rend();++it) if (!it->contains("source") && it->at("stage")>=1) {
             auto inputs=it->at("inputs").get<std::vector<size_t>>();
             bool old=it->value("revision",0u)!=doc.revision;
             for (auto i:inputs) if (i<doc.disabled.size() && doc.disabled[i]) old=true;
-            load(ui,workspace,doc.photos,local(doc.work(),it->at("id"))/"poses",inputs,old);
+            read(doc.photos,local(doc.work(),it->at("id"))/"poses",std::move(inputs),old);
             return;
         }
         auto path=doc.work();
-        load(ui,workspace,doc.photos,path,{});
+        read(doc.photos,path,{});
+    }
+    void restore(Viewer& ui,Workspace& workspace,const Document& doc) {
+        readProject(doc);
+        apply(ui,workspace);
     }
     std::shared_ptr<PreviewMesh> cameraScene() const {
         auto scene=std::make_shared<PreviewMesh>();

@@ -71,6 +71,11 @@ struct StageProgress {
 };
 fs::path surfaceFrom(Document& job,Images p,fs::path poses,fs::path dense,fs::path run,std::vector<bool> excluded,int goal,
                      StageProgress& stage,std::atomic<bool>& cancel) {
+    if (job.managed() && job.runs.back().contains("source")) {
+        job.store.restore("depth",utf8(dense.lexically_relative(job.work()))+"/");
+        if (job.runs.back().at("stage")==5) job.store.restore("models",utf8(run.filename())+"/");
+    }
+    // A positive stage lets the UI start reading the restored preview.
     stage=job.runs.back().at("stage")<5?5:6;
     MeshOptions surface;
     surface.excluded=std::move(excluded);
@@ -176,6 +181,9 @@ int main(int argc,char** argv) try {
     std::future<fs::path> build;
     std::atomic<int> savedPercent{};
     std::future<Document> saving;
+    std::atomic<int> openedPercent{};
+    std::future<std::pair<Document,Registration>> opening;
+    bool interactiveOpen=false;
     std::future<Model> loading;
     std::future<Frame> frame;
     std::optional<ViewState> last;
@@ -284,7 +292,8 @@ int main(int argc,char** argv) try {
         ui->set_performance("");
     };
     bool refreshSteps=false;
-    auto install=[&](Document next) {
+    auto install=[&](Document next,Registration poses) {
+        shown=0;
         ui->set_goal(1);ui->set_completed(0);ui->set_stopped_step(0);refreshSteps=true;
         maskHistory.clear();
         ui->set_camera_scene(false);
@@ -294,9 +303,7 @@ int main(int argc,char** argv) try {
         workspace.reset(project,doc.disabled);
         directory=doc.work();
         original.reset();cloud.reset();model.reset();ui->set_has_model(false);ui->set_has_faces(false);
-        if (doc.managed() || doc.draft()) {
-            layers.items=std::move(doc.layers);layers.active=-1;layers.refresh();
-        } else layers.reset(directory,project);
+        layers.items=std::move(doc.layers);layers.active=-1;layers.refresh();
         ui->set_model_info("");
         index=0;
         ui->set_has_project(true);ui->set_message("Проект открыт");
@@ -306,23 +313,40 @@ int main(int argc,char** argv) try {
                 project->mode==Mode::environment?"Окружение":"Базовое сканирование");
             ui->set_message("Добавьте снимки или импортируйте облако точек");
         }
-        registration.restore(*ui,workspace,doc);
+        registration=std::move(poses);
+        registration.apply(*ui,workspace);
         browse(2);
         if (!doc.runs.empty() && doc.runs.back().at("stage")==1) showCameras();
     };
-    auto open=[&](fs::path path,bool interactive=false) {
-        if (path.empty() || build.valid() || loading.valid()) return;
+    auto open=[&](fs::path path,bool interactive=false,bool restoreLayer=false) {
+        if (path.empty() || build.valid() || loading.valid() || opening.valid() || saving.valid()) return;
         try {
             path=fs::absolute(path);
             if (fs::is_directory(path)) path/=fs::exists(path/"project.json")?"project.json":"mesh.ply";
             if (isProjectFile(path) || path.filename()=="project.json") {
-                Document next;next.load(path);install(std::move(next));
+                openedPercent=0;cancel=false;interactiveOpen=interactive;
+                opening=std::async(std::launch::async,[path,&openedPercent,&cancel] {
+                    Document next;
+                    next.load(path,{[&](double fraction) {
+                        if (cancel) throw std::runtime_error("Открытие отменено");
+                        openedPercent=int(fraction*98);
+                    }});
+                    if (!next.managed()) next.layers=Layers::discover(next.location,next.photos);
+                    Registration poses;
+                    poses.readProject(next);
+                    return std::pair{std::move(next),std::move(poses)};
+                });
+                ui->set_busy(true);ui->set_cancellable(true);
+                ui->set_message("Открытие проекта…");
+                return;
             } else {
                 if (path.extension()==".json") throw std::runtime_error("Выберите .uow или project.json");
                 ui->set_message("Чтение модели…"); ui->set_busy(true);
                 openingFile=true;
                 pendingFile=path;
-                loading=std::async(std::launch::async,[path]{return std::make_shared<PreviewMesh>(
+                loading=std::async(std::launch::async,[path,restoreLayer,&doc]{
+                    if (restoreLayer) doc.prepare(path);
+                    return std::make_shared<PreviewMesh>(
                     path.extension()==".glb"?Glb(path).load():loadPreview(path,true));});
             }
             if (!project) ui->set_name(Text(utf8(path.parent_path().filename()/path.filename())));
@@ -356,7 +380,7 @@ int main(int argc,char** argv) try {
         job=doc;job.layers=layers.items;job.photos=project;job.disabled=workspace.excluded();
     };
     auto start=[&](int pause) {
-        if (!project || build.valid() || loading.valid() || saving.valid()) return;
+        if (!project || build.valid() || loading.valid() || saving.valid() || opening.valid()) return;
         auto selected=workspace.selected();
         if (selected->views.size()<3 || ui->get_checked()!=int(project->views.size())) {
             error(std::runtime_error("Нужно минимум три проверенных снимка"));return;
@@ -395,8 +419,7 @@ int main(int argc,char** argv) try {
     ui->on_pick_layer([&](int i) {
         if (i<0 || size_t(i)>=layers.items.size() || ui->get_busy()) return;
         if (i==layers.active && model) showModel();
-        else try {doc.prepare(layers.items[i]);open(layers.items[i].file);}
-        catch (const std::exception& e){error(e);}
+        else open(layers.items[i].file,false,true);
     });
     auto orient=[&](int i,bool flip){
         constexpr float halfPi=1.5707963268f;
@@ -438,7 +461,7 @@ int main(int argc,char** argv) try {
         ui->set_message("Маска изменена. Сохраните проект.");
     };
     auto selectRegion=[&](float x,float y,float a,float b,const Lasso* polygon){
-        if (saving.valid()) return;
+        if (saving.valid() || opening.valid()) return;
         if (ui->get_photo() && project && ui->get_tool()>=4) {
             try {
                 auto v=project->views[index];
@@ -528,17 +551,15 @@ int main(int argc,char** argv) try {
             if (run.at("id")==utf8(source.dense.parent_path().filename()) && run.value("revision",0u)!=doc.revision) {
                 error(std::runtime_error("Изменились входные данные. Перестройте плотное облако"));return;
             }
-        try {doc.prepare(source,true);} catch (const std::exception& e){ui->set_stopped_step(5);error(e);return;}
         if (resume) {
             output=local(directory,doc.runs.back().at("id"));
-            if (doc.managed()) doc.store.restore("models",utf8(output.filename())+"/");
         } else {
             output=directory/("surface-"+std::to_string(Clock::now().time_since_epoch().count()));
             std::error_code ec;
             if (!fs::create_directory(output,ec)) {error(std::runtime_error("Не удалось создать каталог сетки"));return;}
         }
-        fromCloud=true;targetStep=goal;openingFile=false;meshQueued=false;cancel=false;stage=resume?6:5;
-        ui->set_completed(stage.state.load().step-1);ui->set_stopped_step(0);
+        fromCloud=true;targetStep=goal;openingFile=false;meshQueued=false;cancel=false;stage=resume?-6:-5;
+        ui->set_completed(resume?5:4);ui->set_stopped_step(0);
         snapshotJob();
         if (!resume) job.runs.push_back({{"id",utf8(output.filename())},{"pipeline",2},{"stage",4},{"source",source.id},{"revision",doc.revision},
                             {"inputs",job.ids(source.input)},{"editRevision",source.edits.revision},{"texture",2048}});
@@ -654,7 +675,7 @@ int main(int argc,char** argv) try {
             Document next;
             next.photos=std::make_shared<Project>();
             next.photos->mode=id==40?Mode::object:id==41?Mode::turntable:Mode::environment;
-            install(std::move(next));ui->set_dialog(0);return;
+            install(std::move(next),{});ui->set_dialog(0);return;
         }
         if (!project && (id==2 || id==3 || id==6)) throw std::runtime_error("Сначала создайте или откройте проект");
         if (id==2 || id==3) {
@@ -743,8 +764,8 @@ int main(int argc,char** argv) try {
     ui->on_sparse_only([&]{start(2);});
     ui->on_cancel([&]{cancel=true;});
     ui->window().on_close_requested([&] {
-        if (build.valid()) cancel=true;
-        return build.valid() || loading.valid() || saving.valid() || protectDraft(43)?
+        if (build.valid() || opening.valid()) cancel=true;
+        return build.valid() || loading.valid() || saving.valid() || opening.valid() || protectDraft(43)?
             slint::CloseRequestResponse::KeepWindowShown:slint::CloseRequestResponse::HideWindow;
     });
     ui->set_message("Готово");
@@ -855,13 +876,34 @@ int main(int argc,char** argv) try {
             }
             if (!initial.empty()) {
                 open(initial);initial.clear();
-                if (project && !dense.empty()) layers.results(directory,dense,project);
-                if (!extra.empty()) open(extra);
-                if (requestedMasks) ui->set_masks(ui->get_has_masks());
-                if (selectedShot>=0) ui->invoke_select_shot(selectedShot);
+            }
+            if (opening.valid()) {
+                if (!ready(opening)) {
+                    int percent=openedPercent.load();
+                    ui->set_message(cancel?Text("Отмена открытия…"):Text("Открытие проекта   "+std::to_string(percent)+"%"));
+                    if (!snapshot.empty()) std::cout<<"opening="<<percent<<'\n';
+                } else {
+                    ui->set_busy(false);ui->set_cancellable(false);
+                    try {
+                        auto [next,poses]=opening.get();
+                        if (cancel) throw std::runtime_error("Открытие отменено");
+                        install(std::move(next),std::move(poses));
+                    } catch (const std::exception& e) {
+                        if (!interactiveOpen && !cancel) error(e);
+                        else ui->set_message(e.what());
+                        automate=false;
+                        return;
+                    }
+                    if (!interactiveOpen) {
+                        if (!dense.empty()) layers.results(directory,dense,project);
+                        if (!extra.empty()) open(extra);
+                        if (requestedMasks) ui->set_masks(ui->get_has_masks());
+                        if (selectedShot>=0) ui->invoke_select_shot(selectedShot);
+                    }
+                }
             }
             workspace.tick();
-            const bool scanned=!project || ui->get_checked()==int(project->views.size());
+            const bool scanned=!opening.valid() && (!project || ui->get_checked()==int(project->views.size()));
             if (scanned && project && exclude>=0 && !loading.valid()) {
                 ui->invoke_toggle(exclude);exclude=-1;
             }
@@ -1015,7 +1057,7 @@ int main(int argc,char** argv) try {
                 if (action.modifier) window.dispatch_key_release_event(*action.modifier);
                 shown=1;return;
             }
-            if (rotations && shown && !loading.valid() && !ui->get_photo()) {
+            if (rotations && shown && !opening.valid() && !loading.valid() && !ui->get_photo()) {
                 ui->set_yaw(ui->get_yaw()+.038f);
                 ui->set_mode(1);
                 --rotations;
@@ -1062,7 +1104,7 @@ int main(int argc,char** argv) try {
                     last=state;rendering=generation;pendingPhoto=false;
                     frame=std::async(std::launch::async,render,model,state);
                 }
-            } else if (!loading.valid() && !shown) shown=1;
+            } else if (!opening.valid() && !loading.valid() && !shown) shown=1;
             if (!snapshot.empty() && scanned && shown && !frame.valid() && !loading.valid() && !build.valid() && !saving.valid() && ++shown>5) {
                 if (timing) {
                     if (!idle) idle=Clock::now();
@@ -1098,7 +1140,7 @@ int main(int argc,char** argv) try {
                 slint::quit_event_loop();
             }
         } catch (const std::exception& e) {
-            ui->set_busy(build.valid() || loading.valid() || saving.valid());
+            ui->set_busy(build.valid() || loading.valid() || saving.valid() || opening.valid());
             error(e);
         }
     });

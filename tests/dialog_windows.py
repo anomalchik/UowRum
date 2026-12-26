@@ -91,3 +91,11 @@ if __name__=="__main__":
             broken.write_text("{")
             result=run(root,clicks,broken,target)
             assert b"checked=1" in result and b"parse_error" in result,result
+        corrupt=root/"битый.uow"
+        corrupt.write_bytes(project.read_bytes()[:-1])
+        result=run(root,[(22,48)],corrupt,target)
+        assert b"checked=1" in result and "Повреждён файл проекта".encode() in result,result
+        # A malformed pose file must fail before replacing the currently open project.
+        (folder/"cameras.json").write_text("{")
+        result=run(root,[(22,48)],target,project)
+        assert b"checked=0" in result and b"parse_error" in result,result

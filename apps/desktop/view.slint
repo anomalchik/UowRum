@@ -267,7 +267,7 @@ export component Viewer inherits Window {
                     else if i==7 {root.show-pairs=true;}
                     else { root.side-size=264px; root.film-size=246px; root.info-size=236px; root.sidebar=true; root.film=true; root.right-side=false; }
                 } }
-            MenuText { label: "Обработка"; entries: [root.cancellable ? "Стоп после этапа" : "Полный расчёт", "До плотного облака", "Сетка из облака", "До разреженного облака","Ограничить объём выделением"];
+            MenuText { label: "Обработка"; entries: [root.cancellable ? (root.running-step==0 ? "Отменить открытие" : "Стоп после этапа") : "Полный расчёт", "До плотного облака", "Сетка из облака", "До разреженного облака","Ограничить объём выделением"];
                 choose(i) => { if root.cancellable { root.cancel(); } else if i == 2 && root.editing && root.meshable { root.make-mesh(); }
                     else if root.can-run && i == 3 { root.sparse-only(); }
                     else if root.editing && i == 4 {root.action(34);}
@@ -316,7 +316,7 @@ export component Viewer inherits Window {
             Tool { width: 185px; icon: root.cancellable ? @image-url("icons/stop.svg") : @image-url("icons/play.svg");
                 label: root.cancellable ? "Остановить" : root.stages[root.goal - 1];
                 available: root.cancellable || root.can-run || (root.goal>=5 && root.editing && root.meshable);
-                hint: root.cancellable ? "Остановить после этапа" : "Рассчитать до этапа «" + root.stages[root.goal - 1] + "» включительно"; hover(t) => {root.tip=t;}
+                hint: root.cancellable ? (root.running-step==0 ? "Отменить открытие" : "Остановить после этапа") : "Рассчитать до этапа «" + root.stages[root.goal - 1] + "» включительно"; hover(t) => {root.tip=t;}
                 activate => { if root.cancellable { root.cancel(); } else { root.build(root.goal); } } }
         }
         Label { x: 730px; width: parent.width - 746px; horizontal-alignment: right; text: root.name; color: #acaeb2; }
