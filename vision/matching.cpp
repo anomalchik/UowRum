@@ -3,6 +3,7 @@
 #include <opencv2/features2d.hpp>
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <set>
@@ -11,6 +12,7 @@
 namespace ur {
 namespace {
 constexpr uint32_t maxSide=1600;
+constexpr uint32_t thoroughSide=2400;
 void initVision() {
 #if defined(__MINGW32__)
     // LLVM-MinGW: OpenCV's pthread pool can fail during process teardown.
@@ -19,10 +21,38 @@ void initVision() {
     (void)configured;
 #endif
 }
+// OpenCV's robust estimators throw when a degenerate set of matches leaves no model.
+// Such a pair is simply unsupported.
+template<class F> cv::Mat estimate(F&& find) {
+    try { return find(); }
+    catch (const cv::Exception&) { return {}; }
+}
 cv::Point2f workingPoint(const Features& view,uint32_t index) {
     const auto p=view.points.at(index);
     return {float((p.x+0.5)*view.working.width/view.original.width-0.5),
             float((p.y+0.5)*view.working.height/view.original.height-0.5)};
+}
+// Fitting thresholds are given for 1600 pixel images.
+double unit(const Features& view) {
+    return std::max(1.,std::max(view.working.width,view.working.height)/double(maxSide));
+}
+// Take the strongest points of every cell in turn: contrasty grass or gravel
+// must not use up the quota of a dim object.
+void spread(std::vector<cv::KeyPoint>& keys,cv::Size size,size_t limit) {
+    if (keys.size()<=limit) return;
+    constexpr int n=24;
+    std::vector<std::vector<size_t>> cells(n*n);
+    for (size_t i=0;i<keys.size();++i) {
+        const int x=std::min(n-1,int(keys[i].pt.x*n/size.width)),y=std::min(n-1,int(keys[i].pt.y*n/size.height));
+        cells[y*n+x].push_back(i);
+    }
+    std::vector<size_t> chosen;
+    for (size_t rank=0;chosen.size()<limit;++rank) for (const auto& cell:cells)
+        if (rank<cell.size() && chosen.size()<limit) chosen.push_back(cell[rank]);
+    std::ranges::sort(chosen);
+    std::vector<cv::KeyPoint> kept;
+    for (auto i:chosen) kept.push_back(keys[i]);
+    keys=std::move(kept);
 }
 }
 
@@ -35,13 +65,15 @@ Descriptor rootSift(Descriptor d) {
 }
 
 Features sift(Size size,std::span<const uint8_t> rgb,std::span<const uint8_t> mask,
-              MatchProfile profile,size_t limit) {
+              MatchProfile profile,const SearchOptions& options) {
     initVision();
     const auto count=uint64_t(size.width)*size.height;
     if (!count || count>64000000 || size.width>32768 || size.height>32768 ||
         rgb.size()!=3*count || (!mask.empty() && mask.size()!=count))
         throw std::invalid_argument("Invalid input to SIFT");
-    const double scale=std::min(1.,double(maxSide)/std::max(size.width,size.height));
+    const bool thorough=profile==MatchProfile::thorough;
+    const auto side=options.side?options.side:thorough?thoroughSide:maxSide;
+    const double scale=std::min(1.,double(side)/std::max(size.width,size.height));
     const Size target{uint32_t(std::max(1L,std::lround(size.width*scale))),
                       uint32_t(std::max(1L,std::lround(size.height*scale)))};
     Features output{size,target,{},{}};
@@ -59,16 +91,16 @@ Features sift(Size size,std::span<const uint8_t> rgb,std::span<const uint8_t> ma
         if (!cv::countNonZero(region)) return output;
     }
     // Limit after masking so textured backgrounds cannot consume the object's quota.
-    const bool thorough=profile==MatchProfile::thorough;
     // The Vulkan matcher accepts at most 8192 descriptors.
-    const size_t maxFeatures=limit ? std::min<size_t>(limit,8192) : thorough ? 6000 : 3000;
-    auto detector=cv::SIFT::create(0,3,thorough ? 0.025 : 0.04,10,1.6,CV_8U,true);
+    const size_t maxFeatures=options.features ? std::min<size_t>(options.features,8192) : thorough ? 8192 : 3000;
+    auto detector=cv::SIFT::create(0,3,thorough ? 0.01 : 0.04,10,1.6,CV_8U,true);
     std::vector<cv::KeyPoint> keys;
     detector->detect(small,keys,region);
     std::stable_sort(keys.begin(),keys.end(),[](const auto& a,const auto& b){
         return a.response>b.response;
     });
-    if (keys.size()>maxFeatures) keys.resize(maxFeatures);
+    if (thorough) spread(keys,small.size(),maxFeatures);
+    else if (keys.size()>maxFeatures) keys.resize(maxFeatures);
     if (keys.empty()) return output;
     cv::Mat desc;
     detector->compute(small,keys,desc);
@@ -121,8 +153,10 @@ Verification verify(const Features& a,const Features& b,std::vector<Match> match
         second.push_back(workingPoint(b,pair.second));
     }
     std::vector<uchar> fm,hm;
-    auto f=cv::findFundamentalMat(first,second,cv::USAC_MAGSAC,1.5,0.999,3000,fm);
-    auto h=cv::findHomography(first,second,cv::USAC_MAGSAC,3.,hm,3000,0.999);
+    const double scale=std::max(unit(a),unit(b));
+    auto f=estimate([&]{return cv::findFundamentalMat(first,second,cv::USAC_MAGSAC,1.5*scale,0.999,3000,fm);});
+    auto h=estimate([&]{return cv::findHomography(first,second,cv::USAC_MAGSAC,3.*scale,hm,3000,0.999);});
+    if (f.rows==3 && f.cols==3) std::copy_n(f.ptr<double>(),9,result.epipolar.begin());
     for (size_t i=0;i<result.matches.size();++i) {
         auto& pair=result.matches[i];
         pair.fundamental=!f.empty() && fm.at(i)!=0;
@@ -135,5 +169,55 @@ Verification verify(const Features& a,const Features& b,std::vector<Match> match
     result.planarOrRotation=result.homographyCount>=12 &&
         result.homographyCount*5>=result.matches.size()*4;
     return result;
+}
+
+Verification guide(const Features& a,const Features& b,Verification first) {
+    const cv::Matx33d f(first.epipolar.data());
+    if (!first.supported || first.planarOrRotation || first.fundamentalCount<30 || first.fundamentalCount*2<first.matches.size() || f==cv::Matx33d::zeros()) return first;
+    const double band=2*std::max(unit(a),unit(b));
+    const auto positions=[](const Features& v) {
+        std::vector<cv::Point2f> p;
+        for (uint32_t i=0;i<v.points.size();++i) p.push_back(workingPoint(v,i));
+        return p;
+    };
+    const auto p=positions(a),q=positions(b);
+    struct Best { int index=-1,distance=INT_MAX,next=INT_MAX; };
+    std::vector<Best> forward(p.size()),reverse(q.size());
+    // Everything found inside the band agrees with the geometry by construction,
+    // so appearance has to be stricter than in the first search.
+    constexpr int limit=13000;
+    constexpr double unique=.55;
+    auto offer=[](Best& best,int index,int distance,cv::Point2f at,const std::vector<cv::Point2f>& points,double apart) {
+        // Duplicate orientations of one keypoint are not competitors.
+        const auto rival=[&](int other){const auto d=points[other]-at;return d.dot(d)>apart*apart;};
+        if (distance<best.distance) {
+            if (best.index>=0 && rival(best.index)) best.next=best.distance;
+            best.index=index;best.distance=distance;
+        } else if (distance<best.next && rival(best.index)) best.next=distance;
+    };
+    for (size_t i=0;i<p.size();++i) {
+        const cv::Vec3d line=f*cv::Vec3d(p[i].x,p[i].y,1);
+        const double norm=std::hypot(line[0],line[1]);
+        if (!(norm>1e-12)) continue;
+        const float x=float(line[0]/norm),y=float(line[1]/norm),z=float(line[2]/norm);
+        for (size_t j=0;j<q.size();++j) {
+            if (std::abs(x*q[j].x+y*q[j].y+z)>band) continue;
+            const auto* u=a.descriptors[i].data();
+            const auto* v=b.descriptors[j].data();
+            int distance=0;
+            for (int k=0;k<128;++k) { const int d=int(u[k])-int(v[k]);distance+=d*d; }
+            if (distance>limit*2) continue;
+            offer(forward[i],int(j),distance,q[j],q,band);
+            offer(reverse[j],int(i),distance,p[i],p,band);
+        }
+    }
+    std::vector<Match> matches;
+    auto good=[&](const Best& n){return n.index>=0 && n.distance<limit && (n.next==INT_MAX || n.distance<unique*n.next);};
+    for (size_t i=0;i<forward.size();++i)
+        if (good(forward[i]) && good(reverse[forward[i].index]) && size_t(reverse[forward[i].index].index)==i)
+            matches.push_back({uint32_t(i),uint32_t(forward[i].index)});
+    for (const auto& m:first.matches) if (m.fundamental) matches.push_back({m.first,m.second});
+    auto second=verify(a,b,std::move(matches));
+    return second.supported && second.fundamentalCount>first.fundamentalCount?second:first;
 }
 }

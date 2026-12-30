@@ -99,12 +99,12 @@ struct Glb {
         check(word()==0x46546c67 && word()==2 && word()==fs::file_size(path));
         auto size=word();check(size<=1024*1024 && word()==0x4e4f534a);
         std::string text(size,' ');in.read(text.data(),size);doc=Json::parse(text);
-        auto bytes=word();check(bytes<=512*1024*1024 && word()==0x004e4942 && bytes+size+28==fs::file_size(path));
+        auto bytes=word();check(bytes<=3u*1024*1024*1024 && word()==0x004e4942 && bytes+size+28==fs::file_size(path));
         check(doc.at("asset").at("generator")=="UowRum");
         auto& views=doc.at("bufferViews");
         vertices=doc.at("accessors").at(0).at("count");indices=doc.at("accessors").at(3).at("count");
         imageBytes=views.at(2).at("byteLength");
-        check(vertices && vertices<=2000000 && indices && indices<=9000000 && indices%3==0 &&
+        check(vertices && vertices<=maxMeshVertices && indices && indices<=3*maxMeshFaces && indices%3==0 &&
               views.at(0).at("byteStride")==32 && views.at(1).at("byteOffset")==vertices*32 &&
               views.at(2).at("byteOffset")==vertices*32+indices*4 && vertices*32ull+indices*4+imageBytes<=bytes);
         bin.resize(bytes);in.read(reinterpret_cast<char*>(bin.data()),bytes);

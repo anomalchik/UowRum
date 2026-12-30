@@ -115,6 +115,13 @@ def measure(photo, model, mask):
     return psnr, ssim[inner].mean(), detail
 
 
+def undistort(image, cam):
+    if "k1" not in cam:
+        return image
+    k = np.array([[cam["fx"], 0, cam["cx"]], [0, cam["fy"], cam["cy"]], [0, 0, 1.]])
+    return cv2.undistort(image, k, np.array([cam["k1"], cam["k2"], 0, 0]))
+
+
 def main():
     parser = argparse.ArgumentParser()
     for name in ("project", "align", "texture", "out"):
@@ -135,10 +142,11 @@ def main():
         color, mask, relief = render(model, cams[i], o.side)
         file = o.project/views[i]["photo"]
         photo = cv2.imdecode(np.fromfile(file, np.uint8), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+        photo = undistort(photo, cams[i])
         photo = cv2.resize(photo, mask.shape[::-1], interpolation=cv2.INTER_AREA).astype(np.float32)
         area = mask
         if views[i].get("mask"):
-            m = cv2.imdecode(np.fromfile(o.project/views[i]["mask"], np.uint8), cv2.IMREAD_GRAYSCALE)
+            m = undistort(cv2.imdecode(np.fromfile(o.project/views[i]["mask"], np.uint8), cv2.IMREAD_GRAYSCALE), cams[i])
             area = mask & (cv2.resize(m, mask.shape[::-1], interpolation=cv2.INTER_NEAREST) > 127)
         s = measure(photo, color, area)
         if s:

@@ -2,11 +2,14 @@
 #include "exif.hpp"
 #include <stb_image.h>
 #include <stb_image_write.h>
+#include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cstdio>
 #include <fstream>
 #include <memory>
 #include <stdexcept>
+#include <thread>
 
 namespace ur {
 namespace {
@@ -75,10 +78,40 @@ Scan scanPhotos(ScanOptions o,const std::vector<fs::path>& files) {
     }
     return scan;
 }
+namespace {
+void rectify(const View& view,std::vector<uint8_t>& pixels,int channels) {
+    if (!view.lens) return;
+    const auto [w,h]=view.size;
+    const auto source=std::move(pixels);
+    pixels.assign(source.size(),0);
+    std::atomic<uint32_t> next=0;
+    auto work=[&] {
+        for (uint32_t y;(y=next++)<h;) for (uint32_t x=0;x<w;++x) {
+            const auto p=view.lens->distort({double(x),double(y)});
+            if (!(p.x>-1 && p.y>-1 && p.x<w && p.y<h)) continue;
+            const double u=std::clamp(p.x,0.,w-1.),v=std::clamp(p.y,0.,h-1.);
+            const auto a=uint32_t(u),b=uint32_t(v),a1=std::min(a+1,w-1),b1=std::min(b+1,h-1);
+            const int fx=int((u-a)*256),fy=int((v-b)*256);
+            const auto* p00=&source[(size_t(b)*w+a)*channels];
+            const auto* p10=&source[(size_t(b)*w+a1)*channels];
+            const auto* p01=&source[(size_t(b1)*w+a)*channels];
+            const auto* p11=&source[(size_t(b1)*w+a1)*channels];
+            auto* out=&pixels[(size_t(y)*w+x)*channels];
+            for (int c=0;c<channels;++c)
+                out[c]=uint8_t(((p00[c]*(256-fx)+p10[c]*fx)*(256-fy)+(p01[c]*(256-fx)+p11[c]*fx)*fy+32768)>>16);
+        }
+    };
+    std::vector<std::jthread> workers;
+    for (unsigned i=1;i<std::max(1u,std::thread::hardware_concurrency());++i) workers.emplace_back(work);
+    work();
+}
+}
 std::vector<uint8_t> loadMask(const View& view) {
     if (!view.mask) throw std::runtime_error("No active mask for "+utf8(view.photo));
     auto mask=decode(*view.mask,view.size,1);
-    return {mask.get(),mask.get()+size_t(view.size.width)*view.size.height};
+    std::vector<uint8_t> pixels(mask.get(),mask.get()+size_t(view.size.width)*view.size.height);
+    rectify(view,pixels,1);
+    return pixels;
 }
 ImageData loadImage(const View& view,bool useMask) {
     ImageData image;
@@ -87,6 +120,7 @@ ImageData loadImage(const View& view,bool useMask) {
         auto data=decode(view.photo,view.size,3);
         image.rgb.assign(data.get(),data.get()+3*n);
     }
+    rectify(view,image.rgb,3);
     if (useMask) image.mask=loadMask(view);
     return image;
 }

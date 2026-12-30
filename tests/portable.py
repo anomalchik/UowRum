@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as td:
         Image.new("L",(32,32),255).save(photos/f"{i}_msk.png")
     menu=click(24,12)
     apply=click(840,510)
-    masks_btn=click(53,100)
+    masks_btn=click(53,100)+click(100,126)
     create=menu+click(70,46)
     save=menu+click(70,102)
     empty=root/"Улица.uow"
@@ -93,11 +93,11 @@ with tempfile.TemporaryDirectory() as td:
     masks=root/"замена"
     masks.mkdir()
     Image.new("L",(32,32),128).save(masks/"pre_1_end.png")
-    result=shot(copy,*click(53,100),*apply,*apply,*save,
+    result=shot(copy,*masks_btn,*apply,*apply,*save,
                 fields=dict(masks=masks,pattern="pre_{stem}_end.png"))
     assert "Пропущено: 3".encode() in result and "Заменить: 1".encode() in result,result
     assert read_uow(copy)["input"]["views"][1]["mask"].endswith("pre_1_end.png")
-    shot(copy,*menu,*click(115,157),*click(288,158),*click(712,510))
+    shot(copy,*menu,*click(115,157),*click(288,186),*click(712,510))
     from PIL import ImageChops
     def tooltip(x):
         shot(copy,"--hover",str(x),"100")

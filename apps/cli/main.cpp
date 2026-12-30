@@ -25,13 +25,14 @@ void help() {
   uowrum cameras PROJECT
   uowrum pairs PROJECT [--window N [--loop] | --all]
   uowrum match PROJECT FRAME1 FRAME2 NEW_DIR [--use-masks]
-  uowrum match-series PROJECT NEW_DIR [--window N [--loop] | --all] [--use-masks] [--thorough]
-  uowrum align PROJECT MATCH_SERIES_DIR NEW_DIR [--refine-focal] [--check-masks] [--guide-masks] [--exclude-pairs CSV] [--solver free|constrained|hybrid]
+  uowrum match-series PROJECT NEW_DIR [--window N [--loop] | --all] [--use-masks] [--thorough] [--side N] [--features N]
+  uowrum align PROJECT MATCH_SERIES_DIR NEW_DIR [--refine-focal | --calibrate] [--check-masks] [--guide-masks] [--exclude-pairs CSV] [--solver free|constrained|hybrid]
   uowrum background PROJECT NEW_DIR [--empty PHOTO]
   uowrum segment PROJECT NEW_DIR NETWORK.uwm
   uowrum calibrate PROJECT ALIGN_DIR NEW_DIR
   uowrum depth PROJECT ALIGN_DIR FRAME NEW_DIR [--use-masks [--guide-depth]] [--detail] [--slanted] [--patchmatch] [--shadows]
   uowrum dense PROJECT ALIGN_DIR NEW_DIR [--use-masks [--guide-depth]] [--detail] [--slanted] [--patchmatch] [--shadows]
+  uowrum dense PROJECT ALIGN_DIR NEW_DIR [--use-masks] --stereo [--side N] [--sources N] [--rounds N] [--min-views N]
   uowrum filter-hull PROJECT ALIGN_DIR DENSE_DIR NEW_DIR --use-masks
   uowrum filter-visibility PROJECT ALIGN_DIR DENSE_DIR NEW_DIR
   uowrum refine-gaps PROJECT ALIGN_DIR DEPTH_DIR NEW_DIR [--use-masks]
@@ -89,11 +90,14 @@ void pairs(const std::vector<std::string>& args) {
     bool masks=false;
     auto profile=ur::MatchProfile::standard;
     ur::PairOptions opts;
+    ur::SearchOptions search;
     bool specified=false;
     for (size_t i=series ? 3 : 2;i<args.size();++i) {
         if (args[i]=="--loop") opts.closedLoop=true;
         else if (series && args[i]=="--use-masks") masks=true;
         else if (series && args[i]=="--thorough") profile=ur::MatchProfile::thorough;
+        else if (series && args[i]=="--side" && i+1<args.size()) search.side=uint32_t(positiveNumber(args[++i]));
+        else if (series && args[i]=="--features" && i+1<args.size()) search.features=positiveNumber(args[++i]);
         else if (args[i]=="--all" && !specified) {
             opts.window.reset();
             specified=true;
@@ -105,7 +109,7 @@ void pairs(const std::vector<std::string>& args) {
     const auto p=ur::loadProject(ur::pathFromUtf8(args[1]));
     if (p.views.size()<2) throw std::invalid_argument("Need at least two views");
     if (series) {
-        const auto report=ur::analyzeSeries(p,opts,masks,ur::pathFromUtf8(args[2]),profile);
+        const auto report=ur::analyzeSeries(p,opts,masks,ur::pathFromUtf8(args[2]),profile,{},search);
         std::cout<<"Pairs: "<<report.pairs<<"\nEpipolar support: "<<report.epipolar
                  <<"\nPlanar or rotation: "<<report.planar
                  <<"\nInsufficient support: "<<report.insufficient<<'\n';
@@ -246,19 +250,25 @@ int run(const std::vector<std::string>& args) {
     }
     if ((cmd=="dense" && args.size()>=4) || (cmd=="depth" && args.size()>=5)) {
         bool masks=false,detail=false,slanted=false,guide=false,patchmatch=false,shadows=false;
+        ur::StereoOptions stereo;
         for (size_t i=cmd=="dense"?4:5;i<args.size();++i) {
             if (args[i]=="--use-masks" && !masks) masks=true;
             else if (args[i]=="--detail" && !detail) detail=true;
             else if (args[i]=="--slanted" && !slanted) slanted=true;
             else if (args[i]=="--guide-depth" && !guide) guide=true;
             else if (args[i]=="--patchmatch" && !patchmatch) patchmatch=true;
+            else if (args[i]=="--stereo" && cmd=="dense" && !stereo.side) { stereo.side=1600;detail=true; }
+            else if (stereo.side && args[i]=="--side" && i+1<args.size()) stereo.side=uint32_t(positiveNumber(args[++i]));
+            else if (stereo.side && args[i]=="--sources" && i+1<args.size()) stereo.sources=positiveNumber(args[++i]);
+            else if (stereo.side && args[i]=="--rounds" && i+1<args.size()) stereo.rounds=int(positiveNumber(args[++i]));
+            else if (stereo.side && args[i]=="--min-views" && i+1<args.size()) stereo.minViews=positiveNumber(args[++i]);
             else if (args[i]=="--shadows" && !shadows) shadows=true;
             else throw std::invalid_argument("Invalid depth option");
         }
         const auto project=ur::loadProject(ur::pathFromUtf8(args[1]));
         if (cmd=="dense") {
             const auto r=ur::reconstructDense(project,ur::pathFromUtf8(args[2]),ur::pathFromUtf8(args[3]),
-                                              masks,detail,slanted,guide,patchmatch,shadows);
+                                              masks,detail,slanted,guide,patchmatch,shadows,ur::DensePass::all,{},0,stereo);
             std::cout<<"Depth maps: "<<r.maps<<" / "<<project.views.size()<<"\nFused points: "<<r.points<<'\n';
             return 0;
         }
@@ -273,6 +283,7 @@ int run(const std::vector<std::string>& args) {
         ur::AlignOptions options;
         for (size_t i=4;i<args.size();++i) {
             if (args[i]=="--refine-focal") options.refineFocal=true;
+            else if (args[i]=="--calibrate") options.calibrate=true;
             else if (args[i]=="--check-masks") options.checkMasks=true;
             else if (args[i]=="--guide-masks") options.guideMasks=true;
             else if (args[i]=="--solver" && !options.solver && i+1<args.size()) {

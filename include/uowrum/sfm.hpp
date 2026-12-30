@@ -47,12 +47,13 @@ struct SparseModel {
     size_t seedA{},seedB{},seedAttempts{},trackCount{},adjustments{};
     double medianError{},p95Error{};
     double focalScale=1.;
+    std::vector<Lens> lenses; // Empty without calibration. Observations are corrected pixels.
     size_t maskWarnings{};
     std::vector<std::array<size_t,2>> rejectedPairs; // Zero-based, automatically rejected.
 };
 struct AlignOptions {
     std::optional<TableSolver> solver;
-    bool refineFocal=false,checkMasks=false,guideMasks=false;
+    bool refineFocal=false,calibrate=false,checkMasks=false,guideMasks=false;
     std::optional<fs::path> excludePairs;
     bool deferCloud=false;
     Progress progress;
@@ -62,9 +63,11 @@ struct Silhouette {
     std::array<uint8_t,side*side> pixels{};
 };
 SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges,bool refineFocal=false,
-                        std::span<const Silhouette> masks={},Progress progress={});
+                        std::span<const Silhouette> masks={},Progress progress={},std::span<const size_t> lenses={});
 SparseModel alignProject(const Project&,const fs::path& matches,const fs::path& output,AlignOptions options={});
-void buildSparseCloud(const Project&,const fs::path& alignment,Progress progress={},size_t maxPoints=0);
+void buildSparseCloud(const Project&,const fs::path& alignment,Progress progress={},size_t maxPoints=0,size_t minViews=2);
+// Views with the lens correction recorded by the alignment.
+Project withLenses(Project,const fs::path& alignment);
 void calibrate(const Project&,const fs::path& alignment,const fs::path& output);
 Project subtractBackground(Project,const fs::path& output,const std::optional<fs::path>& empty,Progress progress={});
 }

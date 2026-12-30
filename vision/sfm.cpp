@@ -1,4 +1,4 @@
-#include "scene.hpp"
+#include "lens.hpp"
 #include <algorithm>
 #include <numeric>
 #include <stdexcept>
@@ -142,14 +142,15 @@ void addFrame(Scene& s,const References& refs,const std::vector<Track>& tracks,s
     for (const auto& ref : refs[frame]) extend(s,s.points[ref.track],tracks[ref.track],frame);
 }
 SparseModel grow(Scene& s,const References& refs,const std::vector<Track>& tracks,bool refineFocal,
-                 const std::vector<Edge>& edges,Progress registration);
+                 const std::vector<Edge>& edges,Progress registration,std::span<const size_t> lenses);
 }
 
 SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges,bool refineFocal,
-                        std::span<const Silhouette> masks,Progress progress) {
+                        std::span<const Silhouette> masks,Progress progress,std::span<const size_t> lenses) {
     using namespace sfm;
     if (cameras.size()<2 || cameras.size()>500) throw std::invalid_argument("Expected 2 to 500 cameras");
     if (!masks.empty() && masks.size()!=cameras.size()) throw std::invalid_argument("Mask count mismatch");
+    if (!lenses.empty() && lenses.size()!=cameras.size()) throw std::invalid_argument("Lens count mismatch");
 #ifdef __MINGW32__
     cv::setNumThreads(1);
 #endif
@@ -185,7 +186,7 @@ SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges
         if (!fitsMask(s,s.anchor) || !fitsMask(s,s.second)) continue;
         if (std::count_if(s.points.begin(),s.points.end(),[](auto& p){return !p.inliers.empty();})<15)
             continue;
-        auto candidate=grow(s,refs,tracks,refineFocal,edges,progress.range(.05,.92));
+        auto candidate=grow(s,refs,tracks,refineFocal,edges,progress.range(.05,.92),lenses);
         size_t count=0;
         for (size_t i=0;i<cameras.size();++i) if (candidate.poses[i]) {
             visited[i]=true;
@@ -206,7 +207,7 @@ SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges
 namespace {
 // A repeated label can support a pairwise fundamental matrix but contradict the
 // recovered cameras. Remove such edges before rebuilding transitive tracks.
-void rebuild(Scene& s,const std::vector<Edge>& edges,SparseModel& result,bool refineFocal) {
+void rebuild(Scene& s,const std::vector<Edge>& edges,SparseModel& result,bool refineFocal,std::vector<Track>& used) {
     std::vector<Edge> kept;
     std::vector<std::array<size_t,2>> rejected;
     for (const auto& e : edges) {
@@ -259,9 +260,74 @@ void rebuild(Scene& s,const std::vector<Edge>& edges,SparseModel& result,bool re
     result.trackCount=tracks.size();
     result.rejectedPairs=std::move(rejected);
     s=std::move(trial);
+    used=std::move(tracks);
+}
+
+// Alternate lens refinement with a fresh look at every match: correspondences near
+// the photo border and skipped views often fit only after the distortion is known.
+void calibrateScene(Scene& s,const std::vector<Track>& raw,std::span<const size_t> lenses,SparseModel& result) {
+    LensFit fit;
+    fit.group.assign(lenses.begin(),lenses.end());
+    fit.groups.resize(*std::ranges::max_element(lenses)+1);
+    fit.offsets.resize(s.cameras.size());
+    for (int round=0;round<3;++round) {
+        fit.cameras=s.cameras;
+        fit.points.clear();
+        std::vector<Track> observed;
+        std::vector<size_t> ids;
+        for (size_t i=0;i<s.points.size();++i) {
+            const auto& p=s.points[i];
+            if (p.inliers.size()<2) continue;
+            auto& track=observed.emplace_back();
+            for (const auto& o:raw[i])
+                if (std::ranges::any_of(p.inliers,[&](auto& q){return q.frame==o.frame;})) track.push_back(o);
+            fit.points.push_back(p.xyz);
+            ids.push_back(i);
+        }
+        const auto report=refineLens(fit,observed,s.anchor);
+        result.adjustments+=report.steps;
+        s.cameras=fit.cameras;
+        const double baseline=cv::norm(s.cameras[s.second].center()-s.cameras[s.anchor].center());
+        if (!(baseline>1e-8)) throw std::runtime_error("Unstable lens calibration");
+        for (auto& c:s.cameras) { c.t/=baseline;c.strict=round?.5:.75; }
+        for (size_t i=0;i<ids.size();++i) s.points[ids[i]].xyz=fit.points[i]/baseline;
+        auto tracks=raw;
+        std::vector<std::vector<Ref>> refs(s.cameras.size());
+        for (size_t i=0;i<tracks.size();++i) for (auto& o:tracks[i]) {
+            o.pixel=fit.lens(o.frame).correct(o.pixel);
+            refs[o.frame].push_back({i,o.pixel});
+        }
+        for (size_t i=0;i<tracks.size();++i) {
+            auto& p=s.points[i];
+            if (!p.inliers.empty()) {
+                p.inliers.clear();
+                for (const auto& o:tracks[i]) {
+                    const auto& c=s.cameras[o.frame];
+                    if (c.active && c.error(p.xyz,o.pixel)<=c.limit()) p.inliers.push_back(o);
+                }
+                if (p.inliers.size()<2) p.inliers.clear();
+            }
+            if (p.inliers.empty() && round<2) for (const auto& o:tracks[i]) {
+                extend(s,p,tracks[i],o.frame);
+                if (!p.inliers.empty()) break; // extend already tested all active views.
+            }
+        }
+        if (round<2) for (size_t i=0;i<s.cameras.size();++i)
+            if (!s.cameras[i].active && registerFrame(s,i,refs[i],true)) addFrame(s,refs,tracks,i);
+    }
+    // A pose carried by a handful of matches is worse than a missing one.
+    std::vector<size_t> support(s.cameras.size());
+    for (const auto& p:s.points) for (const auto& o:p.inliers) ++support[o.frame];
+    for (size_t i=0;i<support.size();++i)
+        if (i!=s.anchor && i!=s.second && support[i]<12) s.cameras[i].active=false;
+    for (auto& p:s.points) {
+        std::erase_if(p.inliers,[&](auto& o){return !s.cameras[o.frame].active;});
+        if (p.inliers.size()<2) p.inliers.clear();
+    }
+    for (size_t i=0;i<s.cameras.size();++i) result.lenses.push_back(fit.lens(i));
 }
 SparseModel grow(Scene& s,const References& refs,const std::vector<Track>& tracks,bool refineFocal,
-                 const std::vector<Edge>& edges,Progress registration) {
+                 const std::vector<Edge>& edges,Progress registration,std::span<const size_t> lenses) {
     const auto& cameras=s.cameras;
     SparseModel result;
     result.seedA=s.anchor;
@@ -296,6 +362,8 @@ SparseModel grow(Scene& s,const References& refs,const std::vector<Track>& track
     }
     result.adjustments+=adjust(s,12);
     prune(s);
+    const bool calibrating=!lenses.empty() && registered>=5;
+    if (calibrating) refineFocal=false;
     if (refineFocal && registered>=4) {
         result.adjustments+=adjust(s,20,true);
         prune(s);
@@ -314,7 +382,9 @@ SparseModel grow(Scene& s,const References& refs,const std::vector<Track>& track
             prune(s);
         }
     }
-    if (!s.masks.empty() && registered*5>=cameras.size()*4) rebuild(s,edges,result,refineFocal);
+    std::vector<Track> used=tracks;
+    if (!s.masks.empty() && registered*5>=cameras.size()*4) rebuild(s,edges,result,refineFocal,used);
+    if (calibrating) calibrateScene(s,used,lenses,result);
     result.focalScale=std::exp(s.logFocalScale);
     std::vector<double> errors;
     result.poses.resize(cameras.size());

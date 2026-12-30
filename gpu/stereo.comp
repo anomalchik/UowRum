@@ -1,0 +1,250 @@
+#version 450
+// PatchMatch stereo with adaptive propagation and per-pixel view selection
+// (Xu and Tao, "Multi-Scale Geometric Consistency Guided Multi-View Stereo").
+layout(local_size_x=8,local_size_y=8) in;
+layout(push_constant) uniform Params { uint widthAndPass; uint heightAndRow; } args;
+layout(std430,binding=0) buffer Data {
+    vec4 range;   // nearest and farthest inverse depth, source count, geometric term
+    vec4 camera;  // reference fx, fy, cx, cy
+    vec4 options; // passes per run, seed, first pass has planes, unused
+    vec4 forward[24]; // (u, v, 1, inverse depth) of the reference to a source, three rows each
+    vec4 back[24];    // the opposite way
+    float data[]; // reference, sources, source depths (geometric only), planes
+};
+const int MAX_VIEWS=8;
+const int SAMPLES=36;
+const float BAD=2.;
+
+ivec2 size;
+int n,views,planes;
+ivec2 pixel;
+float refValue[SAMPLES],refWeight[SAMPLES];
+float weightSum,refMean,refVariance;
+uint rng;
+
+float random() {
+    rng=rng*747796405u+2891336453u;
+    uint word=((rng>>((rng>>28u)+4u))^rng)*277803737u;
+    return float(((word>>22u)^word)>>8u)*(1./16777216.);
+}
+ivec2 offsetOf(int i) { return ivec2(i%6,i/6)*2-5; }
+
+bool prepareReference() {
+    float centre=data[pixel.y*size.x+pixel.x];
+    if (centre<0.) return false;
+    weightSum=0.;
+    float sum=0.,square=0.;
+    for (int i=0;i<SAMPLES;i++) {
+        ivec2 at=pixel+offsetOf(i);
+        float v=all(greaterThanEqual(at,ivec2(0))) && all(lessThan(at,size))?data[at.y*size.x+at.x]:-1.;
+        vec2 d=vec2(offsetOf(i));
+        float w=v<0.?0.:exp(-dot(d,d)/50.-abs(v-centre)/18.);
+        refValue[i]=v;refWeight[i]=w;
+        weightSum+=w;sum+=w*v;square+=w*v*v;
+    }
+    refMean=sum/weightSum;
+    refVariance=square/weightSum-refMean*refMean;
+    return weightSum>1.5 && refVariance>.05;
+}
+
+vec3 transfer(int view,vec2 uv,float invZ) {
+    vec4 ray=vec4(uv,1.,invZ);
+    return vec3(dot(forward[3*view],ray),dot(forward[3*view+1],ray),dot(forward[3*view+2],ray));
+}
+// One minus the bilaterally weighted correlation along a plane.
+float photometric(int view,vec3 plane) {
+    vec4 a=forward[3*view],b=forward[3*view+1],c=forward[3*view+2];
+    vec3 centre=transfer(view,vec2(pixel),plane.x);
+    if (centre.z<=0.) return BAD;
+    vec3 dx=vec3(a.x,b.x,c.x)+plane.y*vec3(a.w,b.w,c.w);
+    vec3 dy=vec3(a.y,b.y,c.y)+plane.z*vec3(a.w,b.w,c.w);
+    int base=(view+1)*n;
+    vec2 limit=vec2(size-1);
+    float sum=0.,square=0.,product=0.;
+    for (int i=0;i<SAMPLES;i++) {
+        float w=refWeight[i];
+        if (w<.002) continue;
+        vec2 d=vec2(offsetOf(i));
+        vec3 q=centre+d.x*dx+d.y*dy;
+        vec2 p=q.xy/q.z;
+        if (!(q.z>0. && p.x>=0. && p.y>=0. && p.x<limit.x && p.y<limit.y)) return BAD;
+        ivec2 cell=ivec2(p);
+        int at=base+cell.y*size.x+cell.x;
+        vec4 s=vec4(data[at],data[at+1],data[at+size.x],data[at+size.x+1]);
+        if (min(min(s.x,s.y),min(s.z,s.w))<0.) return BAD;
+        vec2 t=p-vec2(cell);
+        float v=mix(mix(s.x,s.y,t.x),mix(s.z,s.w,t.x),t.y);
+        sum+=w*v;square+=w*v*v;product+=w*v*refValue[i];
+    }
+    float mean=sum/weightSum;
+    float variance=square/weightSum-mean*mean;
+    if (variance<=.05) return BAD;
+    return clamp(1.-(product/weightSum-mean*refMean)/sqrt(variance*refVariance),0.,BAD);
+}
+// Distance in pixels after visiting the source depth map and coming back.
+float geometric(int view,vec3 plane) {
+    vec3 q=transfer(view,vec2(pixel),plane.x);
+    if (q.z<=0.) return 3.;
+    ivec2 p=ivec2(floor(q.xy/q.z+.5));
+    if (any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,size))) return 3.;
+    float invZ=data[(1+views+view)*n+p.y*size.x+p.x];
+    if (invZ<=0.) return 3.;
+    vec4 ray=vec4(vec2(p),1.,invZ);
+    vec3 r=vec3(dot(back[3*view],ray),dot(back[3*view+1],ray),dot(back[3*view+2],ray));
+    if (r.z<=0.) return 3.;
+    // Rounding to a source pixel is not an error of the plane.
+    vec2 rounding=vec2(p)-q.xy/q.z;
+    return min(3.,max(0.,length(r.xy/r.z-vec2(pixel))-.5*length(rounding)));
+}
+float cost(int view,vec3 plane) {
+    float c=photometric(view,plane);
+    if (range.w>0.) c+=range.w*geometric(view,plane);
+    return c;
+}
+
+float inverseDepthLimit(float z) { return clamp(z,range.y,range.x); }
+vec3 randomPlane(float invZ) {
+    // Uniform direction on the hemisphere that faces the camera.
+    vec3 ray=vec3((vec2(pixel)-camera.zw)/camera.xy,1.);
+    vec3 normal=vec3(0.,0.,1.);
+    for (int i=0;i<4;i++) {
+        float z=2.*random()-1.,angle=6.2831853*random(),r=sqrt(max(0.,1.-z*z));
+        vec3 candidate=vec3(r*cos(angle),r*sin(angle),z);
+        if (dot(candidate,ray)<0.) candidate=-candidate;
+        if (dot(candidate,ray)>.2*length(ray)) { normal=candidate;break; }
+    }
+    return vec3(invZ,invZ*normal.xy/camera.xy/dot(normal,ray));
+}
+bool acceptable(vec3 plane) {
+    if (!(plane.x>=range.y && plane.x<=range.x)) return false;
+    // Angle between the surface normal and the ray below 80 degrees.
+    vec3 ray=vec3((vec2(pixel)-camera.zw)/camera.xy,1.);
+    vec3 normal=vec3(plane.yz*camera.xy,0.);
+    normal.z=plane.x-dot(normal.xy,ray.xy);
+    return plane.x>.17*length(normal)*length(ray);
+}
+int planeAt(ivec2 p) { return planes+4*(p.y*size.x+p.x); }
+vec3 planeFrom(ivec2 p) {
+    int at=planeAt(p);
+    vec2 slope=vec2(data[at+1],data[at+2]);
+    return vec3(data[at]+dot(vec2(pixel-p),slope),slope);
+}
+void store(vec3 plane,float value) {
+    int at=planeAt(pixel);
+    data[at]=plane.x;data[at+1]=plane.y;data[at+2]=plane.z;data[at+3]=value;
+}
+float best3(vec3 plane) {
+    float a=BAD,b=BAD,c=BAD;
+    for (int v=0;v<views;v++) {
+        float s=cost(v,plane);
+        if (s<a) { c=b;b=a;a=s; } else if (s<b) { c=b;b=s; } else if (s<c) c=s;
+    }
+    return views>2?(a+b+c)/3.:(a+b)*.5;
+}
+
+void main() {
+    int pass=int(args.widthAndPass>>16);
+    size=ivec2(args.widthAndPass&65535u,args.heightAndRow&65535u);
+    pixel=ivec2(gl_GlobalInvocationID.xy)+ivec2(0,args.heightAndRow>>16);
+    if (any(greaterThanEqual(pixel,size))) return;
+    n=size.x*size.y;
+    views=int(range.z);
+    planes=(1+views*(range.w>0.?2:1))*n;
+    rng=uint(pixel.y*size.x+pixel.x)*2654435761u^(uint(pass)+uint(options.y)*97u+1u)*2246822519u;
+    random();
+    if (pass>0 && ((pixel.x+pixel.y)&1)!=(pass&1)) return;
+    if (!prepareReference()) {
+        if (pass==0) store(vec3(0.),BAD);
+        return;
+    }
+    if (pass==0) {
+        vec3 plane=planeFrom(pixel);
+        if (options.z==0. || !acceptable(plane)) plane=randomPlane(mix(range.y,range.x,random()));
+        store(plane,best3(plane));
+        return;
+    }
+    int iteration=(pass-1)/2;
+    vec3 candidates[8];
+    bool present[8];
+    const ivec2 directions[4]=ivec2[4](ivec2(1,0),ivec2(0,1),ivec2(-1,0),ivec2(0,-1));
+    for (int d=0;d<4;d++) {
+        ivec2 along=directions[d],across=ivec2(along.y,along.x);
+        // All offsets are odd, so every read hits the other half of the checkerboard.
+        for (int far=0;far<2;far++) {
+            ivec2 chosen=ivec2(-1);
+            float lowest=1e9;
+            for (int i=0;i<(far==1?11:7);i++) {
+                ivec2 p=pixel;
+                if (far==1) p+=along*(3+2*i);
+                else if (i==0) p+=along;
+                else { int k=(i+1)/2;p+=along*(k+1)+across*(i%2==0?k:-k); }
+                if (any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,size))) continue;
+                int at=planeAt(p);
+                if (data[at]>0. && data[at+3]<lowest) { lowest=data[at+3];chosen=p; }
+            }
+            int slot=2*d+far;
+            present[slot]=chosen.x>=0;
+            if (present[slot]) {
+                candidates[slot]=planeFrom(chosen);
+                present[slot]=acceptable(candidates[slot]);
+            }
+        }
+    }
+    float costs[8][MAX_VIEWS];
+    for (int i=0;i<8;i++) for (int v=0;v<views;v++) costs[i][v]=present[i]?cost(v,candidates[i]):BAD;
+    // A view is trusted when several neighbouring planes agree with it.
+    float weights[MAX_VIEWS];
+    float total=0.;
+    float threshold=.8*exp(-float(iteration*iteration)/90.);
+    for (int v=0;v<views;v++) {
+        int good=0,bad=0;
+        float sum=0.;
+        for (int i=0;i<8;i++) if (present[i]) {
+            float c=costs[i][v];
+            if (c<threshold) { good++;sum+=exp(-c*c/.18); }
+            if (c>1.2) bad++;
+        }
+        weights[v]=good>2 && bad<3?sum/float(good):bad<3?exp(-threshold*threshold/.32)*.5:0.;
+        total+=weights[v];
+    }
+    vec3 plane=planeFrom(pixel);
+    float current[MAX_VIEWS];
+    for (int v=0;v<views;v++) current[v]=cost(v,plane);
+    if (total<=0.) {
+        // Nothing to rely on yet: use the two best views of the present plane.
+        int a=0,b=1;
+        if (current[1]<current[0]) { a=1;b=0; }
+        for (int v=2;v<views;v++) {
+            if (current[v]<current[a]) { b=a;a=v; } else if (current[v]<current[b]) b=v;
+        }
+        weights[a]=weights[b]=1.;
+        total=2.;
+    }
+    float best=0.;
+    for (int v=0;v<views;v++) best+=weights[v]*current[v];
+    best/=total;
+    for (int i=0;i<8;i++) if (present[i]) {
+        float c=0.;
+        for (int v=0;v<views;v++) c+=weights[v]*costs[i][v];
+        c/=total;
+        if (c<best) { best=c;plane=candidates[i]; }
+    }
+    float radius=.02*exp2(-float(iteration));
+    for (int i=0;i<5;i++) {
+        vec3 candidate=plane;
+        vec3 other=randomPlane(plane.x);
+        float shift=i==0?mix(range.y,range.x,random())-plane.x:plane.x*radius*(2.*random()-1.);
+        if (i==0 || i==1 || i==3) candidate.x=inverseDepthLimit(plane.x+shift);
+        if (i==0 || i==2) candidate.yz=other.yz*candidate.x/plane.x;
+        else if (i>=3) candidate.yz+=(vec2(random(),random())*2.-1.)*candidate.x*radius*10./camera.xy;
+        if (!acceptable(candidate)) continue;
+        float c=0.;
+        bool worse=false;
+        for (int v=0;v<views;v++) if (weights[v]>0.) {
+            c+=weights[v]*cost(v,candidate);
+            if (c>=best*total) { worse=true;break; }
+        }
+        if (!worse) { best=c/total;plane=candidate; }
+    }
+    store(plane,best);
+}

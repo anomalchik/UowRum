@@ -57,7 +57,8 @@ bool constrain(SparseModel& model,std::span<const Pinhole> k,const std::vector<T
         auto t=p.translation;
         auto& c=original[i];
         c={k[i],M(p.rotation.data()),V(t.x,t.y,t.z),true};
-        c.k.fx*=model.focalScale; c.k.fy*=model.focalScale;
+        if (!model.lenses.empty()) { c.k=model.lenses[i].k; c.strict=.5; }
+        else { c.k.fx*=model.focalScale; c.k.fy*=model.focalScale; }
         active.push_back(i);
     }
     auto fail=[&](const char* msg){report.reason=msg;return false;};
@@ -134,8 +135,9 @@ bool constrain(SparseModel& model,std::span<const Pinhole> k,const std::vector<T
         }
     }
     std::vector<double> freeErrors,fixedErrors,errors;
-    for (const auto& t:held) {
+    for (auto t:held) {
         if (!std::ranges::all_of(t,[&](auto& o){return cams[o.frame].active;})) continue;
+        if (!model.lenses.empty()) for (auto& o:t) o.pixel=model.lenses[o.frame].correct(o.pixel);
         freeErrors.push_back(validation(original,t));
         fixedErrors.push_back(validation(cams,t));
     }
@@ -172,7 +174,8 @@ bool constrain(SparseModel& model,std::span<const Pinhole> k,const std::vector<T
 }
 
 SparseModel alignTable(std::span<const Pinhole> k,std::vector<Edge> edges,bool focal,
-                       std::span<const Silhouette> masks,TableSolver solver,Progress progress) {
+                       std::span<const Silhouette> masks,TableSolver solver,Progress progress,
+                       std::span<const size_t> lenses) {
     TableReport report;
     std::set<Feature> stationary,validation;
     std::vector<Track> held;
@@ -190,12 +193,12 @@ SparseModel alignTable(std::span<const Pinhole> k,std::vector<Edge> edges,bool f
     if (moving<16) throw std::runtime_error("BACKGROUND_LOCK: insufficient object motion");
     removeFeatures(edges,stationary);
     const bool validate=solver==TableSolver::hybrid && held.size()>=10;
-    auto model=reconstruct(k,edges,focal,masks,progress.range(0,validate?.45:.9));
+    auto model=reconstruct(k,edges,focal,masks,progress.range(0,validate?.45:.9),lenses);
     report.reason="FREE";
     if (validate) {
         removeFeatures(edges,validation);
         try {
-            auto trial=reconstruct(k,std::move(edges),focal,masks,progress.range(.45,.9));
+            auto trial=reconstruct(k,std::move(edges),focal,masks,progress.range(.45,.9),lenses);
             bool same=true;
             for (size_t i=0;i<k.size();++i) if (model.poses[i] && !trial.poses[i]) same=false;
             if (!same) report.reason="LOST_VALIDATION_FRAMES";

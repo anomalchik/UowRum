@@ -29,7 +29,7 @@ target_include_directories(ur_io SYSTEM PRIVATE "${json_SOURCE_DIR}/single_inclu
 
 find_program(GLSLANG NAMES glslang glslangValidator HINTS "$ENV{VULKAN_SDK}/Bin" REQUIRED NO_CMAKE_FIND_ROOT_PATH)
 set(shaders)
-foreach(kernel IN ITEMS mask knn depth gaps preview)
+foreach(kernel IN ITEMS mask knn depth stereo gaps preview)
   set(shader "${CMAKE_CURRENT_BINARY_DIR}/${kernel}_spv.h")
   add_custom_command(OUTPUT "${shader}"
     COMMAND "${GLSLANG}" -V --target-env vulkan1.1 --vn ${kernel}_spv -o "${shader}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/${kernel}.comp"
@@ -41,7 +41,7 @@ target_include_directories(ur_gpu PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(ur_gpu PRIVATE ur_volk)
 
 find_package(OpenCV 4.8 REQUIRED COMPONENTS core imgproc features2d calib3d)
-ur_library(ur_vision vision/matching.cpp vision/sfm.cpp vision/bundle.cpp vision/turntable.cpp)
+ur_library(ur_vision vision/matching.cpp vision/sfm.cpp vision/bundle.cpp vision/lens.cpp vision/turntable.cpp)
 target_link_libraries(ur_vision PUBLIC ur_core PRIVATE ${OpenCV_LIBS})
 ur_library(ur_pipeline vision/pair_report.cpp vision/align.cpp vision/background.cpp vision/calibrate.cpp vision/depth.cpp vision/surface.cpp vision/refine.cpp vision/poisson.cpp vision/texture.cpp)
 target_include_directories(ur_pipeline SYSTEM PRIVATE "${poisson_SOURCE_DIR}/Src" $<$<BOOL:${MINGW}>:${CMAKE_CURRENT_SOURCE_DIR}/cmake/mingw>)

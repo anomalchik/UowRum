@@ -5,6 +5,7 @@
 #include "knn_spv.h"
 #include "depth_spv.h"
 #include "gaps_spv.h"
+#include "stereo_spv.h"
 #include "preview_spv.h"
 #include <bit>
 #include <uowrum/depth.hpp>
@@ -49,6 +50,8 @@ struct Context {
     VkPhysicalDevice physical{};
     VkPhysicalDeviceMemoryProperties heaps{};
     void* mapped{};
+    VkBuffer staging{};
+    VkDeviceMemory stagingMemory{};
 
     Context()=default;
     Context(const Context&)=delete;
@@ -56,7 +59,9 @@ struct Context {
     ~Context() {
         if (device) {
             vkDeviceWaitIdle(device);
-            if (mapped) vkUnmapMemory(device,memory);
+            if (mapped) vkUnmapMemory(device,staging?stagingMemory:memory);
+            vkDestroyBuffer(device,staging,nullptr);
+            vkFreeMemory(device,stagingMemory,nullptr);
             vkDestroyCommandPool(device,commands,nullptr);
             vkDestroyDescriptorPool(device,descriptors,nullptr);
             vkDestroyPipeline(device,pipeline,nullptr);
@@ -129,7 +134,7 @@ struct Context {
     void allocate(size_t bytes,bool preferLocal=false) {
         auto b=info<VkBufferCreateInfo>(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO);
         b.size=bytes;
-        b.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        b.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         VK_CHECK(vkCreateBuffer(device,&b,nullptr,&buffer));
         VkMemoryRequirements req{};
         vkGetBufferMemoryRequirements(device,buffer,&req);
@@ -148,6 +153,52 @@ struct Context {
         VK_CHECK(vkAllocateMemory(device,&alloc,nullptr,&memory));
         VK_CHECK(vkBindBufferMemory(device,buffer,memory,0));
         VK_CHECK(vkMapMemory(device,memory,0,bytes,0,&mapped));
+    }
+
+    // Video memory with a mapped transfer buffer in system memory.
+    void allocateStaged(size_t bytes) {
+        allocate(bytes);
+        staging=buffer;stagingMemory=memory;
+        buffer={};memory={};
+        auto b=info<VkBufferCreateInfo>(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO);
+        b.size=bytes;
+        b.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        VK_CHECK(vkCreateBuffer(device,&b,nullptr,&buffer));
+        VkMemoryRequirements req{};
+        vkGetBufferMemoryRequirements(device,buffer,&req);
+        auto alloc=info<VkMemoryAllocateInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
+        alloc.allocationSize=req.size;
+        for (uint32_t i=0;i<heaps.memoryTypeCount && !memory;++i) {
+            if (!(req.memoryTypeBits & (1u<<i)) || !(heaps.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) continue;
+            alloc.memoryTypeIndex=i;
+            if (vkAllocateMemory(device,&alloc,nullptr,&memory)!=VK_SUCCESS) memory={};
+        }
+        if (!memory) throw std::runtime_error("Not enough video memory");
+        VK_CHECK(vkBindBufferMemory(device,buffer,memory,0));
+    }
+    void copy(bool upload,size_t offset,size_t bytes) {
+        if (!bytes) return;
+        VK_CHECK(vkResetCommandPool(device,commands,0));
+        auto begin=info<VkCommandBufferBeginInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO);
+        begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        VK_CHECK(vkBeginCommandBuffer(cmd,&begin));
+        auto barrier=info<VkMemoryBarrier>(VK_STRUCTURE_TYPE_MEMORY_BARRIER);
+        barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_HOST_WRITE_BIT;
+        barrier.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0,1,&barrier,0,nullptr,0,nullptr);
+        VkBufferCopy region{offset,offset,bytes};
+        vkCmdCopyBuffer(cmd,upload?staging:buffer,upload?buffer:staging,1,&region);
+        barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_HOST_BIT,
+                             0,1,&barrier,0,nullptr,0,nullptr);
+        VK_CHECK(vkEndCommandBuffer(cmd));
+        auto submit=info<VkSubmitInfo>(VK_STRUCTURE_TYPE_SUBMIT_INFO);
+        submit.commandBufferCount=1;
+        submit.pCommandBuffers=&cmd;
+        VK_CHECK(vkQueueSubmit(queue,1,&submit,VK_NULL_HANDLE));
+        VK_CHECK(vkQueueWaitIdle(queue));
     }
 
     void buildPipeline(std::span<const uint32_t> code) {
@@ -233,24 +284,22 @@ struct Context {
 }
 
 std::vector<uint32_t> renderPreview(const PreviewMesh& mesh,uint32_t w,uint32_t h,
-                                    float yaw,float pitch,float zoom,bool shaded,bool points,float dx,float dy) {
+                                    float yaw,float pitch,float zoom,bool shaded,bool points,float dx,float dy,uint64_t stamp) {
     const size_t n=mesh.vertices.size(),m=mesh.triangles.size();
-    if (!n || n>2000000 || m>3000000 || !w || !h || w>2048 || h>2048 ||
+    if (!n || n>maxMeshVertices || m>maxMeshFaces || !w || !h || w>2048 || h>2048 ||
         !std::isfinite(yaw) || !std::isfinite(pitch) || !std::isfinite(dx) || !std::isfinite(dy) || !(zoom>0 && zoom<=(points?64:5)))
         throw std::invalid_argument("Invalid preview dimensions");
-    for (auto f:mesh.triangles) for (auto i:f) if (i>=n) throw std::invalid_argument("Bad preview index");
-    for (auto p:mesh.vertices) if (!(p.x*p.x+p.y*p.y+p.z*p.z<=1.01f))
-        throw std::runtime_error("Expected normalized preview coordinates");
     static_assert(sizeof(PreviewVertex)==16);
     const auto side=mesh.side;
     if (side && (side>8192 || mesh.uv.size()!=n || mesh.texture.size()!=size_t(side)*side))
         throw std::invalid_argument("Invalid preview atlas");
-    const size_t offset=12+4*n+3*m,bytes=4*(offset+w*h+(side?2*n+side*side:0));
+    const size_t atlas=12+4*n+3*m,offset=atlas+(side?2*n+size_t(side)*side:0),bytes=4*(offset+size_t(w)*h);
     std::lock_guard lock(dispatchGuard);
     // Other compute stages also use volk's global dispatch table. Rebind
     // under dispatchGuard before reuse and before destroying a cached device.
     struct Cache {
         size_t capacity{};
+        uint64_t stamp{};
         std::unique_ptr<Context> context;
         void bind() const {
             if (!context) return;
@@ -263,25 +312,46 @@ std::vector<uint32_t> renderPreview(const PreviewMesh& mesh,uint32_t w,uint32_t 
     cache.bind();
     if (!cache.context || cache.capacity<bytes) {
         cache.context.reset();
+        cache.stamp=0;
         auto next=std::make_unique<Context>();
-        next->init(bytes); next->allocate(bytes); next->buildPipeline(preview_spv); next->createCommands();
+        next->init(bytes);
+        try { next->allocateStaged(bytes); }
+        catch (const std::runtime_error&) {
+            // Without enough video memory the GPU reads the mesh from system memory.
+            next=std::make_unique<Context>();
+            next->init(bytes); next->allocate(bytes);
+        }
+        next->buildPipeline(preview_spv); next->createCommands();
         cache.context=std::move(next);
         cache.capacity=bytes;
     }
     auto& ctx=*cache.context;
     auto buf=static_cast<uint32_t*>(ctx.mapped);
+    auto move=[&](bool upload,size_t from,size_t to) {if (ctx.staging) ctx.copy(upload,4*from,4*(to-from));};
+    if (!stamp || cache.stamp!=stamp) {
+        for (auto f:mesh.triangles) for (auto i:f) if (i>=n) throw std::invalid_argument("Bad preview index");
+        for (auto p:mesh.vertices) if (!(p.x*p.x+p.y*p.y+p.z*p.z<=1.01f))
+            throw std::runtime_error("Expected normalized preview coordinates");
+        cache.stamp=0;
+        std::memcpy(buf+12,mesh.vertices.data(),16*n);
+        if (m) std::memcpy(buf+12+4*n,mesh.triangles.data(),12*m);
+        if (side) {
+            std::memcpy(buf+atlas,mesh.uv.data(),8*n);
+            std::memcpy(buf+atlas+2*n,mesh.texture.data(),4*size_t(side)*side);
+        }
+        move(true,12,offset);
+        cache.stamp=stamp;
+    }
     buf[0]=uint32_t(n); buf[1]=uint32_t(m); buf[2]=shaded; buf[3]=points || !m;
     float view[]{std::cos(yaw),std::sin(yaw),std::cos(pitch),std::sin(pitch),zoom*.47f*std::min(w,h),dx,dy};
     std::memcpy(buf+4,view,sizeof(view));
     buf[11]=side;
-    std::memcpy(buf+12,mesh.vertices.data(),16*n);
-    if (m) std::memcpy(buf+12+4*n,mesh.triangles.data(),12*m);
-    if (side) {
-        std::memcpy(buf+offset+w*h,mesh.uv.data(),8*n);
-        std::memcpy(buf+offset+w*h+2*n,mesh.texture.data(),4*side*side);
-    }
     std::fill_n(buf+offset,w*h,0u);
-    ctx.run(w,h,uint32_t(((buf[3]?n:m)+63)/64));
+    move(true,0,12);
+    move(true,offset,offset+size_t(w)*h);
+    const uint32_t groups=uint32_t(((buf[3]?n:m)+63)/64),columns=std::min(groups,65535u);
+    ctx.run(w,h,columns,(groups+columns-1)/columns);
+    move(false,offset,offset+size_t(w)*h);
     // The mapped allocation can be write-combined VRAM. Copy linearly
     // before unpacking RGB565 rather than reading it one word at a time.
     std::vector<uint32_t> result(w*h);
@@ -348,6 +418,49 @@ DepthMap sweepGpu(Size size,std::span<const float> reference,std::span<const Swe
         std::memcpy(result.ambiguous.data(),data+header+(channels-4)*n,4*n*sizeof(float));
     }
     return result;
+}
+
+void withStereo(size_t maxPixels,size_t maxViews,const std::function<void(const StereoFunction&)>& batch) {
+    if (!maxPixels || maxPixels>16000000 || maxViews<2 || maxViews>8) throw std::invalid_argument("Invalid stereo batch");
+    constexpr size_t header=4*(3+48);
+    const size_t bytes=(header+(1+2*maxViews+4)*maxPixels)*sizeof(float);
+    std::lock_guard lock(dispatchGuard);
+    Context ctx;
+    ctx.init(bytes);
+    ctx.allocateStaged(bytes);
+    ctx.buildPipeline(stereo_spv);
+    ctx.createCommands();
+    batch([&](const StereoTask& task,std::span<std::array<float,4>> planes) {
+        const auto [w,h]=task.size;
+        const size_t n=size_t(w)*h,views=task.views.size();
+        if (w<16 || h<16 || w>65535 || h>65535 || n>maxPixels || views<2 || views>maxViews || task.reference.size()!=n ||
+            planes.size()!=n || !(task.nearZ>0 && task.nearZ<task.farZ && std::isfinite(task.farZ)) || task.iterations<1)
+            throw std::invalid_argument("Invalid stereo task");
+        const bool geometric=task.geometry>0;
+        auto data=static_cast<float*>(ctx.mapped);
+        std::fill_n(data,header,0.f);
+        data[0]=1/task.nearZ;data[1]=1/task.farZ;data[2]=float(views);data[3]=task.geometry;
+        std::ranges::copy(task.camera,data+4);
+        data[9]=geometric?1.f:0.f;data[10]=task.warm?1.f:0.f;
+        std::ranges::copy(task.reference,data+header);
+        for (size_t i=0;i<views;++i) {
+            const auto& v=task.views[i];
+            if (v.gray.size()!=n || (geometric && v.inverseDepth.size()!=n)) throw std::invalid_argument("Invalid stereo source");
+            std::ranges::copy(v.warp,data+12+12*i);
+            std::ranges::copy(v.back,data+12+96+12*i);
+            std::ranges::copy(v.gray,data+header+(1+i)*n);
+            if (geometric) std::ranges::copy(v.inverseDepth,data+header+(1+views+i)*n);
+        }
+        const size_t at=header+(1+views*(geometric?2:1))*n;
+        if (task.warm) std::memcpy(data+at,planes.data(),planes.size_bytes());
+        ctx.copy(true,0,(at+(task.warm?4*n:0))*sizeof(float));
+        // Short submissions keep the desktop responsive.
+        const uint32_t rows=std::max(8u,uint32_t(100000/w)/8*8);
+        for (uint32_t pass=0;pass<=uint32_t(2*task.iterations);++pass)
+            for (uint32_t y=0;y<h;y+=rows) ctx.run(w|(pass<<16),h|(y<<16),(w+7)/8,(std::min(rows,h-y)+7)/8);
+        ctx.copy(false,at*sizeof(float),4*n*sizeof(float));
+        std::memcpy(planes.data(),data+at,planes.size_bytes());
+    });
 }
 
 std::vector<float> gapsGpu(Size size,float focal,const std::array<GapView,3>& views,

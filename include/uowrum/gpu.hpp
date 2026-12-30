@@ -7,6 +7,7 @@
 
 namespace ur {
 struct PreviewVertex { float x,y,z; uint32_t rgb; };
+constexpr size_t maxMeshFaces=20000000,maxMeshVertices=40000000;
 struct PreviewMesh {
     std::vector<PreviewVertex> vertices;
     std::vector<std::array<uint32_t,3>> triangles;
@@ -16,8 +17,9 @@ struct PreviewMesh {
     std::vector<uint32_t> texture;
     uint32_t side{};
 };
+// Equal nonzero stamps promise an unchanged mesh, which is then not uploaded again.
 std::vector<uint32_t> renderPreview(const PreviewMesh&,uint32_t width,uint32_t height,
-                                    float yaw,float pitch,float zoom,bool shaded,bool points,float dx=0,float dy=0);
+                                    float yaw,float pitch,float zoom,bool shaded,bool points,float dx=0,float dy=0,uint64_t stamp=0);
 struct DeviceInfo {
     std::string name;
     std::string api;

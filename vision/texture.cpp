@@ -32,7 +32,7 @@ Geometry load(const fs::path& dir,std::optional<size_t> maps) {
     std::ifstream report(dir/"mesh.json");
     const auto doc=Json::parse(report);
     const size_t n=doc.at("vertices"),m=doc.at("faces");
-    if (doc.at("schema")!=1 || (maps && doc.at("maps")!=*maps) || !n || !m || n>2000000 || m>3000000)
+    if (doc.at("schema")!=1 || (maps && doc.at("maps")!=*maps) || !n || !m || n>maxMeshVertices || m>maxMeshFaces)
         throw std::runtime_error("Incompatible mesh or texture budget exceeded");
     std::ifstream in(dir/"mesh.ply",std::ios::binary);
     in.exceptions(std::ios::failbit|std::ios::badbit);

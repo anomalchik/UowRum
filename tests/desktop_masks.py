@@ -26,7 +26,7 @@ def window(*actions,args=()):
 
 menu=click(20,12)
 save=(menu,click(70,101))
-create_masks=(menu,click(70,186))
+create_masks=(menu,click(70,158),click(300,214))
 start=click(594,512)
 accept=click(692,124)
 discard=click(800,124)
@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory() as td:
     os.environ["UOWRUM_MODELS"]=str(models)
     def fill(target):
         form.write_text(json.dumps(dict(photos=photos,empty=root/"пустой.png",target=target,model=root/"bad.uwm"),default=str))
-    new=(menu,click(70,46),click(640,400),menu,click(70,158),click(300,214))
+    new=(menu,click(70,46),click(640,400),menu,click(70,158),click(300,158))
 
     fill(root/"unused.uow")
     assert "message=Маски не изменены" in window(*new,*create_masks,start,discard)
@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory() as td:
     # Other modes offer the network only, which is installed separately and verified.
     settings=click(315,13)
     needs="message=Сначала установите модель"
-    object_mode=(menu,click(70,46),click(470,400),menu,click(70,158),click(300,214),*create_masks,start,click(690,512))
+    object_mode=(menu,click(70,46),click(470,400),menu,click(70,158),click(300,158),*create_masks,start,click(690,512))
     assert needs in window(*object_mode)
     assert needs in window(*new,*create_masks,click(700,345),click(700,401),start,click(690,512))
     (root/"bad.uwm").write_bytes(b"UWN1 not a network")

@@ -13,6 +13,7 @@ struct View {
     std::optional<fs::path> mask;
     Size size;
     Metadata metadata{};
+    std::optional<Lens> lens{};
     Orientation orientation() const { return {size,metadata.orientation}; }
 };
 struct Project {

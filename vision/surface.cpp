@@ -86,9 +86,10 @@ struct Mesh {
     std::unordered_map<Key,uint32_t,EdgeHash> edges;
     std::vector<Vertex> vertices;
     std::vector<Face> faces;
+    size_t capacity=6000000;
 
     uint32_t append(Vertex v) {
-        if (vertices.size()>=6000000) throw std::runtime_error("Mesh too large; increase --voxel");
+        if (vertices.size()>=capacity) throw std::runtime_error("Mesh too large; increase --voxel");
         vertices.push_back(v);
         return uint32_t(vertices.size()-1);
     }
@@ -226,7 +227,7 @@ struct Mesh {
             displace(delta,true);
         }
     }
-    void sculpt(int level,const Refiner& refine) {
+    void sculpt(int level,const Refiner& refine,int smooth) {
         struct Pass { double range; bool fine; };
         std::vector<Pass> passes{{1.5,false},{1.,true},{.6,true}};
         if (level>1) passes.push_back({.4,true});
@@ -234,7 +235,7 @@ struct Mesh {
         connect();
         relax(5);
         for (size_t pass=0;pass<passes.size();++pass) {
-            if (level>1 && pass==2) { subdivide(); relax(2); }
+            if (level>1 && pass==2 && vertices.size()+faces.size()*8/5<capacity) { subdivide(); relax(2); }
             auto normal=normals();
             // Wider normals keep the search direction stable on noisy geometry.
             for (int i=0;i<2;++i) {
@@ -273,7 +274,7 @@ struct Mesh {
         }
         // Surfaces without texture keep the noise of depth maps: smooth only them.
         denoise(6,&trust);
-        denoise(3);
+        if (smooth) denoise(smooth);
     }
     // Remove closed patches that are too far from measurements or cross space seen as empty.
     // Areas cleared by the user stay open.
@@ -364,7 +365,7 @@ struct Mesh {
         compact();
         connect();
         if (options.denoise) denoise(options.multiscale && options.relief?1:2);
-        if (options.refine) sculpt(options.refine,refine);
+        if (options.refine) sculpt(options.refine,refine,options.smooth);
         simplify(options.maxFaces);
         size_t recolored=0;
         if (options.photoColors) {
@@ -495,6 +496,7 @@ void save(const fs::path& file,const std::vector<float>& values,uint64_t key) {
 MeshReport tsdf(const Blocks& blocks,const std::vector<Sample>& samples,double step,const MeshOptions& options,
                 const fs::path& path,const Painter& paint,const Refiner& refine,const DepthInput& input) {
     Mesh mesh;
+    mesh.capacity=std::max(mesh.capacity,2*options.maxFaces);
     std::vector<Node> grid(volume);
     fs::path cache;
     if (options.tsdfCache) {
@@ -569,6 +571,7 @@ MeshReport extract(const std::vector<Sample>& samples,double voxel,const MeshOpt
             kept.back().support=support[i];
         }
         Mesh mesh;
+        mesh.capacity=std::max(mesh.capacity,2*options.maxFaces);
         poisson(kept,mesh.vertices,mesh.faces);
         mesh.trim(kept,input.removed,options.holes,empty);
         double length=0;
@@ -590,6 +593,7 @@ MeshReport extract(const std::vector<Sample>& samples,double voxel,const MeshOpt
     }
     if (options.tsdf) return tsdf(blocks,samples,voxel,options,path,paint,refine,input);
     Mesh mesh;
+    mesh.capacity=std::max(mesh.capacity,2*options.maxFaces);
     std::vector<Node> grid(width*width*width);
     std::vector<Node> detail(adaptive?grid.size():0),broad(detail.size());
     std::vector<Node> local(options.relief?grid.size():0);

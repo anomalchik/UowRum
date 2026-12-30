@@ -2,6 +2,7 @@
 #include <uowrum/io.hpp>
 #include "scene.hpp"
 #include "refine.hpp"
+#include "surface.hpp"
 #include "texture.hpp"
 #include <opencv2/imgproc.hpp>
 #include <nlohmann/json.hpp>
@@ -19,11 +20,17 @@ using namespace sfm;
 using Json=nlohmann::json;
 struct UnsupportedView : std::runtime_error { using std::runtime_error::runtime_error; };
 
-Size workingSize(Size raw,bool detail=false) {
-    const double scale=std::min(1.,(detail?1600.:640.)/std::max(raw.width,raw.height));
+constexpr uint32_t coarseSide=640,detailSide=1600;
+uint32_t mapSide(const Json& meta) {
+    const auto side=meta.value("side",meta.value("detail",false)?detailSide:coarseSide);
+    if (side<64 || side>8192) throw std::runtime_error("Invalid depth map size");
+    return side;
+}
+Size workingSize(Size raw,uint32_t side=coarseSide) {
+    const double scale=std::min(1.,double(side)/std::max(raw.width,raw.height));
     return {uint32_t(std::lround(raw.width*scale)),uint32_t(std::lround(raw.height*scale))};
 }
-std::vector<Camera> readCameras(const Project& project,const Json& doc,bool detail) {
+std::vector<Camera> readCameras(const Project& project,const Json& doc,uint32_t side) {
     const auto& entries=doc.at("cameras");
     if (doc.at("schema")!=1 || entries.size()!=project.views.size() || entries.size()>500)
         throw std::runtime_error("Camera report does not match project");
@@ -35,7 +42,7 @@ std::vector<Camera> readCameras(const Project& project,const Json& doc,bool deta
             e.at("width")!=v.size.width || e.at("height")!=v.size.height)
             throw std::runtime_error("Project order or image size changed");
         Pinhole k{v.size,e.at("fx"),e.at("fy"),e.at("cx"),e.at("cy")};
-        Camera c{k.resized(workingSize(v.size,detail))};
+        Camera c{k.resized(workingSize(v.size,side))};
         c.active=e.at("registered");
         if (c.active) {
             const auto r=e.at("R").get<std::array<double,9>>();
@@ -56,7 +63,7 @@ struct Support {
 };
 
 // Both files are written in landmark order. Accumulate all camera scores in one pass.
-std::vector<Support> readSupport(const fs::path& dir,const std::vector<Camera>& cams,size_t count) {
+std::vector<Support> readSupport(const fs::path& dir,const std::vector<Camera>& cams,size_t count,std::vector<V>* points=nullptr) {
     // The displayed cloud can be thinned. The full landmark list is authoritative.
     const bool full=fs::exists(dir/"landmarks.csv");
     std::ifstream cloud(dir/(full?"landmarks.csv":"sparse.ply")),tracks(dir/"tracks.csv");
@@ -87,6 +94,7 @@ std::vector<Support> readSupport(const fs::path& dir,const std::vector<Camera>& 
         std::ranges::replace(line,',',' ');
         if (!(std::istringstream(line)>>point[0]>>point[1]>>point[2]))
             throw std::runtime_error("Incomplete sparse point or track");
+        if (points) points->push_back(point);
         for (auto i : frames) {
             const auto& a=cams[i];
             const auto z=(a.r*point+a.t)[2];
@@ -121,7 +129,7 @@ std::vector<Support> readSupport(const fs::path& dir,const std::vector<Camera>& 
     finish();
     return support;
 }
-std::vector<size_t> selectSources(Support& support,float& nearZ,float& farZ,bool detail) {
+std::vector<size_t> selectSources(Support& support,float& nearZ,float& farZ,bool detail,size_t limit=3) {
     auto& [depths,score,shared]=support;
     if (depths.size()<16) throw UnsupportedView("Insufficient sparse depth support");
     std::sort(depths.begin(),depths.end());
@@ -131,10 +139,10 @@ std::vector<size_t> selectSources(Support& support,float& nearZ,float& farZ,bool
     const auto strong=std::count_if(shared.begin(),shared.end(),[](auto n){return n>=12;});
     const size_t minimum=detail && strong==1 ? 6 : 12;
     for (size_t i=0;i<score.size();++i) if (shared[i]<minimum) score[i]=0;
-    while (selected.size()<3) {
+    while (selected.size()<limit) {
         const auto j=size_t(std::max_element(score.begin(),score.end())-score.begin());
         if (!(score[j]>0)) {
-            if (detail && selected.size()==2) break;
+            if (detail && selected.size()>=2) break;
             throw UnsupportedView(detail?"Need two overlapping views with parallax":"Need three overlapping views with parallax");
         }
         selected.push_back(j);
@@ -217,7 +225,7 @@ Hull buildHull(const Project& project,const std::vector<Camera>& cams,bool masks
         const auto& view=project.views[i];
         auto raw=loadMask(view);
         auto cam=cams[i];
-        cam.k=cam.k.resized(workingSize(view.size,true));
+        cam.k=cam.k.resized(workingSize(view.size,detailSide));
         const auto [w,h]=cam.k.size;
         cv::Mat mask;
         cv::resize(cv::Mat(int(view.size.height),int(view.size.width),CV_8U,raw.data()),mask,
@@ -390,12 +398,13 @@ std::optional<size_t> confirm(const Camera& a,const Camera& b,V p,Pixel pixel,
 }
 }
 
-size_t refineGaps(const Project& project,const fs::path& alignment,const fs::path& depth,
+size_t refineGaps(const Project& original,const fs::path& alignment,const fs::path& depth,
                   const fs::path& out,bool masks,std::optional<DepthRegion> region) {
+    const auto project=withLenses(original,alignment);
     if (fs::exists(out)) throw std::runtime_error("Choose a new refinement directory");
     std::ifstream file(depth/"depth.json"),poses(alignment/"cameras.json");
     const auto meta=Json::parse(file);
-    auto cams=readCameras(project,Json::parse(poses),meta.at("detail").get<bool>());
+    auto cams=readCameras(project,Json::parse(poses),mapSide(meta));
     const auto& sources=meta.at("sources");
     if (meta.at("schema")!=1 || !sources.is_array() || sources.size()<2 ||
         meta.at("use_masks")!=masks) throw std::runtime_error("Invalid depth report or mask option");
@@ -524,12 +533,13 @@ size_t refineGaps(const Project& project,const fs::path& alignment,const fs::pat
     return points;
 }
 
-DepthReport estimateDepth(const Project& project,const fs::path& alignment,size_t ref,
+DepthReport estimateDepth(const Project& original,const fs::path& alignment,size_t ref,
                           const fs::path& out,bool masks,bool detail,bool slanted,bool guideDepth,bool patchmatch,bool shadows) {
+    const auto project=withLenses(original,alignment);
     if (ref>=project.views.size()) throw std::invalid_argument("Invalid reference frame");
     std::ifstream file(alignment/"cameras.json");
     const auto doc=Json::parse(file);
-    const auto cams=readCameras(project,doc,detail);
+    const auto cams=readCameras(project,doc,detail?detailSide:coarseSide);
     auto support=readSupport(alignment,cams,doc.at("points"));
     const auto hull=guideDepth?buildHull(project,cams,masks):Hull{};
     return compute(project,cams,support[ref],ref,out,masks,true,detail,slanted,hull,patchmatch,shadows);
@@ -541,13 +551,221 @@ struct MapList {
     size_t verifiedPoses=0;
 };
 MapList checkMaps(const fs::path&,const Json&,const std::vector<Camera>&);
+
+using Plane=std::array<float,4>;
+std::vector<Plane> resizePlanes(const std::vector<Plane>& input,Size from,Size to) {
+    std::vector<Plane> result(size_t(to.width)*to.height);
+    const double sx=double(from.width)/to.width,sy=double(from.height)/to.height;
+    surface::parallel(to.height,[&](size_t y) {
+        for (size_t x=0;x<to.width;++x) {
+            const double u=(x+.5)*sx-.5,v=(y+.5)*sy-.5;
+            const auto i=std::min<size_t>(from.width-1,size_t(u+.5)),j=std::min<size_t>(from.height-1,size_t(v+.5));
+            const auto& p=input[j*from.width+i];
+            result[y*to.width+x]={float(p[0]+(u-i)*p[1]+(v-j)*p[2]),float(p[1]*sx),float(p[2]*sy),p[3]};
+        }
+    });
+    return result;
 }
-DenseReport reconstructDense(const Project& project,const fs::path& alignment,const fs::path& out,bool masks,
-                             bool detail,bool slanted,bool guideDepth,bool patchmatch,bool shadows,DensePass pass,Progress progress,size_t maxPoints) {
+template<class T> void saveRaw(const fs::path& path,const std::vector<T>& values) {
+    auto f=outputFile(path);
+    f.write(reinterpret_cast<const char*>(values.data()),std::streamsize(values.size()*sizeof(T)));
+    f.close();
+}
+template<class T> std::vector<T> loadRaw(const fs::path& path,size_t count) {
+    std::vector<T> values(count);
+    std::ifstream f(path,std::ios::binary);
+    f.exceptions(std::ios::failbit|std::ios::badbit);
+    f.read(reinterpret_cast<char*>(values.data()),std::streamsize(count*sizeof(T)));
+    return values;
+}
+// All photographs are matched twice: by appearance from coarse to fine, then with
+// the depth maps of their neighbours pulling uncertain areas onto a common surface.
+std::vector<DepthReport> stereoMaps(const Project& project,const std::vector<Camera>& cams,std::vector<Support>& support,
+                                    const std::vector<V>& points,const std::function<fs::path(size_t)>& folder,bool masks,Json& skipped,Progress progress,
+                                    const StereoOptions& options) {
+    std::vector<DepthReport> reports(cams.size());
+    std::vector<size_t> active;
+    size_t pixels=0;
+    for (size_t i=0;i<cams.size();++i) {
+        try {
+            if (!cams[i].active) throw UnsupportedView("Reference frame is not registered");
+            auto& r=reports[i];
+            r.sources=selectSources(support[i],r.nearZ,r.farZ,true,options.sources);
+            r.size=cams[i].k.size;
+            // A surface close to the camera may have no matches of its own in this frame.
+            std::vector<double> visible;
+            for (const auto& p:points) {
+                const V q=cams[i].r*p+cams[i].t;
+                if (!(q[2]>0)) continue;
+                const auto [u,v]=cams[i].k.project({q[0],q[1],q[2]});
+                if (u>=0 && v>=0 && u<r.size.width && v<r.size.height) visible.push_back(q[2]);
+            }
+            std::ranges::sort(visible);
+            if (visible.size()>=16) {
+                r.nearZ=std::min(r.nearZ,float(visible[visible.size()/100]*.8));
+                r.farZ=std::max(r.farZ,float(visible[visible.size()-1-visible.size()/100]*1.25));
+            }
+            pixels=std::max(pixels,size_t(r.size.width)*r.size.height);
+            active.push_back(i);
+        } catch (const UnsupportedView& e) {
+            skipped.push_back({{"frame",i+1},{"reason",e.what()}});
+        }
+    }
+    if (active.size()<2) throw std::runtime_error("Not enough depth maps for fusion");
+    // Eight bits per pixel: zero marks background.
+    std::vector<std::vector<uint8_t>> images(cams.size());
+    for (size_t i=0;i<cams.size();++i) if (cams[i].active) {
+        const auto gray=prepare(project.views[i],cams[i].k.size,masks);
+        for (float v:gray) images[i].push_back(v<0?uint8_t(0):uint8_t(std::clamp(v,1.f,255.f)));
+        progress(.05*(i+1)/cams.size());
+    }
+    auto pixelsOf=[&](size_t i,Size size) {
+        const auto& image=images[i];
+        const auto [w,h]=cams[i].k.size;
+        cv::Mat gray;
+        cv::Mat(int(h),int(w),CV_8U,const_cast<uint8_t*>(image.data())).convertTo(gray,CV_32F);
+        gray.setTo(-1,gray==0);
+        std::vector<float> values(gray.ptr<float>(),gray.ptr<float>()+gray.total());
+        return size==cams[i].k.size?values:reduce(values,cams[i].k.size,size);
+    };
+    // Consistency rounds at moderate size, then one pass at the full map size.
+    auto coarse=[&](size_t i) {
+        const auto s=cams[i].k.size;
+        return workingSize(s,detailSide);
+    };
+    const bool fine=std::ranges::any_of(active,[&](size_t i){return coarse(i)!=reports[i].size;});
+    const int rounds=options.rounds+fine;
+    size_t done=0;
+    const auto matching=progress.range(.05,.95);
+    withStereo(pixels,8,[&](const StereoFunction& match) {
+        for (int round=0;round<=rounds;++round) for (auto i:active) {
+            const auto& r=reports[i];
+            const auto dir=folder(i);
+            std::vector<Plane> planes;
+            Size previous{};
+            const bool last=fine && round==rounds;
+            const Size base=last?r.size:coarse(i);
+            for (int level=round?0:2;level>=0;--level) {
+                const Size size{std::max(16u,base.width>>level),std::max(16u,base.height>>level)};
+                auto a=cams[i];
+                a.k=a.k.resized(size);
+                StereoTask task{size,{float(a.k.fx),float(a.k.fy),float(a.k.cx),float(a.k.cy)},{},{},r.nearZ,r.farZ};
+                const auto reference=pixelsOf(i,size);
+                task.reference=reference;
+                std::vector<std::vector<float>> gray,depths;
+                for (auto j:r.sources) {
+                    gray.push_back(pixelsOf(j,size));
+                    if (!round) continue;
+                    const auto own=coarse(j);
+                    std::vector<float> z(size_t(own.width)*own.height,0.f);
+                    if (fs::exists(folder(j)/"inverse.raw")) z=loadRaw<float>(folder(j)/"inverse.raw",z.size());
+                    if (own!=size) {
+                        cv::Mat scaled;
+                        cv::resize(cv::Mat(int(own.height),int(own.width),CV_32F,z.data()),scaled,
+                                   cv::Size(int(size.width),int(size.height)),0,0,cv::INTER_NEAREST_EXACT);
+                        z.assign(scaled.ptr<float>(),scaled.ptr<float>()+scaled.total());
+                    }
+                    depths.push_back(std::move(z));
+                }
+                for (size_t j=0;j<r.sources.size();++j) {
+                    auto b=cams[r.sources[j]];
+                    b.k=b.k.resized(size);
+                    task.views.push_back({warp(a,b),warp(b,a),gray[j],round?std::span<const float>(depths[j]):std::span<const float>{}});
+                }
+                if (last) planes=resizePlanes(loadRaw<Plane>(dir/"planes.raw",size_t(coarse(i).width)*coarse(i).height),coarse(i),size);
+                else if (round) planes=loadRaw<Plane>(dir/"planes.raw",size_t(size.width)*size.height);
+                else if (previous.width) planes=resizePlanes(planes,previous,size);
+                else planes.resize(size_t(size.width)*size.height);
+                task.warm=round || previous.width;
+                task.geometry=round?.1f:0.f;
+                task.iterations=round?2:3;
+                match(task,planes);
+                previous=size;
+            }
+            fs::create_directories(dir);
+            std::vector<float> inverse;
+            for (const auto& p:planes) inverse.push_back(p[3]<1.f?p[0]:0.f);
+            saveRaw(dir/"planes.raw",planes);
+            // Neighbours still read the moderate maps during the last round.
+            saveRaw(dir/(last?"final.raw":"inverse.raw"),inverse);
+            matching.count(++done,active.size()*(rounds+1));
+        }
+    });
+    for (auto i:active) {
+        auto& r=reports[i];
+        const auto dir=folder(i);
+        const auto& a=cams[i];
+        const auto [w,h]=r.size;
+        const auto planes=loadRaw<Plane>(dir/"planes.raw",size_t(w)*h);
+        std::vector<std::vector<float>> depths;
+        for (auto j:r.sources) {
+            const auto own=cams[j].k.size;
+            depths.emplace_back(size_t(own.width)*own.height,0.f);
+            const auto file=folder(j)/(fine?"final.raw":"inverse.raw");
+            if (fs::exists(file)) depths.back()=loadRaw<float>(file,depths.back().size());
+            for (auto& z:depths.back()) if (z>0) z=1/z;
+        }
+        std::vector<float> z(planes.size()),confidence(planes.size());
+        std::vector<std::array<int8_t,3>> normals(planes.size()); // Towards the camera, world axes.
+        surface::parallel(planes.size(),[&](size_t u) {
+            const auto& p=planes[u];
+            if (!(p[0]>0 && p[3]<.8f)) return;
+            const V point=world(a,u,1./p[0]);
+            int agree=0;
+            for (size_t j=0;j<r.sources.size();++j)
+                agree+=confirm(a,cams[r.sources[j]],point,{double(u%w),double(u/w)},depths[j]).has_value();
+            if (agree<(r.sources.size()>2?2:1)) return;
+            z[u]=1/p[0];
+            confidence[u]=std::clamp(1-p[3],.01f,1.f);
+            V n(p[1]*a.k.fx,p[2]*a.k.fy,0);
+            n[2]=p[0]-n[0]*(double(u%w)-a.k.cx)/a.k.fx-n[1]*(double(u/w)-a.k.cy)/a.k.fy;
+            n=a.r.t()*cv::normalize(n)*-127.;
+            for (int l=0;l<3;++l) normals[u][l]=int8_t(std::lround(n[l]));
+        });
+        r.valid=size_t(std::ranges::count_if(z,[](float v){return v>0;}));
+        if (!r.valid) {
+            skipped.push_back({{"frame",i+1},{"reason","No reliable depths"}});
+            continue;
+        }
+        pfm(dir/"depth.pfm",r.size,z);
+        pfm(dir/"confidence.pfm",r.size,confidence);
+        saveRaw(dir/"normals.raw",normals);
+        std::vector<uint32_t> preview(z.size());
+        for (size_t u=0;u<z.size();++u) if (z[u]>0)
+            preview[u]=0xff000000u+0x010101u*uint32_t(std::clamp(255.f*(r.farZ-z[u])/(r.farZ-r.nearZ),0.f,255.f));
+        writePreview(dir/"depth.png",r.size,preview);
+        auto frames=r.sources;
+        for (auto& frame:frames) ++frame;
+        auto report=outputFile(dir/"depth.json");
+        report<<Json{{"schema",1},{"reference",i+1},{"sources",frames},{"detail",true},{"slanted",false},{"stereo",true},
+            {"guide_depth",false},{"patchmatch",true},{"shadows",false},
+            {"width",w},{"height",h},{"fx",a.k.fx},{"fy",a.k.fy},{"cx",a.k.cx},{"cy",a.k.cy},
+            {"R",std::vector<double>(a.r.val,a.r.val+9)},{"t",std::vector<double>(a.t.val,a.t.val+3)},
+            {"near",r.nearZ},{"far",r.farZ},{"valid",r.valid},{"use_masks",masks}}.dump(2)<<'\n';
+        report.close();
+    }
+    for (auto i:active) for (auto name:{"planes.raw","inverse.raw","final.raw"}) fs::remove(folder(i)/name);
+    progress(1);
+    return reports;
+}
+}
+DenseReport reconstructDense(const Project& original,const fs::path& alignment,const fs::path& out,bool masks,
+                             bool detail,bool slanted,bool guideDepth,bool patchmatch,bool shadows,DensePass pass,Progress progress,size_t maxPoints,const StereoOptions& options) {
+    const auto project=withLenses(original,alignment);
     if (pass!=DensePass::fusion && fs::exists(out)) throw std::runtime_error("Choose a new dense directory");
     std::ifstream f(alignment/"cameras.json");
     const auto doc=Json::parse(f);
-    const auto cams=readCameras(project,doc,detail);
+    if (options.side && (options.side<320 || options.side>8192 || options.sources<2 || options.sources>8 || options.rounds<1 || options.minViews<2))
+        throw std::invalid_argument("Invalid depth options");
+    // Fusion follows the size of finished maps.
+    auto side=options.side;
+    if (pass==DensePass::fusion) {
+        std::ifstream input(out/"maps.json");
+        side=Json::parse(input).value("side",0u);
+    }
+    const bool stereo=side>0;
+    if (!side) side=detail?detailSide:coarseSide;
+    const auto cams=readCameras(project,doc,side);
     if (masks) for (const auto& view : project.views)
         if (!view.mask) throw std::runtime_error("Missing object mask");
     auto folder=[&](size_t i){return out/("frame-"+std::to_string(i+1));};
@@ -568,7 +786,7 @@ DenseReport reconstructDense(const Project& project,const fs::path& alignment,co
             r.size=cams[i].k.size;
             r.valid=d.at("valid");
             const auto& sources=d.at("sources");
-            if (!sources.is_array() || sources.size()>3 || d.at("use_masks")!=masks)
+            if (!sources.is_array() || sources.size()>8 || d.at("use_masks")!=masks)
                 throw std::runtime_error("Invalid depth sources");
             for (auto& frame:sources) {
                 auto id=frame.get<size_t>();
@@ -578,10 +796,14 @@ DenseReport reconstructDense(const Project& project,const fs::path& alignment,co
             ++result.maps;
         }
     } else {
-        auto support=readSupport(alignment,cams,doc.at("points"));
+        std::vector<V> points;
+        auto support=readSupport(alignment,cams,doc.at("points"),&points);
         const auto hull=guideDepth?buildHull(project,cams,masks):Hull{};
         if (!fs::create_directories(out)) throw std::runtime_error("Dense directory exists");
-        for (size_t i=0;i<cams.size();++i) {
+        if (stereo) {
+            reports=stereoMaps(project,cams,support,points,folder,masks,skipped,mapsProgress,options);
+            result.maps=size_t(std::ranges::count_if(reports,[](const auto& r){return r.valid>0;}));
+        } else for (size_t i=0;i<cams.size();++i) {
             try {
                 reports[i]=compute(project,cams,support[i],i,folder(i),masks,false,detail,slanted,hull,patchmatch,shadows);
                 ++result.maps;
@@ -594,7 +816,9 @@ DenseReport reconstructDense(const Project& project,const fs::path& alignment,co
     if (result.maps<2) throw std::runtime_error("Not enough depth maps for fusion");
     if (pass==DensePass::maps) {
         auto meta=outputFile(out/"maps.json");
-        meta<<Json{{"maps",result.maps},{"skipped",skipped}}.dump();
+        Json info{{"maps",result.maps},{"skipped",skipped}};
+        if (stereo) info["side"]=side;
+        meta<<info.dump();
         meta.close();
         return result;
     }
@@ -605,13 +829,13 @@ DenseReport reconstructDense(const Project& project,const fs::path& alignment,co
     const auto countPosition=cloud.tellp();
     cloud<<std::string(12,' ');
     properties(cloud);
-    // Stream one reference and at most three neighbors. Only usage bits persist.
+    // Stream one reference and its neighbors. Only usage bits persist.
     for (size_t i=0;i<cams.size();++i) {
         fusionProgress.count(i,cams.size());
         if (!reports[i].valid) continue;
         const auto& report=reports[i];
         const auto z=readDepth(folder(i)/"depth.pfm",report.size);
-        std::array<std::vector<float>,3> neighbors;
+        std::vector<std::vector<float>> neighbors(report.sources.size());
         for (size_t j=0;j<report.sources.size();++j) {
             const auto k=report.sources[j];
             if (reports[k].valid) neighbors[j]=readDepth(folder(k)/"depth.pfm",reports[k].size);
@@ -633,7 +857,7 @@ DenseReport reconstructDense(const Project& project,const fs::path& alignment,co
                 sum+=world(cams[k],*v,neighbors[j][*v]);
                 ++count;
             }
-            if (count<2) continue;
+            if (size_t(count)<(stereo?std::min(options.minViews,std::max<size_t>(2,report.sources.size())):2)) continue;
             used[i][u]=true;
             vertex(cloud,sum/double(count),rgb.data+3*u);
             ++result.points;
@@ -668,7 +892,7 @@ DenseReport reconstructDense(const Project& project,const fs::path& alignment,co
     auto summary=outputFile(out/"dense.json");
     summary<<Json{{"schema",1},{"maps",result.maps},{"points",result.points},
                    {"skipped",skipped},{"use_masks",masks},{"detail",detail},{"slanted",slanted},{"shadows",shadows},
-                  {"guide_depth",guideDepth},{"patchmatch",patchmatch}}.dump(2)<<'\n';
+                  {"guide_depth",guideDepth},{"patchmatch",patchmatch},{"stereo",stereo},{"side",side}}.dump(2)<<'\n';
     summary.close();
     fusionProgress(1);
     return result;
@@ -804,14 +1028,15 @@ struct GapIndex {
 };
 }
 
-TextureReport textureMesh(const Project& project,const fs::path& alignment,const fs::path& dense,
+TextureReport textureMesh(const Project& original,const fs::path& alignment,const fs::path& dense,
                           const fs::path& mesh,const fs::path& out,size_t resolution,Progress progress,bool reduceGlare) {
+    const auto project=withLenses(original,alignment);
     if (resolution<256 || resolution>8192 || !std::has_single_bit(resolution) || fs::exists(out))
         throw std::invalid_argument("Choose a new directory and a power of two from 256 to 8192");
     std::ifstream cameras(alignment/"cameras.json"),summary(dense/"dense.json");
     const auto meta=Json::parse(summary);
     if (meta.at("schema")!=1) throw std::runtime_error("Invalid dense report");
-    const auto cams=readCameras(project,Json::parse(cameras),meta.at("detail").get<bool>());
+    const auto cams=readCameras(project,Json::parse(cameras),mapSide(meta));
     const auto [maps,verified]=checkMaps(dense,meta,cams);
     if (verified!=maps.size()) throw std::runtime_error("Texture requires depth maps with poses");
     return bake(project,cams,maps,[&](size_t i) {
@@ -821,8 +1046,9 @@ TextureReport textureMesh(const Project& project,const fs::path& alignment,const
     },meta.value("use_masks",false),mesh,out,uint32_t(resolution),reduceGlare,progress);
 }
 
-MeshReport reconstructMesh(const Project& project,const fs::path& alignment,const fs::path& dense,
+MeshReport reconstructMesh(const Project& original,const fs::path& alignment,const fs::path& dense,
                            const fs::path& out,const MeshOptions& options) {
+    const auto project=withLenses(original,alignment);
     if (fs::exists(out) || !options.minFaces) throw std::runtime_error("Invalid mesh directory or minimum");
     if (options.relief && !options.adaptive) throw std::invalid_argument("--relief requires --adaptive");
     if (options.multiscale && !options.adaptive) throw std::invalid_argument("--multiscale requires --adaptive");
@@ -831,7 +1057,7 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
     std::ifstream cameras(alignment/"cameras.json"),summary(dense/"dense.json");
     const auto meta=Json::parse(summary);
     if (meta.at("schema")!=1) throw std::runtime_error("Invalid dense report");
-    const auto cams=readCameras(project,Json::parse(cameras),meta.at("detail").get<bool>());
+    const auto cams=readCameras(project,Json::parse(cameras),mapSide(meta));
     const auto [maps,verified]=checkMaps(dense,meta,cams);
     const auto& source=options.refined?*options.refined:dense;
     std::ifstream input(source/"dense.ply",std::ios::binary);
@@ -872,7 +1098,14 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
     }
     if (!(step>0 && std::isfinite(step))) throw std::runtime_error("Invalid mesh scale");
     std::vector<surface::Sample> samples,cleared;
-    {
+    // An automatic step grows until the scene fits into memory.
+    // A surface has about two triangles per cell.
+    const size_t cellLimit=std::clamp<size_t>(options.maxFaces*3/5,6000000,12000000);
+    const auto cloudStart=input.tellg();
+    for (bool fits=false;!fits;) {
+        fits=true;
+        samples.clear();cleared.clear();
+        input.clear();input.seekg(cloudStart);
         std::unordered_map<Cell,size_t,CellHash> bins;
         std::string row;
         for (size_t i=0;i<count;++i) {
@@ -890,13 +1123,18 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
             }
             const auto [it,created]=bins.emplace(key,samples.size());
             if (created) {
-                if (samples.size()>=4000000) throw std::runtime_error("Too many mesh cells; increase --voxel");
+                if (samples.size()>=cellLimit) {
+                    if (options.voxel) throw std::runtime_error("Too many mesh cells; increase --voxel");
+                    step*=1.25;
+                    fits=false;
+                    break;
+                }
                 samples.emplace_back();
             }
             auto& s=samples[it->second];
             s.point+=p; s.color+=rgb; ++s.count;
         }
-        if (std::getline(input,row) || !input.eof()) throw std::runtime_error("Unexpected dense cloud data");
+        if (fits && (std::getline(input,row) || !input.eof())) throw std::runtime_error("Unexpected dense cloud data");
     }
     for (auto& s:samples) { s.point/=double(s.count); s.color/=double(s.count); }
     surface::DepthInput inputMaps{cams,maps,depths,std::move(cleared)};
@@ -913,12 +1151,23 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
             inputMaps.update(z.data(),z.size()*sizeof(float));
         }
         const V direction(-a.r(2,0),-a.r(2,1),-a.r(2,2));
+        std::vector<std::array<int8_t,3>> normals;
+        const auto file=dense/("frame-"+std::to_string(i+1))/"normals.raw";
+        if (options.poisson && fs::exists(file)) normals=loadRaw<std::array<int8_t,3>>(file,z.size());
         for (auto& s:samples) {
             V p=a.r*s.point+a.t;
             if (!(p[2]>0)) continue;
             double x=k.fx*p[0]/p[2]+k.cx+.5,y=k.fy*p[1]/p[2]+k.cy+.5;
             if (!(x>=0 && y>=0 && x<k.size.width && y<k.size.height)) continue;
-            if (std::abs(z[size_t(y)*k.size.width+size_t(x)]-p[2])<.004*p[2]) s.direction+=direction;
+            const auto pixel=size_t(y)*k.size.width+size_t(x);
+            if (std::abs(z[pixel]-p[2])>=.004*p[2]) continue;
+            s.direction+=direction;
+            if (!normals.empty()) {
+                // Views that see the surface face-on measure its slope best.
+                const V n(normals[pixel][0]/127.,normals[pixel][1]/127.,normals[pixel][2]/127.);
+                const double facing=std::max(0.,-(a.r*n).dot(p)/cv::norm(p));
+                s.normal+=n*(facing*facing/p[2]);
+            }
         }
         progress(.2+.2*++oriented/maps.size());
     }
@@ -1017,7 +1266,7 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
     if (options.refine) refine=[&,inner=surface::Refiner{}](const auto& vertices,const auto& normals,double range,bool fine,
                                                             double fraction,auto& offset,auto& trust) mutable {
         if (!inner) inner=surface::makeRefiner(project,cams,maps,depths,meta.value("use_masks",false),step,
-                                               options.refine>1?3072:2048,progress.range(.5,.8));
+                                               options.refineSide?options.refineSide:options.refine>1?3072:2048,progress.range(.5,.8));
         inner(vertices,normals,range,fine,fraction,offset,trust);
     };
     const auto result=surface::extract(samples,step,options,out/"mesh.ply",paint,refine,empty,inputMaps);
@@ -1040,7 +1289,7 @@ RefinementReport refineSeries(const Project& project,const fs::path& alignment,c
     if (!limit || limit>500 || fs::exists(out)) throw std::runtime_error("Invalid refinement limit or directory");
     std::ifstream cameras(alignment/"cameras.json"),summary(dense/"dense.json");
     const auto meta=Json::parse(summary);
-    const auto cams=readCameras(project,Json::parse(cameras),meta.at("detail").get<bool>());
+    const auto cams=readCameras(project,Json::parse(cameras),mapSide(meta));
     std::ifstream input(dense/"dense.ply",std::ios::binary);
     RefinementReport result{0,cloudHeader(input,dense)};
     if (meta.at("schema")!=1 || meta.at("points")!=result.input || meta.at("use_masks")!=masks)
@@ -1143,7 +1392,7 @@ VisibilityReport filterVisibility(const Project& project,const fs::path& alignme
     if (fs::exists(out)) throw std::runtime_error("Choose a new visibility directory");
     std::ifstream cameras(alignment/"cameras.json"),summary(dense/"dense.json");
     const auto meta=Json::parse(summary);
-    const auto cams=readCameras(project,Json::parse(cameras),meta.value("detail",false));
+    const auto cams=readCameras(project,Json::parse(cameras),mapSide(meta));
     std::ifstream input(dense/"dense.ply",std::ios::binary);
     VisibilityReport report{cloudHeader(input,dense)};
     if (meta.at("schema")!=1 || meta.at("points")!=report.input)
@@ -1194,7 +1443,7 @@ HullReport filterHull(const Project& project,const fs::path& alignment,const fs:
                       const fs::path& out) {
     if (fs::exists(out)) throw std::runtime_error("Choose a new hull directory");
     std::ifstream cameras(alignment/"cameras.json");
-    const auto cams=readCameras(project,Json::parse(cameras),true);
+    const auto cams=readCameras(project,Json::parse(cameras),detailSide);
     std::ifstream input(dense/"dense.ply",std::ios::binary);
     HullReport report{cloudHeader(input,dense)};
     std::string line;

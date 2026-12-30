@@ -108,7 +108,7 @@ PairReport analyzePair(const Project& project,size_t first,size_t second,bool us
 }
 
 SeriesReport analyzeSeries(const Project& project,PairOptions options,bool useMasks,
-                           const fs::path& output,MatchProfile profile,Progress progress,size_t maxFeatures) {
+                           const fs::path& output,MatchProfile profile,Progress progress,const SearchOptions& search) {
     const auto count=project.views.size();
     if (count<2 || count>500) throw std::invalid_argument("Expected 2 to 500 frames");
     if (options.closedLoop && !options.window)
@@ -118,7 +118,7 @@ SeriesReport analyzeSeries(const Project& project,PairOptions options,bool useMa
     views.reserve(count);
     for (const auto& view : project.views) {
         auto input=loadImage(view,useMasks);
-        views.push_back(sift(view.size,input.rgb,input.mask,profile,maxFeatures));
+        views.push_back(sift(view.size,input.rgb,input.mask,profile,search));
         progress(.4*views.size()/count);
     }
     if (!fs::create_directories(output)) throw std::runtime_error("Output directory exists");
@@ -137,8 +137,9 @@ SeriesReport analyzeSeries(const Project& project,PairOptions options,bool useMa
             const auto i=pair.first,j=pair.second;
             const auto& a=views[i];
             const auto& b=views[j];
-            const double ratio=profile==MatchProfile::thorough ? 0.84 : 0.78;
-            const auto g=verify(a,b,mutualMatches(match(a.descriptors,b.descriptors),ratio));
+            const double ratio=search.ratio>0 ? search.ratio : profile==MatchProfile::thorough ? 0.84 : 0.78;
+            auto g=verify(a,b,mutualMatches(match(a.descriptors,b.descriptors),ratio));
+            if (profile==MatchProfile::thorough && search.guided) g=guide(a,b,std::move(g));
             if (g.planarOrRotation) ++report.planar;
             else if (g.supported) ++report.epipolar;
             else ++report.insufficient;

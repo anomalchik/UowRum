@@ -92,3 +92,46 @@ with tempfile.TemporaryDirectory() as temp:
     path.write_text("\n".join(path.read_text().splitlines()[:-1]))
     result = subprocess.run(command, capture_output=True)
     assert result.returncode != 0 and b"Incomplete" in result.stderr and not command[-1].exists()
+
+# Eight cameras around a cloud, photographed through a barrel lens.
+with tempfile.TemporaryDirectory() as temp:
+    root = Path(temp)
+    rng = random.Random(7)
+    points = [[rng.uniform(-2, 2), rng.uniform(-1.2, 1.2), rng.uniform(-1.5, 1.5)] for _ in range(400)]
+    views, pixels = [], []
+    for i in range(8):
+        Image.new("RGB", (720, 480), (90, 83, 100)).save(root / f"{i}.png")
+        views.append(dict(photo=f"{i}.png", width=720, height=480,
+                          metadata=dict(orientation=1, equivalent_35mm=36, model="same")))
+        angle = -.42 + .12*i
+        seen = {}
+        for j, (x, y, z) in enumerate(points):
+            px = math.cos(angle)*x + math.sin(angle)*z
+            pz = -math.sin(angle)*x + math.cos(angle)*z + 6
+            u, v = px/pz, (y + .1*(i % 3))/pz
+            stretch = 1 - .12*(u*u + v*v)
+            a, b = 359.5 + 720*u*stretch, 239.5 + 720*v*stretch
+            if 0 <= a < 719 and 0 <= b < 479:
+                seen[j] = (a, b)
+        pixels.append(seen)
+    (root / "project.json").write_text(json.dumps(dict(schema=2, mode="object", views=views)))
+    with (root / "pairs.csv").open("w") as pairs, (root / "observations.csv").open("w") as obs:
+        pairs.write("frame1,frame2,features1,features2,mutual,f_inliers,h_inliers,status\n")
+        obs.write("frame1,frame2,id1,id2,x1,y1,x2,y2,f_inlier,h_inlier\n")
+        for a in range(8):
+            for b in range(a+1, 8):
+                shared = sorted(pixels[a].keys() & pixels[b].keys())
+                n = len(shared)
+                pairs.write(f"{a+1},{b+1},400,400,{n},{n},0,EPIPOLAR_SUPPORT\n")
+                for j in shared:
+                    obs.write(f"{a+1},{b+1},{j},{j},{pixels[a][j][0]},{pixels[a][j][1]},{pixels[b][j][0]},{pixels[b][j][1]},1,0\n")
+    reports = []
+    for name, options in (("plain", []), ("lens", ["--calibrate"])):
+        subprocess.run([exe, "align", root, root, root / name, *options], check=True)
+        reports.append(json.loads((root / name / "cameras.json").read_bytes()))
+    plain, lens = reports
+    assert not plain["calibrated"] and lens["calibrated"]
+    assert all(c["registered"] for c in lens["cameras"])
+    print("median error", plain["median_error_px"], lens["median_error_px"], {k: lens["cameras"][0].get(k) for k in ("fx", "k1", "k2")})
+    assert lens["median_error_px"] < .1 and lens["median_error_px"] < plain["median_error_px"]/3
+    assert lens["cameras"][0]["k1"] != 0

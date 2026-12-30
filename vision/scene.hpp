@@ -12,12 +12,13 @@ struct Camera {
     M r=M::eye();
     V t{};
     bool active=false;
+    double strict=1; // Tightens the inlier limit once the lens is calibrated.
     V center() const { return -(r.t()*t); }
     V ray(Pixel p) const {
         return cv::normalize(r.t()*V((p.x-k.cx)/k.fx,(p.y-k.cy)/k.fy,1.));
     }
     double limit() const {
-        return std::max(2.5,0.0015*std::max(k.size.width,k.size.height));
+        return strict*std::max(2.5,0.0015*std::max(k.size.width,k.size.height));
     }
     double error(V point,Pixel p) const {
         auto q=r*point+t;

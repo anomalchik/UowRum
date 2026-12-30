@@ -22,11 +22,13 @@ vec3 project(uint id,out vec3 color) {
 void plot(ivec2 p,float z,vec3 c) {
     uvec3 rgb=uvec3(clamp(c,0.,1.)*vec3(31,63,31)+.5);
     uint depth=uint(clamp(.5-.48*z,.001,1.)*65535.);
-    atomicMax(data[4*vertices+3*count+uint(p.y)*args.width+uint(p.x)],
+    uint frame=4*vertices+3*count+(side!=0?2*vertices+side*side:0);
+    atomicMax(data[frame+uint(p.y)*args.width+uint(p.x)],
               (depth<<16)|(rgb.r<<11)|(rgb.g<<5)|rgb.b);
 }
 void main() {
-    uint i=gl_GlobalInvocationID.x;
+    // Large meshes need more groups than one dimension allows.
+    uint i=gl_GlobalInvocationID.y*gl_NumWorkGroups.x*64+gl_GlobalInvocationID.x;
     ivec2 size=ivec2(args.width,args.height);
     vec3 ca,cb,cc;
     if (points!=0) {
@@ -37,7 +39,7 @@ void main() {
     }
     if (i>=count) return;
     uint j=4*vertices+i*3;
-    uint base=4*vertices+3*count+args.width*args.height;
+    uint base=4*vertices+3*count;
     vec3 a=project(data[j],ca),b=project(data[j+1],cb),c=project(data[j+2],cc);
     vec3 u=b-a,v=c-a;
     float det=u.x*v.y-u.y*v.x;

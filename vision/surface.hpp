@@ -10,6 +10,7 @@
 namespace ur::surface {
 struct Sample {
     sfm::V point{},direction{},color{};
+    sfm::V normal{}; // Measured by the depth maps, zero if unknown.
     uint32_t count{};
     float support=1;
 };

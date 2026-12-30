@@ -56,6 +56,21 @@ Pinhole Pinhole::cropped(uint32_t left,uint32_t top,Size target) const {
         throw std::invalid_argument("Crop exceeds image");
     return {target,fx,fy,cx-left,cy-top};
 }
+Pixel Lens::distort(Pixel p) const {
+    const double x=(p.x-k.cx)/k.fx,y=(p.y-k.cy)/k.fy,d=x*x+y*y,a=1+d*(k1+k2*d);
+    return {k.cx+k.fx*x*a,k.cy+k.fy*y*a};
+}
+Pixel Lens::correct(Pixel p) const {
+    const double x=p.x-k.cx,y=p.y-k.cy,radius=std::hypot(x/k.fx,y/k.fy);
+    double r=radius;
+    for (int i=0;i<12;++i) {
+        const double d=r*r;
+        r-=(r*(1+d*(k1+k2*d))-radius)/(1+3*k1*d+5*k2*d*d);
+    }
+    const double a=1+r*r*(k1+k2*r*r);
+    if (!(a>0 && std::abs(r*a-radius)<1e-8)) throw std::runtime_error("Invalid radial inverse");
+    return {k.cx+x/a,k.cy+y/a};
+}
 std::optional<Pinhole> estimatePinhole(Size raw,const Metadata& metadata) {
     checkSize(raw);
     if (!metadata.equivalent35Mm) return std::nullopt;

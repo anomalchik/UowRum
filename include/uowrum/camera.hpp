@@ -34,5 +34,13 @@ struct Pinhole {
     Pinhole resized(Size target) const;
     Pinhole cropped(uint32_t left, uint32_t top, Size target) const;
 };
+// Radial distortion around the principal point. Every stage after alignment
+// works with corrected pixels, photographs are corrected while loading.
+struct Lens {
+    Pinhole k;
+    double k1{},k2{};
+    Pixel distort(Pixel corrected) const;
+    Pixel correct(Pixel photo) const;
+};
 std::optional<Pinhole> estimatePinhole(Size raw, const Metadata& metadata);
 }

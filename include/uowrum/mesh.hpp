@@ -18,6 +18,8 @@ struct MeshOptions {
     int holes=1; // with poisson: 0 keep, 1 close small, 2 close all
     size_t maxFaces=0; // zero: no limit
     int refine=0; // photometric refinement: 1 moves vertices, 2 also subdivides faces
+    uint32_t refineSide=0; // longer side of photographs for refinement, zero: by level
+    int smooth=3; // smoothing passes after refinement
     std::optional<fs::path> tsdfCache;
     std::vector<bool> excluded; // indexed by source PLY vertex, before voxel aggregation
     Progress progress;

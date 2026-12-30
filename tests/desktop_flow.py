@@ -84,7 +84,7 @@ with tempfile.TemporaryDirectory() as td:
     save=click(70,101)
     apply=click(840,510)
     play=click(612,48)
-    matched=window(menu,click(70,46),click(640,400),click(775,345),click(53,100),apply,apply,
+    matched=window(menu,click(70,46),click(640,400),click(775,345),click(53,100),click(100,126),apply,apply,
                    play,menu,save,new=True,progress=1)
     shutil.rmtree(photos)
     assert b"goal=1 completed=1" in matched and b"camera_scene=1 pins=24" in matched
@@ -165,8 +165,23 @@ with tempfile.TemporaryDirectory() as td:
     assert b"completed=0" in window(click(290,655))
     assert b"completed=6" in window(click(290,655),click(290,655))
     # Clearing temporary cache keeps the active layer usable and restores others on demand.
-    cleaned=window(glb,menu,click(70,242),click(85,154))
+    cleaned=window(glb,menu,click(70,214),click(85,154))
     assert b"layers=4" in cleaned and b"completed=6" in cleaned
+    # Parameters recorded by previous releases do not invalidate finished stages.
+    recent=config()
+    earlier=config()
+    for item in [*earlier["runs"],earlier["quality"]]:
+        for key in ("photoSide","lens","matchRatio","guided","sparseViews","depthSide","depthSources","depthRounds",
+                    "denseViews","meshCell","refineSide","smooth"):
+            item.pop(key,None)
+        item.update(refineFocal=False,maxFeatures=0,denoise=True,meshDetail=1)
+    earlier["quality"].update(match=1,depth=2)
+    write_uow(project/filename,earlier)
+    assert b"completed=6" in window()
+    earlier["quality"].update(meshDetail=0)
+    write_uow(project/filename,earlier)
+    assert b"completed=4" in window()
+    write_uow(project/filename,recent)
     # Double-clicking stage 6 opens its individual dialog; choosing 1024 and clicking OK persists into .uow.
     assert b"completed=5" in window(click(1150,72),click(1150,72),click(720,394),click(720,424),click(440,428),click(594,491),menu,save)
     changed=config()
@@ -182,12 +197,12 @@ with tempfile.TemporaryDirectory() as td:
     assert textured["id"]!=old["id"] and textured["texture"]==1024 and textured["reduceGlare"] and "parent" not in textured
     assert crc(textured,"mesh/mesh.ply")==crc(old,"mesh/mesh.ply")
     # New matching parameters invalidate every stage.
-    changed["quality"].update(refine=1,maxFeatures=1500,sparseLimit=300,depth=0,denseLimit=5000)
+    changed["quality"].update(refine=1,maxFeatures=1500,sparseLimit=300,depthSide=800,denseLimit=5000)
     write_uow(project/filename,changed)
     assert b"goal=4 completed=4" in window(click(740,72),play)
     limited=config()
     run=limited["runs"][-1]
-    assert run["stage"]==4 and not run["detail"] and "denseDetail" not in run
+    assert run["stage"]==4 and run["depthSide"]==800 and "detail" not in run
     def member(group,name):
         archive=limited["archives"][group]
         entry=archive["files"][run["id"]+"/"+name]

@@ -105,6 +105,19 @@ with tempfile.TemporaryDirectory() as temp:
     pm_points = read_cloud(root/"pm/dense.ply")
     assert len(pm_points)==pm["points"] and len(pm_points)>6000
     assert sum(abs(p[2]-4)<.02 for p in pm_points)>.99*len(pm_points)
+    run("dense",root,root,root/"stereo","--side","800",ok=False)
+    run("dense",root,root,root/"stereo","--stereo","--use-masks")
+    stereo = json.loads((root/"stereo/dense.json").read_bytes())
+    assert stereo["stereo"] and stereo["side"]==1600 and stereo["maps"]==4
+    stereo_points = read_cloud(root/"stereo/dense.ply")
+    assert len(stereo_points)>4000 and sum(abs(p[2]-4)<.02 for p in stereo_points)>.98*len(stereo_points)
+    assert (root/"stereo/frame-1/normals.raw").stat().st_size==3*w*h
+    # Every point needs more photographs than before, and a map uses fewer neighbours.
+    run("dense",root,root,root/"strict","--stereo","--use-masks","--min-views","4")
+    strict = json.loads((root/"strict/dense.json").read_bytes())
+    assert 0<strict["points"]<=stereo["points"]
+    run("dense",root,root,root/"narrow","--stereo","--use-masks","--sources","2","--rounds","1")
+    assert all(len(json.loads((root/f"narrow/frame-{i}/depth.json").read_bytes())["sources"])==2 for i in range(1,5))
     run("filter-visibility",root,root,root/"pm",root/"verified")
     verified = json.loads((root/"verified/visibility.json").read_bytes())
     assert verified["verified_poses"]==4 and verified["kept"]>.99*pm["points"]

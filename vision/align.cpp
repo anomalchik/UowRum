@@ -11,6 +11,7 @@
 #include <set>
 #include <stdexcept>
 #include <string_view>
+#include <tuple>
 
 namespace ur {
 namespace {
@@ -166,6 +167,7 @@ void writeModel(const Project& project,const std::vector<Pinhole>& cameras,
         Json item{{"frame",i+1},{"file",utf8(v.photo.filename())},{"registered",bool(model.poses[i])},
                   {"observations",counts[i]},{"width",k.size.width},{"height",k.size.height},
                   {"fx",k.fx},{"fy",k.fy},{"cx",k.cx},{"cy",k.cy}};
+        if (!model.lenses.empty()) { item["k1"]=model.lenses[i].k1;item["k2"]=model.lenses[i].k2; }
         if (model.poses[i]) {
             const auto& pose=*model.poses[i];
             item["R"]=pose.rotation;
@@ -185,7 +187,7 @@ void writeModel(const Project& project,const std::vector<Pinhole>& cameras,
     }
     Json report{{"schema",1},{"convention","X_camera = R * X_world + t; row-major"},
                 {"scale","unit seed baseline"},{"seed",{model.seedA+1,model.seedB+1}},
-                {"tracks",model.trackCount},{"points",model.points.size()},{"focal_scale",model.focalScale},
+                {"tracks",model.trackCount},{"points",model.points.size()},{"focal_scale",model.focalScale},{"calibrated",!model.lenses.empty()},
                 {"seed_attempts",model.seedAttempts},{"ba_steps",model.adjustments},{"median_error_px",model.medianError},
                 {"p95_error_px",model.p95Error},{"cameras",std::move(poses)}};
     if (checkMasks) report["mask_warnings"]=model.maskWarnings;
@@ -222,7 +224,20 @@ void writeModel(const Project& project,const std::vector<Pinhole>& cameras,
     camerasFile.close();
 }
 }
-void buildSparseCloud(const Project& project,const fs::path& output,Progress progress,size_t maxPoints) {
+Project withLenses(Project project,const fs::path& alignment) {
+    std::ifstream file(alignment/"cameras.json");
+    const auto cameras=Json::parse(file).at("cameras");
+    if (cameras.size()!=project.views.size()) throw std::runtime_error("Camera report does not match project");
+    for (size_t i=0;i<cameras.size();++i) {
+        const auto& e=cameras[i];
+        if (e.contains("k1"))
+            project.views[i].lens=Lens{{project.views[i].size,e.at("fx"),e.at("fy"),e.at("cx"),e.at("cy")},e.at("k1"),e.at("k2")};
+    }
+    return project;
+}
+void buildSparseCloud(const Project& source,const fs::path& output,Progress progress,size_t maxPoints,size_t minViews) {
+    // While aligning, the views already carry their lenses and the report is not written yet.
+    const auto project=fs::exists(output/"cameras.json")?withLenses(source,output):source;
     Csv landmarks(output/"landmarks.csv","x,y,z");
     std::vector<Point3> points;
     while (landmarks.next()) {
@@ -245,24 +260,29 @@ void buildSparseCloud(const Project& project,const fs::path& output,Progress pro
         const auto& v=project.views[i];
         auto image=loadImage(v,false);
         for (auto [id,p]:samples[i]) {
-            auto x=std::min(uint32_t(std::lround(p.x)),v.size.width-1);
-            auto y=std::min(uint32_t(std::lround(p.y)),v.size.height-1);
+            // Corrected coordinates may leave the frame slightly.
+            auto x=uint32_t(std::clamp(std::lround(p.x),0l,long(v.size.width-1)));
+            auto y=uint32_t(std::clamp(std::lround(p.y),0l,long(v.size.height-1)));
             for (int c=0;c<3;++c) colors[id][c]+=image.rgb[3*(y*v.size.width+x)+c];
             ++colors[id][3];
         }
         progress(.05+.85*(i+1)/samples.size());
     }
-    const size_t total=points.size();
+    std::vector<size_t> shown;
+    for (size_t i=0;i<points.size();++i) {
+        if (!colors[i][3]) throw std::runtime_error("Missing landmark observations");
+        if (colors[i][3]>=minViews) shown.push_back(i);
+    }
+    const size_t total=shown.size();
     const size_t keep=(maxPoints && total>maxPoints)?maxPoints:total;
     auto cloud=create(output/"sparse.ply");
     cloud<<"ply\nformat ascii 1.0\nelement vertex "<<keep
          <<"\nproperty double x\nproperty double y\nproperty double z\n"
          <<"property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n";
     for (size_t k=0;k<keep;++k) {
-        const size_t i=keep==total?k:size_t(double(k)*total/keep);
+        const size_t i=shown[keep==total?k:size_t(double(k)*total/keep)];
         if (k%4096==0) progress(.9+.1*k/keep);
         auto& p=points[i];
-        if (!colors[i][3]) throw std::runtime_error("Missing landmark observations");
         cloud<<p.x<<' '<<p.y<<' '<<p.z;
         for (int c=0;c<3;++c) cloud<<' '<<colors[i][c]/colors[i][3];
         cloud<<'\n';
@@ -322,18 +342,36 @@ SparseModel alignProject(const Project& project,const fs::path& matches,const fs
     }
     if (project.mode!=Mode::turntable && options.solver)
         throw std::invalid_argument("--solver requires a turntable project");
+    std::vector<size_t> lenses;
+    if (options.calibrate) {
+        // Rotated photographs of the same camera share a lens.
+        using Profile=std::tuple<uint32_t,uint32_t,std::string,std::string,std::string,double,double,double>;
+        std::map<Profile,size_t> known;
+        for (const auto& v:project.views) {
+            const auto& m=v.metadata;
+            lenses.push_back(known.try_emplace({std::max(v.size.width,v.size.height),std::min(v.size.width,v.size.height),
+                m.make,m.model,m.lens,m.focalMm.value_or(0),m.equivalent35Mm.value_or(0),m.digitalZoom.value_or(1)},known.size()).first->second);
+        }
+    }
     auto edges=readEdges(project,matches,excluded,options.guideMasks);
     options.progress(.1);
     auto result=project.mode==Mode::turntable?
-        alignTable(cameras,std::move(edges),refineFocal,masks,options.solver.value_or(TableSolver::hybrid),options.progress.range(.1,.8)):
-        reconstruct(cameras,std::move(edges),refineFocal,masks,options.progress.range(.1,.8));
+        alignTable(cameras,std::move(edges),refineFocal,masks,options.solver.value_or(TableSolver::hybrid),options.progress.range(.1,.8),lenses):
+        reconstruct(cameras,std::move(edges),refineFocal,masks,options.progress.range(.1,.8),lenses);
     options.progress(.8);
-    for (auto& k : cameras) {
-        k.fx*=result.focalScale;
-        k.fy*=result.focalScale;
+    auto corrected=project;
+    for (size_t i=0;i<cameras.size();++i) {
+        auto& k=cameras[i];
+        if (!result.lenses.empty()) {
+            k=result.lenses[i].k;
+            corrected.views[i].lens=result.lenses[i];
+        } else {
+            k.fx*=result.focalScale;
+            k.fy*=result.focalScale;
+        }
     }
     if (!fs::create_directories(output)) throw std::runtime_error("Output directory exists");
-    writeModel(project,cameras,result,output,options,excluded);
+    writeModel(corrected,cameras,result,output,options,excluded);
     return result;
 }
 }

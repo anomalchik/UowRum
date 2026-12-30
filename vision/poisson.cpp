@@ -70,7 +70,7 @@ struct Points : pr::Reconstructor::OutputLevelSetVertexStream<float,3,Tint> {
     explicit Points(std::vector<Vertex>& v):out(v) {}
     size_t size() const override { return out.size(); }
     size_t write(const P& p,const P&,const float&,const Tint& c) override {
-        if (out.size()>=8000000) throw std::runtime_error("Mesh too large; increase --voxel");
+        if (out.size()>=40000000) throw std::runtime_error("Mesh too large; increase --voxel");
         out.push_back({V(p[0],p[1],p[2]),V(c.r,c.g,c.b)});
         return out.size()-1;
     }
@@ -115,6 +115,37 @@ void Index::visit(V p,const std::function<bool(uint32_t,double)>& fn) const {
 
 void poisson(std::vector<Sample> samples,std::vector<Vertex>& vertices,std::vector<std::array<uint32_t,3>>& faces) {
     std::vector<V> normals(samples.size());
+    size_t measured=0;
+    for (const auto& s:samples) measured+=s.normal!=V{};
+    const bool precise=measured*10>=samples.size()*9;
+    if (precise) {
+        // Consistent depth maps already know their slopes: average only close neighbours of the same
+        // orientation and move points along the normal, so that relief of a few steps survives.
+        std::erase_if(samples,[](const Sample& s){return s.normal==V{};});
+        normals.assign(samples.size(),V{});
+        for (auto& s:samples) s.normal=cv::normalize(s.normal);
+        const Index index(samples,2.2);
+        std::vector<V> shift(samples.size());
+        parallel(samples.size(),[&](size_t i) {
+            const auto& own=samples[i];
+            V n{};
+            double weight=0,height=0;
+            int count=0;
+            index.visit(own.point,[&](uint32_t j,double q) {
+                const auto& s=samples[j];
+                const double similar=own.normal.dot(s.normal);
+                if (similar<.5) return true;
+                const double w=std::min(s.count,8u)*s.support*similar*similar*similar*std::exp(-q/1.8);
+                n+=w*s.normal;weight+=w;height+=w*own.normal.dot(s.point-own.point);
+                ++count;
+                return true;
+            });
+            if (count<3 || !(weight>0)) return;
+            normals[i]=cv::normalize(n)*double(own.support);
+            shift[i]=own.normal*(height/weight);
+        });
+        for (size_t i=0;i<samples.size();++i) samples[i].point+=shift[i];
+    } else {
     // Depth noise is a few grid steps thick: project points onto local planes twice,
     // then keep the normals of the thinned layer.
     for (int pass=0;pass<3;++pass) {
@@ -156,6 +187,7 @@ void poisson(std::vector<Sample> samples,std::vector<Vertex>& vertices,std::vect
         });
         if (pass<2) for (size_t i=0;i<samples.size();++i) samples[i].point+=shift[i];
     }
+    }
     if (std::ranges::count_if(normals,[](const V& n){return n!=V{};})<100) throw std::runtime_error("Too few points for a surface");
     using Kind=pr::Reconstructor::Poisson;
     using Sigs=pr::IsotropicUIntPack<3,pr::FEMDegreeAndBType<Kind::DefaultFEMDegree,Kind::DefaultFEMBoundary>::Signature>;
@@ -163,8 +195,8 @@ void poisson(std::vector<Sample> samples,std::vector<Vertex>& vertices,std::vect
     Kind::SolutionParameters<float> options;
     options.width=1;
     options.confidence=true;
-    options.samplesPerNode=4;
-    options.pointWeight=.3f;
+    options.samplesPerNode=precise?2.f:4.f;
+    options.pointWeight=precise?2.f:.3f;
     pr::Reconstructor::LevelSetExtractionParameters extraction;
     Input input(samples,normals);
     std::unique_ptr<pr::Reconstructor::Implicit<float,3,Sigs,Tint>> field(

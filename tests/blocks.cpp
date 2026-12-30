@@ -45,6 +45,15 @@ int main() try {
     if (cloud[63*129+64] || !cloud[33*129+34]) throw std::runtime_error("Point preview mismatch");
     auto relief=ur::renderPreview(mesh,257,255,0,0,1,true,false);
     if (!(relief[127*257+128]&0xff00)) throw std::runtime_error("Preview shading failed");
+    // More triangles than one dispatch dimension can address; only the last one is visible.
+    auto large=mesh;
+    large.triangles.assign(4300000,{0,0,0});
+    large.triangles.back()={3,4,5};
+    const auto last=ur::renderPreview(large,129,127,0,0,1,false,false,0,0,1);
+    if (last[63*129+64]!=0xffff0000) throw std::runtime_error("Large mesh is drawn incompletely");
+    // The same stamp keeps the uploaded mesh, another one replaces it.
+    if (ur::renderPreview(large,129,127,0,0,1,false,false,0,0,1)!=last) throw std::runtime_error("Repeated frame differs");
+    if (ur::renderPreview(mesh,129,127,0,0,1,false,false,0,0,2)!=front) throw std::runtime_error("Stale preview mesh");
     mesh.triangles[0][1]=42;
     try {
         ur::renderPreview(mesh,129,127,0,0,1,false,false);
