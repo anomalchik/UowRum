@@ -343,6 +343,37 @@ void raster(const Layout& l,size_t face,int size,Fn fn) {
         if (s>=0 && t>=0 && s+t<=1) fn(y*size+x,V(1-s-t,s,t));
     }
 }
+// Every texel the triangle may touch, with weights of its nearest point: a triangle
+// smaller than a texel often covers no texel centre at all.
+template<class Fn>
+void cover(const Layout& l,size_t face,int size,Fn fn) {
+    std::array<UV,3> p;
+    for (int i=0;i<3;++i) p[i]=l.uv[l.indices[3*face+i]]*size-UV(.5,.5);
+    const auto u=p[1]-p[0],v=p[2]-p[0];
+    const double det=u[0]*v[1]-u[1]*v[0];
+    auto lo=[&](int k){return std::max(0,int(std::floor(std::min({p[0][k],p[1][k],p[2][k]})+.5)));};
+    auto hi=[&](int k){return std::min(size-1,int(std::floor(std::max({p[0][k],p[1][k],p[2][k]})+.5)));};
+    for (int y=lo(1);y<=hi(1);++y) for (int x=lo(0);x<=hi(0);++x) {
+        const UV c(x,y);
+        if (std::abs(det)>=1e-12) {
+            const auto d=c-p[0];
+            const double s=(d[0]*v[1]-d[1]*v[0])/det,t=(d[1]*u[0]-d[0]*u[1])/det;
+            if (s>=0 && t>=0 && s+t<=1) { fn(y*size+x,V(1-s-t,s,t)); continue; }
+        }
+        double best=.5001; // half the diagonal of a texel, squared
+        V weights{};
+        for (int i=0;i<3;++i) {
+            const int j=(i+1)%3;
+            const auto edge=p[j]-p[i];
+            const double length=edge.dot(edge),t=length>0?std::clamp((c-p[i]).dot(edge)/length,0.,1.):0;
+            const auto d=c-(p[i]+edge*t);
+            if (d.dot(d)>=best) continue;
+            best=d.dot(d);
+            weights=V{};weights[i]=1-t;weights[j]=t;
+        }
+        if (weights!=V{}) fn(y*size+x,weights);
+    }
+}
 uint8_t srgb(double x) {
     return cv::saturate_cast<uint8_t>(255*(x<=.0031308?12.92*x:1.055*std::pow(x,1/2.4)-.055));
 }
@@ -364,6 +395,7 @@ std::vector<uint8_t> paint(const Project& project,const std::vector<Camera>& cam
             list.back().weights[j]=float(a.score);
         }
     }
+    for (uint32_t i=0;i<g.faces.size();++i) cover(layout,i,size,[&](int k,V){if (owner[k]<0) owner[k]=int(i);});
     const auto& lut=linearTable();
     size_t processed=0;
     for (auto i:maps) {
@@ -383,7 +415,7 @@ std::vector<uint8_t> paint(const Project& project,const std::vector<Camera>& cam
             const auto& f=g.faces[job.face];
             V q[3];
             for (int j=0;j<3;++j) q[j]=camera.r*V(g.points[f[j]].position)+camera.t;
-            raster(layout,job.face,size,[&](int idx,V b) {
+            cover(layout,job.face,size,[&](int idx,V b) {
                 if (owner[idx]!=int(job.face)) return;
                 const double weight=b.dot(V(job.weights));
                 if (weight<=0) return;
@@ -412,7 +444,7 @@ std::vector<uint8_t> paint(const Project& project,const std::vector<Camera>& cam
     std::vector<int> boundary;
     for (size_t i=0;i<g.faces.size();++i) {
         if (i%4096==0) progress(.9+.1*i/g.faces.size());
-        raster(layout,i,size,[&](int k,V b) {
+        cover(layout,i,size,[&](int k,V b) {
             if (owner[k]!=int(i)) return;
             ++report.texels;
             const auto sum=accum[k];

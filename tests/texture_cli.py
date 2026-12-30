@@ -90,6 +90,30 @@ def plane(root):
             color=im.getpixel((int(u*256),int(v*256)))
             assert color==((33,33,33) if x<-1 else (255,0,0) if y>0 else (0,0,255)),(x,y,color)
     assert im.getextrema()[1][1]<=40
+    # Triangles smaller than a texel must not stay black.
+    n = 220
+    grid = ply[:ply.index(b"end_header\n")+11].replace(b"vertex 4",b"vertex %d" % (n+1)**2).replace(b"face 2",b"face %d" % (2*n*n))
+    grid += b"".join(struct.pack("<3f3B",-.9+2.8*i/n,-1.9+3.8*j/n,4,33,33,33) for i in range(n+1) for j in range(n+1))
+    for i in range(n):
+        for j in range(n):
+            a,b = i*(n+1)+j,(i+1)*(n+1)+j
+            grid += struct.pack("<B3IB3I",3,a,a+1,b+1,3,b+1,b,a)
+    small = root/"small"
+    small.mkdir()
+    (small/"mesh.ply").write_bytes(grid)
+    (small/"mesh.json").write_text(json.dumps(dict(schema=1,vertices=(n+1)**2,faces=2*n*n,maps=2)))
+    p=subprocess.run([sys.argv[1],"texture",root,root,root,small,root/"tiny","--size","256"],capture_output=True)
+    assert p.returncode==0,p.stderr
+    vertices,faces,im=validate(root/"tiny")
+    im=im.convert("RGB")
+    assert len(faces)==2*n*n
+    for face in faces:
+        points=[vertices[i] for i in face]
+        u,v=(sum(p[k] for p in points)/3 for k in (6,7))
+        r,_,b=im.getpixel((int(u*256),int(v*256)))
+        y=sum(p[1] for p in points)/3
+        assert max(r,b)>60,(points,r,b)
+        assert abs(y)<.1 or (r>b)==(y>0)
     (root/"mesh.ply").write_bytes(ply[:-4]+struct.pack("<I",42))
     run("broken","256")
     assert not (root/"broken").exists()
