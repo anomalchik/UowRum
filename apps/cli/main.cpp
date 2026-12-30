@@ -37,8 +37,8 @@ void help() {
   uowrum refine-gaps PROJECT ALIGN_DIR DEPTH_DIR NEW_DIR [--use-masks]
   uowrum refine-region PROJECT ALIGN_DIR DEPTH_DIR NEW_DIR X Y WIDTH HEIGHT [--use-masks]
   uowrum refine-series PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--use-masks] [--limit N]
-  uowrum mesh PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--refined DIR] [--voxel SIZE] [--min-faces N] [--adaptive [--relief] [--multiscale] | --tsdf [--tsdf-cache DIR]] [--denoise] [--photo-colors]
-  uowrum texture PROJECT ALIGN_DIR DENSE_DIR MESH_DIR NEW_DIR [--size N]
+  uowrum mesh PROJECT ALIGN_DIR DENSE_DIR NEW_DIR [--refined DIR] [--voxel SIZE] [--min-faces N] [--adaptive [--relief] [--multiscale] | --tsdf [--tsdf-cache DIR] | --poisson [--holes none|small|all]] [--denoise] [--refine 1|2] [--max-faces N] [--photo-colors]
+  uowrum texture PROJECT ALIGN_DIR DENSE_DIR MESH_DIR NEW_DIR [--size N] [--reduce-glare]
   uowrum scan PHOTOS [--masks-dir DIR] [--template "{stem}_msk.png"]
   uowrum import PHOTOS NEW_PROJECT [--mode object|turntable]
                 [--masks-dir DIR] [--template "mask_{stem}.png"] [--use-masks]
@@ -154,6 +154,7 @@ int run(const std::vector<std::string>& args) {
             if (args[i]=="--photo-colors" && !options.photoColors) { options.photoColors=true; continue; }
             if (args[i]=="--relief" && !options.relief) { options.relief=true; continue; }
             if (args[i]=="--multiscale" && !options.multiscale) { options.multiscale=true; continue; }
+            if (args[i]=="--poisson" && !options.poisson) { options.poisson=true; continue; }
             if (args[i]=="--tsdf" && !options.tsdf) { options.tsdf=true; continue; }
             if (i+1>=args.size()) throw std::invalid_argument("Missing mesh option value");
             const auto& flag=args[i];
@@ -168,7 +169,12 @@ int run(const std::vector<std::string>& args) {
                 const auto [ptr,ec]=std::from_chars(value.data(),end,options.voxel);
                 if (ec!=std::errc{} || ptr!=end || !(options.voxel>0 && std::isfinite(options.voxel)))
                     throw std::invalid_argument("Invalid voxel size");
-            } else throw std::invalid_argument("Invalid mesh option");
+            } else if (flag=="--holes") {
+                const std::array<std::string,3> names{"none","small","all"};
+                options.holes=int(std::find(names.begin(),names.end(),value)-names.begin());
+            } else if (flag=="--max-faces" && !options.maxFaces) options.maxFaces=positiveNumber(value);
+            else if (flag=="--refine" && !options.refine) options.refine=int(positiveNumber(value));
+            else throw std::invalid_argument("Invalid mesh option");
         }
         const auto r=ur::reconstructMesh(ur::loadProject(ur::pathFromUtf8(args[1])),ur::pathFromUtf8(args[2]),
                                          ur::pathFromUtf8(args[3]),ur::pathFromUtf8(args[4]),options);
@@ -176,11 +182,20 @@ int run(const std::vector<std::string>& args) {
                  <<"\nComponents: "<<r.components<<'\n';
         return 0;
     }
-    if (cmd=="texture" && (args.size()==6 || (args.size()==8 && args[6]=="--size"))) {
+    if (cmd=="texture" && args.size()>=6) {
+        size_t size=0;
+        bool glare=false;
+        for (size_t i=6;i<args.size();++i) {
+            if (args[i]=="--reduce-glare" && !glare) glare=true;
+            else if (args[i]=="--size" && !size && i+1<args.size()) size=positiveNumber(args[++i]);
+            else throw std::invalid_argument("Invalid texture option");
+        }
         const auto r=ur::textureMesh(ur::loadProject(ur::pathFromUtf8(args[1])),ur::pathFromUtf8(args[2]),
             ur::pathFromUtf8(args[3]),ur::pathFromUtf8(args[4]),ur::pathFromUtf8(args[5]),
-            args.size()==8?positiveNumber(args[7]):4096);
-        std::cout<<"Faces: "<<r.faces<<"\nPhoto texels: "<<r.photographic<<" / "<<r.texels
+            size?size:4096,{},glare);
+        std::cout<<"Faces: "<<r.faces<<"\nPhoto texels: "<<r.photographic<<" / "<<r.texels;
+        if (glare) std::cout<<"\nGlare avoided at vertices: "<<r.glare<<", too few views to check: "<<r.unchecked;
+        std::cout
                  <<"\nScale is arbitrary: 1 reconstruction unit exported as 1 metre.\n";
         return 0;
     }

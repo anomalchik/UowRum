@@ -6,6 +6,7 @@ namespace ur {
 struct MeshOptions {
     std::optional<fs::path> refined;
     double voxel{}; // zero: estimate from depth maps
+    double coarseness=1; // multiplies the estimated voxel
     size_t minFaces=500;
     bool adaptive=false;
     bool denoise=false;
@@ -13,6 +14,10 @@ struct MeshOptions {
     bool relief=false;
     bool multiscale=false;
     bool tsdf=false;
+    bool poisson=false; // one smooth surface through all points
+    int holes=1; // with poisson: 0 keep, 1 close small, 2 close all
+    size_t maxFaces=0; // zero: no limit
+    int refine=0; // photometric refinement: 1 moves vertices, 2 also subdivides faces
     std::optional<fs::path> tsdfCache;
     std::vector<bool> excluded; // indexed by source PLY vertex, before voxel aggregation
     Progress progress;
@@ -25,7 +30,7 @@ struct MeshReport {
 };
 MeshReport reconstructMesh(const Project&,const fs::path& alignment,const fs::path& dense,
                            const fs::path& output,const MeshOptions& options={});
-struct TextureReport { size_t faces{},texels{},photographic{}; };
+struct TextureReport { size_t faces{},texels{},photographic{},glare{},unchecked{}; };
 TextureReport textureMesh(const Project&,const fs::path& alignment,const fs::path& dense,
-                          const fs::path& mesh,const fs::path& output,size_t resolution=4096,Progress progress={});
+                          const fs::path& mesh,const fs::path& output,size_t resolution=4096,Progress progress={},bool reduceGlare=false);
 }

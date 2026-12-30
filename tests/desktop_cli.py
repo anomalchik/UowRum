@@ -1,10 +1,16 @@
 """Exercise actual Slint/winit rendering, Vulkan and UTF-8 paths."""
+import ctypes
 import json
+import ctypes
 import os
+import ctypes
 import struct
 from pathlib import Path
+import ctypes
 import subprocess
+import ctypes
 import sys
+import ctypes
 import tempfile
 from PIL import Image, ImageChops
 
@@ -33,8 +39,10 @@ with tempfile.TemporaryDirectory() as temp:
     Image.new("RGB",(200,200),(17,151,55)).save(root/"кадр.png")
     (root/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=[
         dict(photo="кадр.png",width=200,height=200,metadata=dict(orientation=1))])))
+    # A scaled window is clamped when the screen is too small for it.
+    fits=os.name!="nt" or (ctypes.windll.user32.GetSystemMetrics(0)>=w*1.5 and ctypes.windll.user32.GetSystemMetrics(1)>=h*1.5)
     photo=shot("проект",root,scale="1.5",report=b"checked=1 included=0 selected=1 rows=2")
-    assert photo.width>=w*1.4 and photo.height>=h*1.4
+    assert not fits or (photo.width>=w*1.4 and photo.height>=h*1.4)
     assert photo.getpixel((photo.width*3//5,photo.height//2))==(17,151,55)
     empty=shot("пусто")
     assert empty.getpixel((w*3//5,h//3))==empty.getpixel((w*3//5,h*2//3))
@@ -134,7 +142,8 @@ with tempfile.TemporaryDirectory() as temp:
          "--middle",*drag(cx,cy,cx+50,cy+60),*click(342,48),*drag(cx+65,cy+45,cx+95,cy+75),
          scale="1.5",report=b"marked=1 removed=0")
     shot("объём",cloud,*select,*click(145,13),*click(200,73),report=b"layers=1 marked=0 removed=4")
-    shot("настройки-меню",cloud,*click(145,13),*click(200,157),report=b"dialog=6 quality_step=3")
+    shot("настройки-меню",cloud,*click(145,13),*click(200,185),report=b"dialog=6 quality_step=3")
+    shot("профиль-качества",cloud,*click(145,13),*click(200,101),report=b"dialog=6 quality_step=7")
     shot("настройки-двойной",cloud,*click(950,72),*click(950,72),report=b"dialog=6 quality_step=5")
     # A concave outline captures the two neighbours but leaves the centre out.
     radius=int((h-142)*.47*.75)

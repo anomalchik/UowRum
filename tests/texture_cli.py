@@ -75,7 +75,7 @@ def plane(root):
         p=subprocess.run([sys.argv[1],"texture",root,root,root,root,root/dest,"--size",size],capture_output=True)
         assert (p.returncode==0)==ok,p.stderr
     run("bad","300")
-    run("bad","8192")
+    run("bad","16384")
     run("result","256",True)
     run("result","256")
     vertices,faces,im=validate(root/"result")

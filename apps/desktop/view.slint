@@ -293,16 +293,23 @@ export component Viewer inherits Window {
     in-out property <string> q-sparse-limit: "0";
     in-out property <int> q-depth: 2;
     in-out property <string> q-dense-limit: "0";
-    in-out property <int> q-mesh: 1;
+    in-out property <int> q-mesh;
+    in-out property <int> q-mesh-detail: 1;
+    in-out property <int> q-refine: 1;
+    in-out property <int> q-holes: 1;
+    in-out property <string> q-max-faces: "1000000";
+    in-out property <int> profile: 1;
     in-out property <bool> q-denoise: true;
     in-out property <bool> q-photo-colors: true;
     in-out property <string> q-min-faces: "500";
-    in-out property <int> q-texture: 1;
+    in-out property <int> q-texture: 2;
+    in-out property <bool> q-reduce-glare;
     in-out property <string> masks-dir;
     callback quality-ok();
     callback quality-cancel();
+    callback quality-profile(int);
     function open-quality(step: int) {
-        if !root.busy && root.running-step == 0 && step >= 1 && step <= 6 {
+        if !root.busy && root.running-step == 0 && step >= 1 && step <= 7 {
             Dropdowns.opened = "";
             root.quality-step = step;
             root.dialog = 6;
@@ -386,6 +393,7 @@ export component Viewer inherits Window {
             MenuText { label: S.processing; entries: [
                     root.cancellable ? (root.running-step==0 ? S.cancel : S.stop_after_stage) : S.run,
                     S.limit_volume,
+                    S.quality_profile + "…",
                     S.params_matching + "…",
                     S.params_sparse + "…",
                     S.params_depth + "…",
@@ -393,7 +401,7 @@ export component Viewer inherits Window {
                     S.params_mesh + "…",
                     S.params_texture + "…"];
                 choose(i) => {
-                    if i >= 2 { root.open-quality(i - 1); }
+                    if i >= 3 { root.open-quality(i - 2); } else if i == 2 { root.open-quality(7); }
                     else if i == 1 { if root.editing { root.action(34); } else { root.tip = S.tip_select_points; } }
                     else if root.cancellable { root.cancel(); }
                     else if root.can-run || (root.goal >= 5 && root.editing && root.meshable) { root.build(root.goal); }
@@ -407,7 +415,7 @@ export component Viewer inherits Window {
                 settings-hit := TouchArea { clicked => { root.open-settings(); } }
             }
             MenuText { label: S.help; entries: [S.controls, S.about];
-                choose(i) => { root.tip = i == 0 ? S.controls_text : "UowRum 0.6.1   ·   Vulkan Compute   ·   Made with Slint   ·   https://slint.dev"; } }
+                choose(i) => { root.tip = i == 0 ? S.controls_text : "UowRum 0.7.0   ·   Vulkan Compute   ·   Made with Slint   ·   https://slint.dev"; } }
         }
     }
     tools := Rectangle {
@@ -946,36 +954,61 @@ export component Viewer inherits Window {
         }
     }
     if root.dialog==6 && root.quality-step==5: ParamWindow {
-        title: S.params_mesh; box-height: 284px;
+        title: S.params_mesh; box-height: 414px;
         accept => { root.dialog = 0; root.quality-ok(); }
         reject => { root.dialog = 0; root.quality-cancel(); }
         SectionTitle { y: 0; text: S.general; }
         Rectangle {
-            y: 22px; height: 52px; border-width: 1px; border-color: #36393e; border-radius: 3px; z: 2;
-            Label { x: 12px; y: 12px; height: 28px; text: S.mesh_method + ":"; }
-            DropDown { id: "g-meth"; x: 176px; y: 12px; width: 254px;
-                items: [S.fast,S.mesh_adaptive,S.mesh_relief,S.mesh_tsdf]; current <=> root.q-mesh; }
+            y: 22px; height: 116px; border-width: 1px; border-color: #36393e; border-radius: 3px; z: 2;
+            Label { x: 12px; y: 10px; height: 28px; text: S.mesh_method + ":"; }
+            DropDown { id: "g-meth"; x: 176px; y: 10px; width: 254px;
+                items: [S.fmt(S.default_option,S.mesh_poisson,""),S.mesh_adaptive,S.mesh_relief,S.mesh_tsdf,S.fast]; current <=> root.q-mesh; }
+            Label { x: 12px; y: 44px; height: 28px; text: S.mesh_detail + ":"; }
+            DropDown { id: "g-detail"; x: 176px; y: 44px; width: 254px;
+                items: [S.detail_low,S.fmt(S.default_option,S.detail_medium,""),S.detail_high]; current <=> root.q-mesh-detail; }
+            Label { x: 12px; y: 78px; height: 28px; text: S.photo_refine + ":"; }
+            DropDown { id: "g-refine"; x: 176px; y: 78px; width: 254px;
+                items: [S.no,S.fmt(S.default_option,S.refine_normal,""),S.refine_fine]; current <=> root.q-refine; }
         }
-        SectionTitle { y: 84px; text: S.advanced; }
+        SectionTitle { y: 148px; text: S.advanced; }
         Rectangle {
-            y: 106px; height: 90px; border-width: 1px; border-color: #36393e; border-radius: 3px; z: 1;
-            CheckOption { x: 12px; y: 8px; width: 416px; label: S.smooth_surface; checked <=> root.q-denoise; }
-            CheckOption { x: 12px; y: 34px; width: 416px; label: S.photo_colors; checked <=> root.q-photo-colors; }
-            Label { x: 12px; y: 60px; height: 24px; text: S.min_faces + ":"; }
-            Entry { x: 266px; y: 58px; width: 164px; height: 24px; value <=> root.q-min-faces; }
+            y: 170px; height: 150px; border-width: 1px; border-color: #36393e; border-radius: 3px; z: 1;
+            Label { x: 12px; y: 10px; height: 28px; text: S.close_holes + ":"; opacity: root.q-mesh == 0 ? 1 : 0.45; }
+            DropDown { id: "g-holes"; x: 266px; y: 10px; width: 164px;
+                items: [S.no,S.holes_small,S.holes_all]; current <=> root.q-holes; }
+            CheckOption { x: 12px; y: 44px; width: 416px; label: S.smooth_surface; checked <=> root.q-denoise; }
+            CheckOption { x: 12px; y: 68px; width: 416px; label: S.photo_colors; checked <=> root.q-photo-colors; }
+            Label { x: 12px; y: 94px; height: 24px; text: S.max_faces + ":"; }
+            Entry { x: 266px; y: 93px; width: 164px; height: 24px; value <=> root.q-max-faces; }
+            Label { x: 12px; y: 120px; height: 24px; text: S.min_faces + ":"; }
+            Entry { x: 266px; y: 120px; width: 164px; height: 24px; value <=> root.q-min-faces; }
         }
     }
     if root.dialog==6 && root.quality-step==6: ParamWindow {
-        title: S.params_texture; box-height: 178px;
+        title: S.params_texture; box-height: 212px;
         accept => { root.dialog = 0; root.quality-ok(); }
         reject => { root.dialog = 0; root.quality-cancel(); }
         SectionTitle { y: 0; text: S.general; }
         Rectangle {
-            y: 22px; height: 56px; border-width: 1px; border-color: #36393e; border-radius: 3px;
+            y: 22px; height: 84px; border-width: 1px; border-color: #36393e; border-radius: 3px;
             Label { x: 12px; y: 14px; height: 28px; text: S.texture_size + ":"; }
+            CheckOption { x: 12px; y: 50px; width: 416px; label: S.reduce_glare; checked <=> root.q-reduce-glare; }
             DropDown { id: "t-res"; x: 196px; y: 14px; width: 234px;
-                items: ["1024 × 1024",S.fmt(S.default_option,"2048 × 2048",""),"4096 × 4096"]; current <=> root.q-texture; }
+                items: ["1024 × 1024","2048 × 2048",S.fmt(S.default_option,"4096 × 4096",""),"8192 × 8192"]; current <=> root.q-texture; }
         }
+    }
+    if root.dialog==6 && root.quality-step==7: ParamWindow {
+        title: S.quality_profile; box-height: 244px;
+        accept => { root.dialog = 0; root.quality-profile(root.profile); }
+        reject => { root.dialog = 0; }
+        Rectangle {
+            y: 0; height: 48px; border-width: 1px; border-color: #36393e; border-radius: 3px; z: 2;
+            Label { x: 12px; y: 10px; height: 28px; text: S.quality + ":"; }
+            DropDown { id: "p-prof"; x: 176px; y: 10px; width: 254px;
+                items: [S.profile_draft,S.fmt(S.default_option,S.standard,""),S.profile_high]; current <=> root.profile; }
+        }
+        Text { x: 2px; y: 58px; width: 438px; height: 92px; color: #a9adb3; font-size: 12px; wrap: word-wrap;
+            text: (root.profile == 0 ? S.profile_draft_hint : root.profile == 1 ? S.profile_standard_hint : S.profile_high_hint) + "\n\n" + S.profile_note; }
     }
     if root.dialog==7: ParamWindow {
         title: S.settings; box-height: 344px;

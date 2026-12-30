@@ -1,4 +1,5 @@
 #include "surface.hpp"
+#include <meshoptimizer.h>
 #include <algorithm>
 #include <bit>
 #include <fstream>
@@ -138,66 +139,213 @@ struct Mesh {
             }
         }
     }
-    void denoise(int passes) {
-        // Sorted directed edges give one copy of each neighbour. A missing
-        // reverse edge marks an open boundary; keep both endpoints fixed.
-        std::vector<uint64_t> links;
+    double edge=1; // typical edge length in grid steps
+    std::vector<uint64_t> links; // sorted directed edges, one copy of each neighbour
+    std::vector<uint8_t> fixed;  // open boundary vertices
+    static uint64_t key(uint32_t a,uint32_t b) { return (uint64_t(a)<<32)|b; }
+    void connect() {
+        links.clear();
         links.reserve(3*faces.size());
-        auto key=[](uint32_t a,uint32_t b){return (uint64_t(a)<<32)|b;};
         for (auto f:faces) for (int i=0;i<3;++i) links.push_back(key(f[i],f[(i+1)%3]));
         std::sort(links.begin(),links.end());
-        std::vector<uint8_t> fixed(vertices.size());
-        for (auto edge:links) {
-            const auto a=uint32_t(edge>>32),b=uint32_t(edge);
+        fixed.assign(vertices.size(),0);
+        for (auto e:links) {
+            const auto a=uint32_t(e>>32),b=uint32_t(e);
             if (!std::binary_search(links.begin(),links.end(),key(b,a))) fixed[a]=fixed[b]=1;
         }
-        std::vector<V> normal(vertices.size()),delta(vertices.size());
-        auto cross=[&](Face f) {
-            const auto p=vertices[f[0]].p;
-            return (vertices[f[1]].p-p).cross(vertices[f[2]].p-p);
-        };
-        for (int pass=0;pass<passes;++pass) {
-            std::fill(normal.begin(),normal.end(),V{});
+    }
+    V cross(Face f) const {
+        const auto p=vertices[f[0]].p;
+        return (vertices[f[1]].p-p).cross(vertices[f[2]].p-p);
+    }
+    std::vector<V> normals() const {
+        std::vector<V> result(vertices.size());
+        for (auto f:faces) {
+            const V n=cross(f);
+            for (auto i:f) result[i]+=n;
+        }
+        for (auto& n:result) n=cv::normalize(n);
+        return result;
+    }
+    // Apply displacements except those that would fold or strongly rotate a face.
+    // With gentle, shrink an unsafe displacement a few times before giving it up.
+    void displace(std::vector<V>& delta,bool gentle=false) {
+        const double turn=gentle?.67:.933,area=gentle?.3:.5;
+        std::vector<uint8_t> tries(gentle?vertices.size():0);
+        bool changed;
+        do {
+            changed=false;
             for (auto f:faces) {
-                const V n=cross(f);
-                for (auto i:f) normal[i]+=n;
+                if (delta[f[0]]==V{} && delta[f[1]]==V{} && delta[f[2]]==V{}) continue;
+                const V before=cross(f);
+                auto moved=[&](int k){return vertices[f[k]].p+delta[f[k]];};
+                const V after=(moved(1)-moved(0)).cross(moved(2)-moved(0));
+                // Also limit rotation to ~15 degrees per pass: tiny
+                // triangles can turn nearly vertical while gaining area.
+                const double dot=before.dot(after),area2=before.dot(before);
+                if (dot<area*area2 || dot*dot<turn*area2*after.dot(after)) {
+                    for (auto i:f) delta[i]=gentle && ++tries[i]<=5?delta[i]*.6:V{};
+                    changed=true;
+                }
             }
-            for (auto& n:normal) n=cv::normalize(n);
+        } while (changed);
+        for (size_t i=0;i<vertices.size();++i) vertices[i].p+=delta[i];
+    }
+    void subdivide() {
+        std::unordered_map<uint64_t,uint32_t> middle;
+        middle.reserve(faces.size()*3/2);
+        auto split=[&](uint32_t a,uint32_t b) {
+            const auto [it,created]=middle.emplace(key(std::min(a,b),std::max(a,b)),0);
+            if (created) it->second=append({(vertices[a].p+vertices[b].p)*.5,(vertices[a].color+vertices[b].color)*.5});
+            return it->second;
+        };
+        std::vector<Face> result;
+        result.reserve(4*faces.size());
+        for (auto f:faces) {
+            const auto a=split(f[0],f[1]),b=split(f[1],f[2]),c=split(f[2],f[0]);
+            for (Face x:{Face{f[0],a,c},Face{a,f[1],b},Face{c,b,f[2]},Face{a,b,c}}) result.push_back(x);
+        }
+        faces=std::move(result);
+        edge*=.5;
+        connect();
+    }
+    // Slide vertices along the surface towards even triangles; slivers block refinement.
+    void relax(int passes) {
+        for (int pass=0;pass<passes;++pass) {
+            const auto normal=normals();
+            std::vector<V> delta(vertices.size());
+            for (size_t pos=0;pos<links.size();) {
+                const auto i=uint32_t(links[pos]>>32);
+                V sum{};
+                int n=0;
+                do { sum+=vertices[uint32_t(links[pos++])].p; ++n; } while (pos<links.size() && links[pos]>>32==i);
+                if (fixed[i]) continue;
+                const V d=sum/double(n)-vertices[i].p;
+                delta[i]=(d-normal[i]*normal[i].dot(d))*.5;
+            }
+            displace(delta,true);
+        }
+    }
+    void sculpt(int level,const Refiner& refine) {
+        struct Pass { double range; bool fine; };
+        std::vector<Pass> passes{{1.5,false},{1.,true},{.6,true}};
+        if (level>1) passes.push_back({.4,true});
+        std::vector<float> offset,trust;
+        connect();
+        relax(5);
+        for (size_t pass=0;pass<passes.size();++pass) {
+            if (level>1 && pass==2) { subdivide(); relax(2); }
+            auto normal=normals();
+            // Wider normals keep the search direction stable on noisy geometry.
+            for (int i=0;i<2;++i) {
+                auto wide=normal;
+                for (auto e:links) wide[uint32_t(e>>32)]+=normal[uint32_t(e)]*.5;
+                for (auto& n:wide) n=cv::normalize(n);
+                normal=std::move(wide);
+            }
+            refine(vertices,normal,passes[pass].range,passes[pass].fine,double(pass+1)/passes.size(),offset,trust);
+            // Fit a smooth offset field; a measurement far from its neighbourhood loses its vote.
+            std::vector<float> field(vertices.size()),weight=trust;
+            const double spread=.25*passes[pass].range;
+            const float tie=1.2f;
+            for (int round=0;round<4;++round) {
+                for (int step=0;step<15;++step) {
+                    std::vector<float> next(field.size());
+                    for (size_t pos=0;pos<links.size();) {
+                        const auto i=uint32_t(links[pos]>>32);
+                        float sum=0;
+                        int n=0;
+                        do { sum+=field[uint32_t(links[pos++])]; ++n; } while (pos<links.size() && links[pos]>>32==i);
+                        next[i]=(weight[i]*offset[i]+tie*sum/n)/(weight[i]+tie+.002f);
+                    }
+                    field.swap(next);
+                }
+                for (size_t i=0;i<field.size();++i) {
+                    const double d=(offset[i]-field[i])/spread;
+                    weight[i]=trust[i]*float(std::exp(-.5*d*d));
+                }
+            }
+            std::vector<V> delta(vertices.size());
+            for (size_t i=0;i<delta.size();++i) if (!fixed[i]) delta[i]=normal[i]*field[i];
+            displace(delta,true);
+            denoise(1,&weight);
+            relax(1);
+        }
+        // Surfaces without texture keep the noise of depth maps: smooth only them.
+        denoise(6,&trust);
+        denoise(3);
+    }
+    // Remove closed patches that are too far from measurements or cross space seen as empty.
+    // Areas cleared by the user stay open.
+    void trim(const std::vector<Sample>& samples,const std::vector<Sample>& removed,int holes,const Judge& empty) {
+        const double reach=holes==0?3:10;
+        std::vector<uint8_t> state(vertices.size()); // 1: no measurement nearby, 2: remove
+        const Index close(samples,3),wide(samples,reach),cleared(removed,3);
+        auto nearest=[](const Index& index,V p) {
+            double best=INFINITY;
+            index.visit(p,[&](uint32_t,double q){best=std::min(best,q);return true;});
+            return best;
+        };
+        parallel(vertices.size(),[&](size_t i) {
+            const double gap=removed.empty()?INFINITY:nearest(cleared,vertices[i].p);
+            if (gap<9 && gap<nearest(close,vertices[i].p)) { state[i]=2; return; }
+            bool found=false;
+            close.visit(vertices[i].p,[&](uint32_t,double){found=true;return false;});
+            if (found) return;
+            state[i]=1;
+            if (holes==2) return;
+            wide.visit(vertices[i].p,[&](uint32_t,double){found=true;return false;});
+            if (!found) state[i]=2;
+        });
+        std::vector<V> doubtful;
+        for (size_t i=0;i<state.size();++i) if (state[i]==1) doubtful.push_back(vertices[i].p);
+        const auto support=empty(doubtful);
+        for (size_t i=0,j=0;i<state.size();++i) if (state[i]==1 && !support[j++]) state[i]=2;
+        std::erase_if(faces,[&](const Face& f){return state[f[0]]==2 || state[f[1]]==2 || state[f[2]]==2;});
+    }
+    void compact() {
+        std::vector<uint32_t> index(vertices.size(),UINT32_MAX);
+        for (auto& f:faces) for (auto& i:f) index[i]=0;
+        uint32_t used=0;
+        for (size_t i=0;i<index.size();++i) if (!index[i]) { index[i]=used; vertices[used++]=vertices[i]; }
+        vertices.resize(used);
+        for (auto& f:faces) for (auto& i:f) i=index[i];
+    }
+    void simplify(size_t limit) {
+        if (!limit || faces.size()<=limit) return;
+        std::vector<float> position;
+        position.reserve(3*vertices.size());
+        for (const auto& v:vertices) for (int j=0;j<3;++j) position.push_back(float(v.p[j]));
+        std::vector<Face> result(faces.size());
+        const auto count=meshopt_simplify(result[0].data(),faces[0].data(),3*faces.size(),position.data(),vertices.size(),12,
+                                          3*limit,1.f,meshopt_SimplifyRegularizeLight);
+        result.resize(count/3);
+        faces=std::move(result);
+        compact();
+    }
+    void denoise(int passes,const std::vector<float>* keep=nullptr) {
+        std::vector<V> delta(vertices.size());
+        for (int pass=0;pass<passes;++pass) {
+            const auto normal=normals();
             for (size_t pos=0;pos<links.size();) {
                 const auto i=uint32_t(links[pos]>>32);
                 double sum=0,weight=0;
                 do {
                     const auto j=uint32_t(links[pos++]);
-                    const V d=vertices[j].p-vertices[i].p;
+                    const V d=(vertices[j].p-vertices[i].p)/edge;
                     const double h=d.dot(normal[i]);
                     const double w=std::exp(-.5*d.dot(d)-20*h*h-35*(1-normal[i].dot(normal[j])));
                     weight+=w;
                     sum+=w*h;
                 } while (pos<links.size() && links[pos]>>32==i);
-                delta[i]=fixed[i]?V{}:normal[i]*std::clamp(.75*sum/(weight+.5),-.08,.08);
+                const double strength=edge*(keep?1-.9*(*keep)[i]:1.);
+                delta[i]=fixed[i]?V{}:normal[i]*strength*std::clamp(.75*sum/(weight+.5),-.08,.08);
             }
-            // Veto unsafe moves. Recheck neighbours affected by each veto.
-            bool changed;
-            do {
-                changed=false;
-                for (auto f:faces) {
-                    const V before=cross(f);
-                    auto moved=[&](int k){return vertices[f[k]].p+delta[f[k]];};
-                    const V after=(moved(1)-moved(0)).cross(moved(2)-moved(0));
-                    // Also limit rotation to ~15 degrees per pass: tiny
-                    // triangles can turn nearly vertical while gaining area.
-                    const double dot=before.dot(after),area2=before.dot(before);
-                    if (dot<.5*area2 || dot*dot<.933*area2*after.dot(after)) {
-                        for (auto i:f) delta[i]=V{};
-                        changed=true;
-                    }
-                }
-            } while (changed);
-            for (size_t i=0;i<vertices.size();++i) vertices[i].p+=delta[i];
+            displace(delta);
         }
     }
-    MeshReport write(double step,const MeshOptions& options,const fs::path& path,const Painter& paint) {
-        const auto minimum=options.minFaces;
+    MeshReport write(double step,const MeshOptions& options,const fs::path& path,const Painter& paint,const Refiner& refine) {
+        size_t minimum=options.minFaces;
         edges.clear();
         std::vector<uint32_t> parent(vertices.size());
         for (uint32_t i=0;i<parent.size();++i) parent[i]=i;
@@ -208,32 +356,34 @@ struct Mesh {
         for (auto f:faces) for (auto v:f) parent[root(v)]=root(f[0]);
         std::vector<size_t> counts(vertices.size());
         for (auto f:faces) ++counts[root(f[0])];
+        // Poisson turns stray points into separate bubbles.
+        if (options.poisson) minimum=std::max(minimum,*std::max_element(counts.begin(),counts.end())/100);
         const auto components=std::count_if(counts.begin(),counts.end(),[&](auto n){return n>=minimum;});
         if (!components) throw std::runtime_error("No supported mesh components");
         std::erase_if(faces,[&](auto f){return counts[root(f[0])]<minimum;});
+        compact();
+        connect();
         if (options.denoise) denoise(options.multiscale && options.relief?1:2);
+        if (options.refine) sculpt(options.refine,refine);
+        simplify(options.maxFaces);
         size_t recolored=0;
         if (options.photoColors) {
-            std::vector<V> normals(vertices.size());
-            for (auto f:faces) {
-                const V p=vertices[f[0]].p;
-                const V n=(vertices[f[1]].p-p).cross(vertices[f[2]].p-p);
-                for (auto i:f) normals[i]+=n;
-            }
-            for (auto& n:normals) n=cv::normalize(n);
-            recolored=paint(vertices,normals);
+            recolored=paint(vertices,normals());
         }
-        uint32_t used=0;
-        std::vector<uint32_t> index(vertices.size(),UINT32_MAX);
-        for (uint32_t i=0;i<vertices.size();++i) if (counts[root(i)]>=minimum) index[i]=used++;
+        // Rounding to float must not leave empty faces.
+        std::erase_if(faces,[&](const Face& f) {
+            std::array<V,3> p;
+            for (int a=0;a<3;++a) for (int j=0;j<3;++j) p[a][j]=float(vertices[f[a]].p[j]*step);
+            const V n=(p[1]-p[0]).cross(p[2]-p[0]);
+            return !(n.dot(n)>0);
+        });
         static_assert(std::endian::native==std::endian::little);
         std::ofstream stream(path,std::ios::binary);
         stream.exceptions(std::ios::failbit|std::ios::badbit);
-        stream<<"ply\nformat binary_little_endian 1.0\nelement vertex "<<used
+        stream<<"ply\nformat binary_little_endian 1.0\nelement vertex "<<vertices.size()
               <<"\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\n"
               <<"element face "<<faces.size()<<"\nproperty list uchar int vertex_indices\nend_header\n";
-        for (size_t i=0;i<vertices.size();++i) if (index[i]!=UINT32_MAX) {
-            auto& v=vertices[i];
+        for (const auto& v:vertices) {
             for (int j=0;j<3;++j) {
                 const float x=float(v.p[j]*step);
                 if (!std::isfinite(x)) throw std::runtime_error("Mesh coordinate overflow");
@@ -243,10 +393,10 @@ struct Mesh {
         }
         for (auto f:faces) {
             stream.put(3);
-            for (auto i:f) stream.write(reinterpret_cast<const char*>(&index[i]),4);
+            for (auto i:f) stream.write(reinterpret_cast<const char*>(&i),4);
         }
         stream.close();
-        return {used,faces.size(),size_t(components),step,recolored};
+        return {vertices.size(),faces.size(),size_t(components),step,recolored};
     }
 };
 int offset(int x,int y,int z) { return (x*width+y)*width+z; }
@@ -343,7 +493,7 @@ void save(const fs::path& file,const std::vector<float>& values,uint64_t key) {
     fs::rename(temp,file);
 }
 MeshReport tsdf(const Blocks& blocks,const std::vector<Sample>& samples,double step,const MeshOptions& options,
-                const fs::path& path,const Painter& paint,const DepthInput& input) {
+                const fs::path& path,const Painter& paint,const Refiner& refine,const DepthInput& input) {
     Mesh mesh;
     std::vector<Node> grid(volume);
     fs::path cache;
@@ -398,16 +548,36 @@ MeshReport tsdf(const Blocks& blocks,const std::vector<Sample>& samples,double s
             contour(mesh,grid.data(),key);
         }
     }
-    auto report=mesh.write(step,options,path,paint);
+    auto report=mesh.write(step,options,path,paint,refine);
     report.batches=batches; report.reused=reused;
     return report;
 }
 }
 
 MeshReport extract(const std::vector<Sample>& samples,double voxel,const MeshOptions& options,const fs::path& path,
-                   const Painter& paint,const DepthInput& input) {
+                   const Painter& paint,const Refiner& refine,const Judge& empty,const DepthInput& input) {
     const bool adaptive=options.adaptive;
     const double radius=options.multiscale?10.:(options.tsdf?2.:(adaptive?7.5:5.));
+    if (options.poisson) {
+        std::vector<V> points;
+        points.reserve(samples.size());
+        for (const auto& s:samples) points.push_back(s.point);
+        const auto support=empty(points);
+        std::vector<Sample> kept;
+        for (size_t i=0;i<samples.size();++i) if (support[i]>0) {
+            kept.push_back(samples[i]);
+            kept.back().support=support[i];
+        }
+        Mesh mesh;
+        poisson(kept,mesh.vertices,mesh.faces);
+        mesh.trim(kept,input.removed,options.holes,empty);
+        double length=0;
+        size_t edges=0;
+        for (size_t i=0;i<mesh.faces.size();i+=16,++edges)
+            length+=cv::norm(mesh.vertices[mesh.faces[i][0]].p-mesh.vertices[mesh.faces[i][1]].p);
+        if (edges) mesh.edge=length/edges;
+        return mesh.write(voxel,options,path,paint,refine);
+    }
     // Accumulate the same samples in the same order on shared boundaries.
     Blocks blocks;
     for (uint32_t i=0;i<samples.size();++i) {
@@ -418,7 +588,7 @@ MeshReport extract(const std::vector<Sample>& samples,double voxel,const MeshOpt
             for (int z=low(2);z<=high(2);++z) blocks[{x,y,z}].push_back(i);
         if (blocks.size()>500000) throw std::runtime_error("Too many mesh blocks; increase --voxel");
     }
-    if (options.tsdf) return tsdf(blocks,samples,voxel,options,path,paint,input);
+    if (options.tsdf) return tsdf(blocks,samples,voxel,options,path,paint,refine,input);
     Mesh mesh;
     std::vector<Node> grid(width*width*width);
     std::vector<Node> detail(adaptive?grid.size():0),broad(detail.size());
@@ -466,6 +636,6 @@ MeshReport extract(const std::vector<Sample>& samples,double voxel,const MeshOpt
         }
         contour(mesh,grid.data(),{ox,oy,oz});
     }
-    return mesh.write(voxel,options,path,paint);
+    return mesh.write(voxel,options,path,paint,refine);
 }
 }

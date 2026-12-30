@@ -87,6 +87,13 @@ fs::path surfaceFrom(Document& job,Images p,fs::path poses,fs::path dense,fs::pa
     surface.adaptive=mq==1 || mq==2;
     surface.relief=mq==2;
     surface.tsdf=mq==3;
+    surface.poisson=mq==4;
+    const int fine=cfg.value("meshDetail",1);
+    surface.coarseness=fine==0?1.8:fine==2?.7:1;
+    surface.refine=cfg.value("refine",0);
+    surface.holes=cfg.value("holes",1);
+    const auto limit=cfg.value("maxFaces",size_t(0));
+    if (mq==4 || limit) surface.maxFaces=limit?std::min<size_t>(limit,2500000):2500000;
     surface.denoise=cfg.value("denoise",true);
     surface.photoColors=cfg.value("photoColors",true);
     surface.minFaces=std::max<size_t>(1,cfg.value("minFaces",500u));
@@ -99,7 +106,7 @@ fs::path surfaceFrom(Document& job,Images p,fs::path poses,fs::path dense,fs::pa
     if (goal==5) return run;
     stage=6;
     const size_t texSize=cfg.value("texture",2048);
-    textureMesh(*p,poses,dense,run/"mesh",run/"export",texSize,stage.work(6));
+    textureMesh(*p,poses,dense,run/"mesh",run/"export",texSize,stage.work(6),cfg.value("reduceGlare",false));
     job.checkpoint(6,p,run);
     job.trimScratch(run/"export/model.glb");
     return run;
@@ -334,17 +341,19 @@ int main(int argc,char** argv) try {
         try {return size_t(std::stoull(digits));} catch (...) {return fallback;}
     };
     auto readQuality=[&]() -> Json {
-        const int tex[]{1024,2048,4096};
+        const int tex[]{1024,2048,4096,8192},methods[]{4,1,2,3,0};
         return {{"match",ui->get_q_match()},{"pairMode",ui->get_q_pair_mode()},
                 {"refineFocal",ui->get_q_refine_focal()},{"tableSolver",ui->get_q_table_solver()},
                 {"maxFeatures",parseLimit(ui->get_q_max_features(),0)},
                 {"sparseLimit",parseLimit(ui->get_q_sparse_limit(),0)},
                 {"depth",ui->get_q_depth()},
                 {"denseLimit",parseLimit(ui->get_q_dense_limit(),0)},
-                {"mesh",ui->get_q_mesh()},{"denoise",ui->get_q_denoise()},
+                {"mesh",methods[std::clamp(ui->get_q_mesh(),0,4)]},{"meshDetail",ui->get_q_mesh_detail()},
+                {"refine",ui->get_q_refine()},{"holes",ui->get_q_holes()},{"maxFaces",parseLimit(ui->get_q_max_faces(),0)},
+                {"denoise",ui->get_q_denoise()},
                 {"photoColors",ui->get_q_photo_colors()},
                 {"minFaces",std::max<size_t>(1,parseLimit(ui->get_q_min_faces(),500))},
-                {"texture",tex[std::clamp(ui->get_q_texture(),0,2)]}};
+                {"texture",tex[std::clamp(ui->get_q_texture(),0,3)]},{"reduceGlare",ui->get_q_reduce_glare()}};
     };
     auto applyQuality=[&](const Json& q) {
         ui->set_q_match(q.value("match",1));
@@ -355,12 +364,20 @@ int main(int argc,char** argv) try {
         ui->set_q_sparse_limit(Text(std::to_string(q.value("sparseLimit",size_t(0)))));
         ui->set_q_depth(q.value("depth",2));
         ui->set_q_dense_limit(Text(std::to_string(q.value("denseLimit",size_t(0)))));
-        ui->set_q_mesh(q.value("mesh",1));
+        // Projects saved before these options existed keep their finished surfaces.
+        const bool older=q.contains("mesh") && !q.contains("refine");
+        const int order[]{4,1,2,3,0};
+        ui->set_q_mesh(order[std::clamp(q.value("mesh",4),0,4)]);
+        ui->set_q_mesh_detail(q.value("meshDetail",1));
+        ui->set_q_refine(q.value("refine",older?0:1));
+        ui->set_q_holes(q.value("holes",1));
+        ui->set_q_max_faces(Text(std::to_string(q.value("maxFaces",size_t(older?0:1000000)))));
         ui->set_q_denoise(q.value("denoise",true));
         ui->set_q_photo_colors(q.value("photoColors",true));
         ui->set_q_min_faces(Text(std::to_string(q.value("minFaces",size_t(500)))));
-        int tex=q.value("texture",2048);
-        ui->set_q_texture(tex<=1024?0:tex>=4096?2:1);
+        ui->set_q_reduce_glare(q.value("reduceGlare",false));
+        int tex=q.value("texture",older?2048:4096);
+        ui->set_q_texture(tex<=1024?0:tex<=2048?1:tex<=4096?2:3);
     };
     auto runParameters=[&](const Json& q,size_t count) -> Json {
         const int match=q.at("match"),pairs=q.at("pairMode"),depth=q.at("depth");
@@ -371,13 +388,14 @@ int main(int argc,char** argv) try {
                 {"refineFocal",q.at("refineFocal")},{"tableSolver",q.at("tableSolver")},
                 {"maxFeatures",q.at("maxFeatures")},{"sparseLimit",q.at("sparseLimit")},
                 {"detail",depth>=2},{"patchmatch",depth>=1},{"shadows",depth>=1},{"denseLimit",q.at("denseLimit")},
-                {"meshQuality",q.at("mesh")},{"denoise",q.at("denoise")},{"photoColors",q.at("photoColors")},
-                {"minFaces",q.at("minFaces")},{"texture",q.at("texture")}};
+                {"meshQuality",q.at("mesh")},{"meshDetail",q.at("meshDetail")},{"refine",q.at("refine")},
+                {"holes",q.at("holes")},{"maxFaces",q.at("maxFaces")},{"denoise",q.at("denoise")},{"photoColors",q.at("photoColors")},
+                {"minFaces",q.at("minFaces")},{"texture",q.at("texture")},{"reduceGlare",q.at("reduceGlare")}};
     };
     static const std::vector<std::pair<int,const char*>> parameterStages{
         {1,"pairWindow"},{1,"thorough"},{1,"refineFocal"},{1,"tableSolver"},{1,"maxFeatures"},{2,"sparseLimit"},
         {3,"detail"},{3,"patchmatch"},{3,"shadows"},{4,"denseLimit"},
-        {5,"meshQuality"},{5,"denoise"},{5,"photoColors"},{5,"minFaces"},{6,"texture"}};
+        {5,"meshQuality"},{5,"meshDetail"},{5,"refine"},{5,"holes"},{5,"maxFaces"},{5,"denoise"},{5,"photoColors"},{5,"minFaces"},{6,"texture"},{6,"reduceGlare"}};
     // Completed stages of a run that still match the chosen parameters.
     auto usable=[&](const Json& run) -> int {
         const int completed=run.value("stage",0);
@@ -386,7 +404,7 @@ int main(int argc,char** argv) try {
         // Values used before each parameter was recorded.
         const Json old{{"pairWindow",5},{"thorough",run.value("pairWindow",5)==0},{"refineFocal",false},{"tableSolver",0},
             {"maxFeatures",0},{"sparseLimit",0},{"detail",true},{"patchmatch",true},{"shadows",true},{"denseLimit",0},
-            {"meshQuality",1},{"denoise",true},{"photoColors",true},{"minFaces",500},{"texture",2048}};
+            {"meshQuality",1},{"meshDetail",1},{"refine",0},{"holes",1},{"maxFaces",0},{"denoise",true},{"photoColors",true},{"minFaces",500},{"texture",2048},{"reduceGlare",false}};
         for (auto [step,key]:parameterStages) {
             if (step>completed) break;
             if (run.contains("source") && step<5) continue;
@@ -402,6 +420,18 @@ int main(int argc,char** argv) try {
     ui->on_quality_ok([&]{
         doc.quality=readQuality();
         applyQuality(doc.quality);
+        refreshSteps=true;
+    });
+    ui->on_quality_profile([&](int profile){
+        auto q=readQuality();
+        q["match"]=profile==2?2:profile==1?1:0;
+        q["depth"]=profile==0?1:2;
+        q["mesh"]=4;q["meshDetail"]=profile==0?0:1;q["refine"]=profile;q["holes"]=1;
+        q["denoise"]=true;q["photoColors"]=true;
+        q["maxFaces"]=profile==0?300000:profile==1?1000000:2500000;
+        q["texture"]=profile==0?2048:profile==1?4096:8192;
+        doc.quality=q;
+        applyQuality(q);
         refreshSteps=true;
     });
     ui->on_quality_cancel([&]{

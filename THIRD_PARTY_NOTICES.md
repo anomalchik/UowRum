@@ -12,6 +12,8 @@ Pinned sources and SHA-256 digests: `cmake/Dependencies.cmake`. License files be
 | OpenCV | 4.12.0 (Windows script) | Apache-2.0, `.tools/opencv-4.12.0/LICENSE` relative to repository root |
 | ncnn with bundled glslang | 20261020, built from source by `tools/ncnn.ps1` | `.tools/ncnn-20261020/LICENSE.txt` (BSD-3-Clause), `.tools/ncnn-20261020/glslang/LICENSE.txt` |
 | IS-Net general use weights (optional, separate download) | [xuebinqin/DIS](https://github.com/xuebinqin/DIS), ONNX export from [rembg v0.0.0](https://github.com/danielgatis/rembg/releases/tag/v0.0.0), converted with pnnx 20261020 and `tools/pack_model.py` | Apache-2.0 |
+| PoissonRecon | 18.76, commit `e4e4698`, pinned in `cmake/Dependencies.cmake` | MIT, `LICENSE` |
+| meshoptimizer | 1.3, pinned in `cmake/Dependencies.cmake` | MIT, `LICENSE.md` |
 | Slint (optional desktop) | 1.19.1, `tools/windows.ps1` pins the Windows SDK | `.tools/slint/licenses/LICENSE.md` and `THIRDPARTY.md`, relative to repository root. [Licensing options and attribution terms](https://github.com/slint-ui/slint/blob/v1.19.1/LICENSE.md). The viewer displays “Made with Slint”. |
 
 `tools/opencv.ps1` pins the OpenCV archive and adds an explicit `<iterator>` include to the local `stereo_geom.cpp` for libc++ compatibility. For system OpenCV packages retain the supplied notices for their components.

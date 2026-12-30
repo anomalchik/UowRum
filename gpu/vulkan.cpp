@@ -243,7 +243,7 @@ std::vector<uint32_t> renderPreview(const PreviewMesh& mesh,uint32_t w,uint32_t 
         throw std::runtime_error("Expected normalized preview coordinates");
     static_assert(sizeof(PreviewVertex)==16);
     const auto side=mesh.side;
-    if (side && (side>4096 || mesh.uv.size()!=n || mesh.texture.size()!=size_t(side)*side))
+    if (side && (side>8192 || mesh.uv.size()!=n || mesh.texture.size()!=size_t(side)*side))
         throw std::invalid_argument("Invalid preview atlas");
     const size_t offset=12+4*n+3*m,bytes=4*(offset+w*h+(side?2*n+side*side:0));
     std::lock_guard lock(dispatchGuard);

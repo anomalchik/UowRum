@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(UowRum VERSION 0.6.1 LANGUAGES C CXX)
+project(UowRum VERSION 0.7.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -43,9 +43,11 @@ target_link_libraries(ur_gpu PRIVATE ur_volk)
 find_package(OpenCV 4.8 REQUIRED COMPONENTS core imgproc features2d calib3d)
 ur_library(ur_vision vision/matching.cpp vision/sfm.cpp vision/bundle.cpp vision/turntable.cpp)
 target_link_libraries(ur_vision PUBLIC ur_core PRIVATE ${OpenCV_LIBS})
-ur_library(ur_pipeline vision/pair_report.cpp vision/align.cpp vision/background.cpp vision/calibrate.cpp vision/depth.cpp vision/surface.cpp vision/texture.cpp)
+ur_library(ur_pipeline vision/pair_report.cpp vision/align.cpp vision/background.cpp vision/calibrate.cpp vision/depth.cpp vision/surface.cpp vision/refine.cpp vision/poisson.cpp vision/texture.cpp)
+target_include_directories(ur_pipeline SYSTEM PRIVATE "${poisson_SOURCE_DIR}/Src" $<$<BOOL:${MINGW}>:${CMAKE_CURRENT_SOURCE_DIR}/cmake/mingw>)
+set_source_files_properties(vision/poisson.cpp PROPERTIES COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O3;-Wno-unused-parameter>")
 target_include_directories(ur_pipeline SYSTEM PRIVATE "${json_SOURCE_DIR}/single_include")
-target_link_libraries(ur_pipeline PUBLIC ur_vision PRIVATE ur_gpu ur_io ur_xatlas ${OpenCV_LIBS})
+target_link_libraries(ur_pipeline PUBLIC ur_vision PRIVATE ur_gpu ur_io ur_xatlas ur_meshopt ${OpenCV_LIBS})
 find_package(ncnn CONFIG REQUIRED)
 ur_library(ur_neural vision/segment.cpp)
 target_link_libraries(ur_neural PUBLIC ur_core PRIVATE ur_io ncnn ${OpenCV_LIBS})
@@ -158,6 +160,10 @@ if(NOT ANDROID)
         add_test(NAME texture_cli COMMAND "${Python3_EXECUTABLE}"
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/texture_cli.py" "$<TARGET_FILE:uowrum>")
         if(NOT numpy_missing)
+          add_test(NAME glare_cli COMMAND "${Python3_EXECUTABLE}"
+                   "${CMAKE_CURRENT_SOURCE_DIR}/tests/glare_cli.py" "$<TARGET_FILE:uowrum>")
+          add_test(NAME refine_cli COMMAND "${Python3_EXECUTABLE}"
+                   "${CMAKE_CURRENT_SOURCE_DIR}/tests/refine_cli.py" "$<TARGET_FILE:uowrum>")
           add_test(NAME table_solver COMMAND "${Python3_EXECUTABLE}"
                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/table_solver.py" "$<TARGET_FILE:uowrum>")
           add_test(NAME background_cli COMMAND "${Python3_EXECUTABLE}"

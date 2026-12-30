@@ -1,7 +1,7 @@
 #include <uowrum/depth.hpp>
 #include <uowrum/io.hpp>
 #include "scene.hpp"
-#include "surface.hpp"
+#include "refine.hpp"
 #include "texture.hpp"
 #include <opencv2/imgproc.hpp>
 #include <nlohmann/json.hpp>
@@ -805,9 +805,9 @@ struct GapIndex {
 }
 
 TextureReport textureMesh(const Project& project,const fs::path& alignment,const fs::path& dense,
-                          const fs::path& mesh,const fs::path& out,size_t resolution,Progress progress) {
-    if (resolution<256 || resolution>4096 || !std::has_single_bit(resolution) || fs::exists(out))
-        throw std::invalid_argument("Choose a new directory and a power of two from 256 to 4096");
+                          const fs::path& mesh,const fs::path& out,size_t resolution,Progress progress,bool reduceGlare) {
+    if (resolution<256 || resolution>8192 || !std::has_single_bit(resolution) || fs::exists(out))
+        throw std::invalid_argument("Choose a new directory and a power of two from 256 to 8192");
     std::ifstream cameras(alignment/"cameras.json"),summary(dense/"dense.json");
     const auto meta=Json::parse(summary);
     if (meta.at("schema")!=1) throw std::runtime_error("Invalid dense report");
@@ -818,7 +818,7 @@ TextureReport textureMesh(const Project& project,const fs::path& alignment,const
         auto z=readDepth(dense/("frame-"+std::to_string(i+1))/"depth.pfm",cams[i].k.size);
         for (auto d:z) if (!(d>=0 && std::isfinite(d))) throw std::runtime_error("Invalid depth map");
         return z;
-    },meta.value("use_masks",false),mesh,out,uint32_t(resolution),progress);
+    },meta.value("use_masks",false),mesh,out,uint32_t(resolution),reduceGlare,progress);
 }
 
 MeshReport reconstructMesh(const Project& project,const fs::path& alignment,const fs::path& dense,
@@ -851,6 +851,9 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
         for (auto d:z) if (!(d>=0 && std::isfinite(d))) throw std::runtime_error("Invalid depth map");
         return z;
     };
+    if (options.poisson && (options.adaptive || options.tsdf)) throw std::invalid_argument("Use --poisson without --adaptive or --tsdf");
+    if (options.holes<0 || options.holes>2) throw std::invalid_argument("Invalid hole option");
+    if (options.refine<0 || options.refine>2) throw std::invalid_argument("Invalid refinement level");
     double step=options.voxel;
     const auto& progress=options.progress;
     if (step==0) {
@@ -865,10 +868,10 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
         }
         if (scales.empty()) throw std::runtime_error("No depth support");
         std::sort(scales.begin(),scales.end());
-        step=2.5*scales[scales.size()/2];
+        step=2.5*options.coarseness*scales[scales.size()/2];
     }
     if (!(step>0 && std::isfinite(step))) throw std::runtime_error("Invalid mesh scale");
-    std::vector<surface::Sample> samples;
+    std::vector<surface::Sample> samples,cleared;
     {
         std::unordered_map<Cell,size_t,CellHash> bins;
         std::string row;
@@ -876,7 +879,10 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
             if (i%8192==0) progress(.05+.15*i/count);
             V rgb;
             const auto p=readVertex(input,row,&rgb);
-            if (!options.excluded.empty() && options.excluded[i]) continue;
+            if (!options.excluded.empty() && options.excluded[i]) {
+                if (options.poisson) { cleared.emplace_back().point=p/step; }
+                continue;
+            }
             Cell key;
             for (int j=0;j<3;++j) {
                 if (!(std::abs(p[j]/step)<1e7)) throw std::runtime_error("Mesh grid extent exceeded");
@@ -893,7 +899,7 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
         if (std::getline(input,row) || !input.eof()) throw std::runtime_error("Unexpected dense cloud data");
     }
     for (auto& s:samples) { s.point/=double(s.count); s.color/=double(s.count); }
-    surface::DepthInput inputMaps{cams,maps,depths};
+    surface::DepthInput inputMaps{cams,maps,depths,std::move(cleared)};
     size_t oriented=0;
     for (auto i:maps) {
         auto z=depths(i);
@@ -968,14 +974,60 @@ MeshReport reconstructMesh(const Project& project,const fs::path& alignment,cons
             inputMaps.update(s.direction.val,sizeof(s.direction.val));
         }
     }
-    const auto result=surface::extract(samples,step,options,out/"mesh.ply",paint,inputMaps);
+    const surface::Judge empty=[&](const std::vector<V>& points) {
+        std::vector<Votes> votes(points.size());
+        std::vector<uint16_t> exact(points.size());
+        std::vector<uint16_t> seen(points.size()),miss(points.size());
+        const bool masks=meta.value("use_masks",false);
+        for (auto i:maps) {
+            const auto z=depths(i);
+            const auto& c=cams[i];
+            cv::Mat mask;
+            if (masks) {
+                const auto& view=project.views[i];
+                auto raw=loadMask(view);
+                cv::resize(cv::Mat(int(view.size.height),int(view.size.width),CV_8U,raw.data()),mask,
+                           cv::Size(int(c.k.size.width),int(c.k.size.height)),0,0,cv::INTER_AREA);
+                cv::dilate(mask,mask,cv::Mat(),cv::Point(-1,-1),2);
+            }
+            surface::parallel(points.size(),[&](size_t j) {
+                const V p=points[j]*step;
+                vote(c,z,p,votes[j]);
+                const V q=c.r*p+c.t;
+                if (!(q[2]>0)) return;
+                const double x=c.k.fx*q[0]/q[2]+c.k.cx+.5,y=c.k.fy*q[1]/q[2]+c.k.cy+.5;
+                if (!(x>=0 && y>=0 && x<c.k.size.width && y<c.k.size.height)) return;
+                const auto cell=size_t(y)*c.k.size.width+size_t(x);
+                exact[j]+=std::abs(z[cell]-q[2])<=.003*q[2];
+                if (!masks) return;
+                ++seen[j];
+                miss[j]+=mask.at<uint8_t>(int(y),int(x))<128;
+            });
+        }
+        // Several photos must agree: a single mask or depth map can be wrong.
+        std::vector<float> result(points.size());
+        for (size_t j=0;j<points.size();++j) {
+            const bool wrong=(votes[j].conflict>=2 && votes[j].conflict>=votes[j].agree) ||
+                             (miss[j]>=2 && miss[j]*5>=seen[j]);
+            result[j]=wrong?0:std::clamp((exact[j]-1.f)/6,.05f,1.f);
+        }
+        return result;
+    };
+    surface::Refiner refine;
+    if (options.refine) refine=[&,inner=surface::Refiner{}](const auto& vertices,const auto& normals,double range,bool fine,
+                                                            double fraction,auto& offset,auto& trust) mutable {
+        if (!inner) inner=surface::makeRefiner(project,cams,maps,depths,meta.value("use_masks",false),step,
+                                               options.refine>1?3072:2048,progress.range(.5,.8));
+        inner(vertices,normals,range,fine,fraction,offset,trust);
+    };
+    const auto result=surface::extract(samples,step,options,out/"mesh.ply",paint,refine,empty,inputMaps);
     progress(1);
     auto report=outputFile(out/"mesh.json");
     report<<Json{{"schema",1},{"points",count-removed},{"excluded",removed},{"samples",samples.size()},{"maps",maps.size()},
         {"verified_poses",verified},{"voxel",step},{"min_faces",options.minFaces},
         {"vertices",result.vertices},{"faces",result.faces},{"components",result.components},
         {"photo_colors",options.photoColors},{"recolored",result.recolored},
-        {"relief",options.relief},
+        {"relief",options.relief},{"refine",options.refine},{"poisson",options.poisson},{"holes",options.holes},{"max_faces",options.maxFaces},
         {"multiscale",options.multiscale},
         {"tsdf",options.tsdf},{"batches",result.batches},{"reused_batches",result.reused},
         {"refined",bool(options.refined)},{"adaptive",options.adaptive},{"denoise",options.denoise}}.dump(2)<<'\n';

@@ -1,8 +1,10 @@
 #include "texture.hpp"
+#include "surface.hpp"
 #include <uowrum/preview.hpp>
 #include <uowrum/io.hpp>
 #include <xatlas.h>
 #include <nlohmann/json.hpp>
+#include <opencv2/imgproc.hpp>
 #include <algorithm>
 #include <bit>
 #include <charconv>
@@ -65,8 +67,8 @@ Geometry load(const fs::path& dir,std::optional<size_t> maps) {
     }
     for (auto& p:g.points) {
         const double length=cv::norm(p.normal);
-        if (!(length>0)) throw std::runtime_error("Undefined vertex normal");
-        p.normal*=1./length;
+        // Two opposite faces of a thin fold cancel out; any direction will do.
+        p.normal=length>0?p.normal*(1./length):V(0,0,1);
     }
     return g;
 }
@@ -83,33 +85,80 @@ Layout unwrap(const Geometry& g,uint32_t size,Progress progress) {
         (*static_cast<Progress*>(data))(std::lerp(boundary[i],boundary[i+1],percent/100.));
         return true;
     },&progress);
-    xatlas::MeshDecl d;
-    d.vertexCount=uint32_t(g.points.size());
-    d.vertexPositionData=g.points.front().position.val;
-    d.vertexPositionStride=sizeof(Point);
-    d.indexCount=uint32_t(g.faces.size()*3);
-    d.indexData=g.faces.data();
-    d.indexFormat=xatlas::IndexFormat::UInt32;
-    d.epsilon=0;
-    if (xatlas::AddMesh(atlas.get(),d)!=xatlas::AddMeshError::Success)
-        throw std::runtime_error("Cannot create UV charts");
+    // Chart growth slows down sharply with mesh size. Split large meshes in space:
+    // xatlas also processes separate parts in parallel.
+    constexpr size_t part=30000;
+    std::vector<uint32_t> order(g.faces.size());
+    std::iota(order.begin(),order.end(),0u);
+    struct Range { size_t begin,end; };
+    std::vector<Range> open{{0,order.size()}},parts;
+    while (!open.empty()) {
+        const auto r=open.back();
+        open.pop_back();
+        if (r.end-r.begin<=part*2) { parts.push_back(r); continue; }
+        auto corner=[&](uint32_t f){return g.points[g.faces[f][0]].position;};
+        cv::Vec3f lo=corner(order[r.begin]),hi=lo;
+        for (size_t i=r.begin;i<r.end;++i) for (int j=0;j<3;++j) {
+            const float x=corner(order[i])[j];
+            lo[j]=std::min(lo[j],x); hi[j]=std::max(hi[j],x);
+        }
+        const auto size3=hi-lo;
+        const int axis=int(std::max_element(size3.val,size3.val+3)-size3.val);
+        const size_t mid=(r.begin+r.end)/2;
+        std::nth_element(order.begin()+r.begin,order.begin()+mid,order.begin()+r.end,
+                         [&](auto a,auto b){return corner(a)[axis]<corner(b)[axis];});
+        open.push_back({r.begin,mid}); open.push_back({mid,r.end});
+    }
+    std::vector<uint32_t> local(g.points.size(),UINT32_MAX);
+    std::vector<std::vector<uint32_t>> sources;
+    for (auto& r:parts) {
+        // Keep the original order inside a part.
+        std::sort(order.begin()+r.begin,order.begin()+r.end);
+        std::vector<uint32_t> source,indices;
+        std::vector<cv::Vec3f> positions;
+        for (size_t i=r.begin;i<r.end;++i) for (auto v:g.faces[order[i]]) {
+            if (local[v]==UINT32_MAX) {
+                local[v]=uint32_t(source.size());
+                source.push_back(v);
+                positions.push_back(g.points[v].position);
+            }
+            indices.push_back(local[v]);
+        }
+        for (auto v:source) local[v]=UINT32_MAX;
+        xatlas::MeshDecl d;
+        d.vertexCount=uint32_t(positions.size());
+        d.vertexPositionData=positions.front().val;
+        d.vertexPositionStride=sizeof(cv::Vec3f);
+        d.indexCount=uint32_t(indices.size());
+        d.indexData=indices.data();
+        d.indexFormat=xatlas::IndexFormat::UInt32;
+        d.epsilon=0;
+        if (xatlas::AddMesh(atlas.get(),d,uint32_t(parts.size()))!=xatlas::AddMeshError::Success)
+            throw std::runtime_error("Cannot create UV charts");
+        sources.push_back(std::move(source));
+    }
     xatlas::PackOptions pack;
     pack.resolution=size;
     pack.padding=4;
     xatlas::Generate(atlas.get(),{},pack);
-    if (atlas->atlasCount!=1 || !atlas->width || !atlas->height || atlas->meshCount!=1)
+    if (atlas->atlasCount!=1 || !atlas->width || !atlas->height || atlas->meshCount!=parts.size())
         throw std::runtime_error("Expected a single UV atlas");
-    auto& mesh=atlas->meshes[0];
-    if (mesh.indexCount!=d.indexCount) throw std::runtime_error("Missing UV triangles");
     Layout out;
     out.charts=atlas->chartCount;
-    out.indices.assign(mesh.indexArray,mesh.indexArray+mesh.indexCount);
-    for (uint32_t j=0;j<mesh.vertexCount;++j) {
-        auto& v=mesh.vertexArray[j];
-        UV uv(double(v.uv[0])/atlas->width,double(v.uv[1])/atlas->height);
-        if (v.xref>=g.points.size() || !(uv[0]>=0 && uv[0]<=1 && uv[1]>=0 && uv[1]<=1))
-            throw std::runtime_error("Invalid UV vertex");
-        out.uv.push_back(uv); out.original.push_back(v.xref);
+    out.indices.resize(3*g.faces.size());
+    for (size_t m=0;m<parts.size();++m) {
+        const auto& mesh=atlas->meshes[m];
+        const auto& r=parts[m];
+        if (mesh.indexCount!=3*(r.end-r.begin)) throw std::runtime_error("Missing UV triangles");
+        const auto first=uint32_t(out.uv.size());
+        for (uint32_t j=0;j<mesh.indexCount;++j) out.indices[3*order[r.begin+j/3]+j%3]=first+mesh.indexArray[j];
+        for (uint32_t j=0;j<mesh.vertexCount;++j) {
+            auto& v=mesh.vertexArray[j];
+            UV uv(double(v.uv[0])/atlas->width,double(v.uv[1])/atlas->height);
+            if (v.xref>=sources[m].size() || !(uv[0]>=0 && uv[0]<=1 && uv[1]>=0 && uv[1]<=1))
+                throw std::runtime_error("Invalid UV vertex");
+            out.uv.push_back(uv); out.original.push_back(sources[m][v.xref]);
+        }
     }
     for (size_t j=0;j<out.indices.size();++j)
         if (out.original.at(out.indices[j])!=g.faces[j/3][j%3])
@@ -118,37 +167,167 @@ Layout unwrap(const Geometry& g,uint32_t size,Progress progress) {
 }
 struct Pick { double score{}; size_t view{}; };
 using Picks=std::array<Pick,3>;
-std::vector<Picks> select(const Geometry& g,const std::vector<Camera>& cams,
-                          const std::vector<size_t>& maps,const DepthReader& depths,Progress progress) {
-    std::vector<Picks> choices(g.points.size());
+double linear(double byte) {
+    const double s=byte/255;
+    return s<=.04045?s/12.92:std::pow((s+.055)/1.055,2.4);
+}
+const std::array<float,256>& linearTable() {
+    static const auto table=[] {
+        std::array<float,256> lut;
+        for (int j=0;j<256;++j) lut[j]=float(linear(j));
+        return lut;
+    }();
+    return table;
+}
+// The overall tone of a photo without fine detail, in linear light. Background is left out.
+cv::Mat toneOf(const View& view,const ImageData& image,Size size,const std::vector<float>& depth,cv::Mat* small=nullptr,cv::Mat* smallMask=nullptr) {
+    cv::Mat rgb,mask;
+    const cv::Size target(int(size.width),int(size.height));
+    cv::resize(cv::Mat(int(view.size.height),int(view.size.width),CV_8UC3,const_cast<uint8_t*>(image.rgb.data())),rgb,target,0,0,cv::INTER_AREA);
+    if (!image.mask.empty()) cv::resize(cv::Mat(int(view.size.height),int(view.size.width),CV_8U,const_cast<uint8_t*>(image.mask.data())),mask,target,0,0,cv::INTER_AREA);
+    const auto& lut=linearTable();
+    cv::Mat tone(target,CV_32FC3),weight(target,CV_32F);
+    for (size_t j=0;j<rgb.total();++j) {
+        const auto c=reinterpret_cast<const cv::Vec3b*>(rgb.data)[j];
+        const float w=depth[j]>0 && (mask.empty() || mask.data[j]>=128);
+        reinterpret_cast<cv::Vec3f*>(tone.data)[j]=cv::Vec3f(lut[c[0]],lut[c[1]],lut[c[2]])*w;
+        reinterpret_cast<float*>(weight.data)[j]=w;
+    }
+    if (small) *small=rgb;
+    if (smallMask) *smallMask=mask;
+    const double sigma=std::max(size.width,size.height)/130.;
+    cv::GaussianBlur(tone,tone,{},sigma);
+    cv::GaussianBlur(weight,weight,{},sigma);
+    for (size_t j=0;j<tone.total();++j)
+        reinterpret_cast<cv::Vec3f*>(tone.data)[j]*=1/std::max(1e-4f,reinterpret_cast<float*>(weight.data)[j]);
+    return tone;
+}
+struct Blend {
+    std::vector<Picks> picks;     // photos supplying fine detail
+    std::vector<cv::Vec3f> tone;  // common tone averaged over many photos
+    std::vector<cv::Vec3f> correction; // common tone minus the tone of the detail photos
+    std::vector<uint8_t> known;
+    std::vector<float> gain;      // logarithm of relative photo brightness
+};
+// Fine detail comes from the best photos and the tone from many, so a change of the best
+// photo leaves no visible patch. A highlight moves with the camera, paint does not:
+// with reduceGlare, avoid photos where a vertex is well above its typical brightness.
+Blend select(const Project& project,const Geometry& g,const std::vector<Camera>& cams,const std::vector<size_t>& maps,
+             const DepthReader& depths,bool masks,bool reduceGlare,TextureReport& report,Progress progress) {
+    constexpr size_t limit=10,enough=4;
+    struct Seen { float score{},light{}; cv::Vec3f tone{}; uint32_t view{}; };
+    std::vector<std::array<Seen,limit>> seen(g.points.size());
+    const auto& lut=linearTable();
     size_t processed=0;
     for (size_t i:maps) {
-        auto& cam=cams[i];
+        const auto& cam=cams[i];
         const auto& k=cam.k;
-        auto z=depths(i);
-        for (size_t j=0;j<g.points.size();++j) {
+        const int w=int(k.size.width),h=int(k.size.height);
+        const auto& view=project.views[i];
+        const auto z=depths(i);
+        cv::Mat small,mask;
+        const auto tone=toneOf(view,loadImage(view,masks),k.size,z,&small,&mask);
+        surface::parallel(g.points.size(),[&](size_t j) {
             const auto& v=g.points[j];
-            V p=cam.r*V(v.position)+cam.t;
-            if (p[2]<=0) continue;
-            double x=k.fx*p[0]/p[2]+k.cx+.5,y=k.fy*p[1]/p[2]+k.cy+.5;
-            if (!(x>=1 && x<k.size.width-1 && y>=1 && y<k.size.height-1)) continue;
-            const double error=std::abs(z[size_t(y)*k.size.width+size_t(x)]/p[2]-1.);
-            if (error>=.007) continue;
+            const V p=cam.r*V(v.position)+cam.t;
+            if (p[2]<=0) return;
+            const double x=k.fx*p[0]/p[2]+k.cx+.5,y=k.fy*p[1]/p[2]+k.cy+.5;
+            if (!(x>=1 && x<w-1 && y>=1 && y<h-1)) return;
+            const double error=std::abs(z[size_t(y)*w+size_t(x)]/p[2]-1.);
+            if (error>=.007) return;
+            if (!mask.empty() && mask.at<uint8_t>(int(y),int(x))<128) return;
             const double facing=-(cam.r*v.normal).dot(p)/cv::norm(p);
-            if (facing<=.35) continue;
-            const double s=facing*facing*k.fx/(p[2]*(1+error*error/9e-6));
-            auto& list=choices[j];
-            auto worst=std::min_element(list.begin(),list.end(),[](auto a,auto b){return a.score<b.score;});
-            if (worst->score<s) *worst={s,i};
-        }
-        progress.count(++processed,maps.size());
+            if (facing<=.35) return;
+            const float s=float(facing*facing*k.fx/(p[2]*(1+error*error/9e-6)));
+            auto& list=seen[j];
+            auto worst=std::min_element(list.begin(),list.end(),[](const auto& a,const auto& b){return a.score<b.score;});
+            if (worst->score>=s) return;
+            float sum=0;
+            for (int a=-1;a<=1;++a) for (int b=-1;b<=1;++b) {
+                const auto c=small.at<cv::Vec3b>(int(y)+a,int(x)+b);
+                sum+=.2126f*lut[c[0]]+.7152f*lut[c[1]]+.0722f*lut[c[2]];
+            }
+            *worst={s,std::log(sum/9+.004f),tone.at<cv::Vec3f>(int(y),int(x)),uint32_t(i)};
+        });
+        progress.range(0,.9).count(++processed,maps.size());
     }
-    for (auto& list:choices) {
+    Blend out;
+    auto& gain=out.gain;
+    gain.resize(cams.size());
+    auto typical=[&](const std::array<Seen,limit>& list,size_t& count) {
+        std::array<float,limit> values;
+        count=0;
+        for (const auto& a:list) if (a.score>0) values[count++]=a.light-gain[a.view];
+        if (!count) return 0.f;
+        const auto mid=values.begin()+(count-1)/2;
+        std::nth_element(values.begin(),mid,values.begin()+count);
+        return *mid;
+    };
+    // Exposure differs between photos: estimate it from the vertices they share.
+    const size_t stride=std::max<size_t>(1,g.points.size()/200000);
+    for (int pass=0;pass<8;++pass) {
+        std::vector<std::vector<float>> residual(cams.size());
+        for (size_t j=0;j<seen.size();j+=stride) {
+            size_t count;
+            const float centre=typical(seen[j],count);
+            if (count<2) continue;
+            for (const auto& a:seen[j]) if (a.score>0) residual[a.view].push_back(a.light-gain[a.view]-centre);
+        }
+        for (size_t i:maps) if (auto& r=residual[i];r.size()>=100) {
+            const auto mid=r.begin()+r.size()/2;
+            std::nth_element(r.begin(),mid,r.end());
+            gain[i]=std::clamp(gain[i]+*mid,-.7f,.7f);
+        }
+    }
+    // Keep the average exposure of the series.
+    std::vector<float> sorted;
+    for (size_t i:maps) sorted.push_back(gain[i]);
+    std::nth_element(sorted.begin(),sorted.begin()+sorted.size()/2,sorted.end());
+    for (size_t i:maps) gain[i]-=sorted[sorted.size()/2];
+    out.picks.resize(g.points.size());
+    out.tone.resize(g.points.size());
+    out.correction.resize(g.points.size());
+    out.known.resize(g.points.size());
+    for (size_t j=0;j<seen.size();++j) {
+        size_t count;
+        const float centre=typical(seen[j],count);
+        if (!count) continue;
+        bool reduced=false;
+        auto& list=out.picks[j];
+        float weight=0;
+        cv::Vec3f tone{};
+        for (const auto& a:seen[j]) if (a.score>0) {
+            double factor=1;
+            if (reduceGlare && count>=enough) {
+                const double excess=a.light-gain[a.view]-centre;
+                factor=1-.98*std::clamp((excess-.1)/.25,0.,1.);
+            }
+            reduced|=factor<.5;
+            const float share=float(a.score*factor);
+            weight+=share;
+            tone+=a.tone*(share*std::exp(-gain[a.view]));
+            auto worst=std::min_element(list.begin(),list.end(),[](auto x,auto y){return x.score<y.score;});
+            if (worst->score<share) *worst={share,a.view};
+        }
+        out.tone[j]=tone*(1/weight);
+        out.known[j]=1;
+        report.glare+=reduced;
+        report.unchecked+=reduceGlare && count<enough;
+    }
+    for (size_t j=0;j<seen.size();++j) {
+        auto& list=out.picks[j];
         double sum=0;
         for (auto& a:list) { a.score=std::pow(a.score,4); sum+=a.score; }
-        if (sum>0) for (auto& a:list) a.score/=sum;
+        if (!(sum>0)) continue;
+        out.correction[j]=out.tone[j];
+        for (auto& a:list) {
+            a.score/=sum;
+            for (const auto& b:seen[j]) if (a.score>0 && b.score>0 && b.view==a.view)
+                out.correction[j]-=b.tone*float(a.score*std::exp(-out.gain[a.view]));
+        }
     }
-    return choices;
+    progress(1);
+    return out;
 }
 template<class Fn>
 void raster(const Layout& l,size_t face,int size,Fn fn) {
@@ -164,36 +343,31 @@ void raster(const Layout& l,size_t face,int size,Fn fn) {
         if (s>=0 && t>=0 && s+t<=1) fn(y*size+x,V(1-s-t,s,t));
     }
 }
-double linear(double byte) {
-    const double s=byte/255;
-    return s<=.04045?s/12.92:std::pow((s+.055)/1.055,2.4);
-}
 uint8_t srgb(double x) {
     return cv::saturate_cast<uint8_t>(255*(x<=.0031308?12.92*x:1.055*std::pow(x,1/2.4)-.055));
 }
 struct Work { uint32_t face; cv::Vec3f weights; };
 std::vector<uint8_t> paint(const Project& project,const std::vector<Camera>& cams,
                            const std::vector<size_t>& maps,const DepthReader& depths,bool masks,
-                           const Geometry& g,const Layout& layout,int size,TextureReport& report,Progress progress) {
-    const auto picks=select(g,cams,maps,depths,progress.range(0,.2));
+                           const Geometry& g,const Layout& layout,int size,bool reduceGlare,TextureReport& report,Progress progress) {
+    const auto blend=select(project,g,cams,maps,depths,masks,reduceGlare,report,progress.range(0,.3));
     std::vector<std::vector<Work>> jobs(cams.size());
     std::vector<cv::Vec4f> accum(size*size);
     std::vector<int> owner(size*size,-1);
     for (uint32_t i=0;i<g.faces.size();++i) {
-        if (i%4096==0) progress(.2+.1*i/g.faces.size());
+        if (i%4096==0) progress(.3+.1*i/g.faces.size());
         const auto& f=g.faces[i];
         raster(layout,i,size,[&](int k,V){owner[k]=int(i);});
-        for (int j=0;j<3;++j) for (const auto& a:picks[f[j]]) if (a.score>0) {
+        for (int j=0;j<3;++j) for (const auto& a:blend.picks[f[j]]) if (a.score>0) {
             auto& list=jobs[a.view];
             if (list.empty() || list.back().face!=i) list.push_back({i,{}});
             list.back().weights[j]=float(a.score);
         }
     }
-    std::array<double,256> lut;
-    for (int j=0;j<256;++j) lut[j]=linear(j);
+    const auto& lut=linearTable();
     size_t processed=0;
     for (auto i:maps) {
-        progress(.3+.6*processed++/maps.size());
+        progress(.4+.5*processed++/maps.size());
         if (jobs[i].empty()) continue;
         const auto& view=project.views[i];
         auto image=loadImage(view,masks);
@@ -202,7 +376,10 @@ std::vector<uint8_t> paint(const Project& project,const std::vector<Camera>& cam
         const auto& k=camera.k;
         const auto native=k.resized(view.size);
         const auto [w,h]=view.size;
-        for (const auto& job:jobs[i]) {
+        const double gain=std::exp(-blend.gain[i]);
+        // Every texel belongs to one face, so faces can be painted independently.
+        surface::parallel(jobs[i].size(),[&](size_t number) {
+            const auto& job=jobs[i][number];
             const auto& f=g.faces[job.face];
             V q[3];
             for (int j=0;j<3;++j) q[j]=camera.r*V(g.points[f[j]].position)+camera.t;
@@ -223,13 +400,13 @@ std::vector<uint8_t> paint(const Project& project,const std::vector<Camera>& cam
                 if (masks && std::min({image.mask[a],image.mask[a+1],image.mask[a+w],image.mask[a+w+1]})<128) return;
                 auto& sum=accum[idx];
                 for (int j=0;j<3;++j) {
-                    auto channel=[&](size_t t){return lut[image.rgb[3*t+j]];};
+                    auto channel=[&](size_t t){return double(lut[image.rgb[3*t+j]]);};
                     auto row=[&](size_t t){return std::lerp(channel(t),channel(t+1),x-int(x));};
-                    sum[j]+=float(weight*std::lerp(row(a),row(a+w),y-int(y)));
+                    sum[j]+=float(weight*gain*std::lerp(row(a),row(a+w),y-int(y)));
                 }
                 sum[3]+=float(weight);
             });
-        }
+        });
     }
     std::vector<uint8_t> rgb(size*size*3);
     std::vector<int> boundary;
@@ -240,10 +417,15 @@ std::vector<uint8_t> paint(const Project& project,const std::vector<Camera>& cam
             ++report.texels;
             const auto sum=accum[k];
             if (sum[3]>0) ++report.photographic;
+            const auto& f=g.faces[i];
+            const bool known=blend.known[f[0]] && blend.known[f[1]] && blend.known[f[2]];
             for (int c=0;c<3;++c) {
-                double fallback=0;
-                for (int j=0;j<3;++j) fallback+=b[j]*lut[g.points[g.faces[i][j]].rgb[c]];
-                rgb[3*k+c]=srgb(sum[3]>0?sum[c]/sum[3]:fallback);
+                double value=sum[3]>0?sum[c]/sum[3]:0;
+                for (int j=0;j<3;++j) {
+                    const auto id=f[j];
+                    value+=b[j]*(sum[3]>0?blend.correction[id][c]:known?blend.tone[id][c]:lut[g.points[id].rgb[c]]);
+                }
+                rgb[3*k+c]=srgb(std::max(0.,value));
             }
             if ((k%size && owner[k-1]<0) || (k%size<size-1 && owner[k+1]<0) ||
                 (k>=size && owner[k-size]<0) || (k<size*(size-1) && owner[k+size]<0)) boundary.push_back(k);
@@ -382,11 +564,11 @@ PreviewMesh loadPreview(const fs::path& ply,bool fullCloud) {
 }
 
 TextureReport bake(const Project& project,const std::vector<Camera>& cams,const std::vector<size_t>& maps,
-                   const DepthReader& depths,bool masks,const fs::path& mesh,const fs::path& out,uint32_t size,Progress progress) {
+                   const DepthReader& depths,bool masks,const fs::path& mesh,const fs::path& out,uint32_t size,bool reduceGlare,Progress progress) {
     const auto g=load(mesh,maps.size());
     auto layout=unwrap(g,size,progress.range(.02,.4));
     TextureReport report{g.faces.size()};
-    auto rgb=paint(project,cams,maps,depths,masks,g,layout,int(size),report,progress.range(.4,.93));
+    auto rgb=paint(project,cams,maps,depths,masks,g,layout,int(size),reduceGlare,report,progress.range(.4,.93));
     progress(.93);
     if (!fs::create_directories(out)) throw std::runtime_error("Texture directory exists");
     writePng(out/"texture.png",{size,size},rgb,3);
@@ -397,6 +579,7 @@ TextureReport bake(const Project& project,const std::vector<Camera>& cams,const 
     file<<Json{{"schema",1},{"size",size},{"charts",layout.charts},{"vertices",layout.uv.size()},
                {"faces",report.faces},{"texels",report.texels},{"photo_texels",report.photographic},
                {"fallback_texels",report.texels-report.photographic},{"use_masks",masks},
+               {"reduce_glare",reduceGlare},{"glare_vertices",report.glare},{"unchecked_vertices",report.unchecked},
                {"metric_scale_known",false},{"metres_per_unit",1},{"axes","X,-Y,-Z"}}.dump(2)<<'\n';
     file.close();
     progress(1);

@@ -113,7 +113,7 @@ struct Glb {
         PreviewMesh m;
         auto png=bin.data()+vertices*32+indices*4;
         int w,h,c;
-        if (!stbi_info_from_memory(png,imageBytes,&w,&h,&c) || w!=h || w<=0 || w>4096)
+        if (!stbi_info_from_memory(png,imageBytes,&w,&h,&c) || w!=h || w<=0 || w>8192)
             throw std::runtime_error(tr(S::err_glb_texture));
         std::unique_ptr<unsigned char,decltype(&stbi_image_free)> rgba(stbi_load_from_memory(png,imageBytes,&w,&h,&c,4),stbi_image_free);
         if (!rgba) throw std::runtime_error(tr(S::err_glb_texture_damaged));

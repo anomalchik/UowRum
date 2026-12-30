@@ -36,6 +36,8 @@ notices={
     "ncnn.txt":sdk/"ncnn-20261020/LICENSE.txt",
     "glslang.txt":sdk/"ncnn-20261020/glslang/LICENSE.txt",
     "xatlas.txt":deps/"xatlas-src/LICENSE",
+    "PoissonRecon.txt":deps/"poisson-src/LICENSE",
+    "meshoptimizer.md":deps/"meshoptimizer-src/LICENSE.md",
 }
 temp=target.with_suffix(".zip.tmp")
 with ZipFile(temp,"w",ZIP_DEFLATED) as z:

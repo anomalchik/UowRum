@@ -168,9 +168,9 @@ with tempfile.TemporaryDirectory() as td:
     cleaned=window(glb,menu,click(70,242),click(85,154))
     assert b"layers=4" in cleaned and b"completed=6" in cleaned
     # Double-clicking stage 6 opens its individual dialog; choosing 1024 and clicking OK persists into .uow.
-    assert b"completed=5" in window(click(1150,72),click(1150,72),click(720,411),click(720,441),click(594,474),menu,save)
+    assert b"completed=5" in window(click(1150,72),click(1150,72),click(720,394),click(720,424),click(440,428),click(594,491),menu,save)
     changed=config()
-    assert changed["quality"]["texture"]==1024
+    assert changed["quality"]["texture"]==1024 and changed["quality"]["reduceGlare"]
     # A new texture size reuses the mesh.
     def crc(run,name):
         return next(a["files"][run["id"]+"/"+name]["crc"] for a in config()["archives"].values()
@@ -179,10 +179,10 @@ with tempfile.TemporaryDirectory() as td:
     assert b"goal=6 completed=6" in window(click(1150,72),play)
     changed=config()
     textured=changed["runs"][-1]
-    assert textured["id"]!=old["id"] and textured["texture"]==1024 and "parent" not in textured
+    assert textured["id"]!=old["id"] and textured["texture"]==1024 and textured["reduceGlare"] and "parent" not in textured
     assert crc(textured,"mesh/mesh.ply")==crc(old,"mesh/mesh.ply")
     # New matching parameters invalidate every stage.
-    changed["quality"].update(maxFeatures=1500,sparseLimit=300,depth=0,denseLimit=5000)
+    changed["quality"].update(refine=1,maxFeatures=1500,sparseLimit=300,depth=0,denseLimit=5000)
     write_uow(project/filename,changed)
     assert b"goal=4 completed=4" in window(click(740,72),play)
     limited=config()
