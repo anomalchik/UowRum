@@ -382,9 +382,9 @@ int main(int argc,char** argv) try {
     auto runParameters=[&](const Json& q,size_t count) -> Json {
         const int match=q.at("match"),pairs=q.at("pairMode"),depth=q.at("depth");
         int window=2;
-        if (project->mode==Mode::object) window=pairs==2?0:pairs==1?5:count<=24?0:5;
-        else if (project->mode==Mode::environment) window=pairs==2?0:pairs==1?20:count<=24?0:10;
-        return {{"pairWindow",window},{"thorough",match==2 || (match==1 && !window)},
+        if (project->mode==Mode::object) window=pairs==2?0:pairs==1?5:count<=100?0:5;
+        else if (project->mode==Mode::environment) window=pairs==2?0:pairs==1?20:count<=100?0:10;
+        return {{"pairWindow",window},{"pairing",2},{"thorough",match==2 || (match==1 && !window)},
                 {"refineFocal",q.at("refineFocal")},{"tableSolver",q.at("tableSolver")},
                 {"maxFeatures",q.at("maxFeatures")},{"sparseLimit",q.at("sparseLimit")},
                 {"detail",depth>=2},{"patchmatch",depth>=1},{"shadows",depth>=1},{"denseLimit",q.at("denseLimit")},
@@ -408,6 +408,9 @@ int main(int argc,char** argv) try {
         for (auto [step,key]:parameterStages) {
             if (step>completed) break;
             if (run.contains("source") && step<5) continue;
+            // The automatic choice used to compare neighbours only; keep results made that way.
+            const std::string name=key;
+            if ((name=="pairWindow" || name=="thorough") && !run.contains("pairing") && doc.quality.value("pairMode",0)==0) continue;
             if ((run.contains(key)?run.at(key):old.at(key))!=wanted.at(key)) return step-1;
         }
         return completed;
