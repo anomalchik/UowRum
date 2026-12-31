@@ -129,7 +129,7 @@ Refiner makeRefiner(const Project& project,const std::vector<Camera>& cams,const
             float contrast=0;
             auto project=[&](uint32_t view,int plane,Patch& patch,float& c) {
                 const auto& cam=cams[view];
-                const double shift=range*step*(plane-planes/2)/(planes/2);
+                const double shift=range*step*vertices[j].scale*(plane-planes/2)/(planes/2);
                 return sample(photos[view],cam.r*(p+n*shift)+cam.t,cam.r*du,cam.r*dv,patch,c);
             };
             for (int l=0;l<planes;++l) {
@@ -165,7 +165,7 @@ Refiner makeRefiner(const Project& project,const std::vector<Camera>& cams,const
             float mean=0;
             for (float t:total) mean+=t/planes;
             const float quality=b/weight,sharp=(b-mean)/weight;
-            offset[j]=float(range*(peak+shift-planes/2)/(planes/2));
+            offset[j]=float(range*vertices[j].scale*(peak+shift-planes/2)/(planes/2));
             trust[j]=std::clamp((quality-.25f)/.45f,0.f,1.f)*std::clamp((sharp-.001f)/.03f,0.f,1.f)*
                      std::clamp((contrast-6.f)/8.f,0.f,1.f)*std::min(1.f,weight/.8f);
         });

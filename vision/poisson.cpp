@@ -2,6 +2,12 @@
 #include <algorithm>
 #include <unordered_map>
 #include <PreProcessor.h>
+// Fine cells in a wide scene need more than 15 octree levels.
+#define USE_DEEP_TREE_NODES
+#if defined(__aarch64__) || defined(_M_ARM64)
+// The level set code relies on the store order of x86.
+#define SANITIZED_PR
+#endif
 #ifdef __MINGW32__
 // The Windows branch of MyAtomic.h needs MSVC-only intrinsics; Clang supports the portable one.
 #ifndef NOMINMAX
@@ -99,6 +105,7 @@ Index::Index(const std::vector<Sample>& s,double r):samples(s),radius(r),cells(s
     }
 }
 Index::~Index()=default;
+Index::Index(Index&&) noexcept=default;
 void Index::visit(V p,const std::function<bool(uint32_t,double)>& fn) const {
     std::array<int,3> c;
     for (int j=0;j<3;++j) c[j]=int(std::floor(p[j]/radius));
@@ -113,9 +120,24 @@ void Index::visit(V p,const std::function<bool(uint32_t,double)>& fn) const {
     }
 }
 
+Neighbours::Neighbours(const std::vector<Sample>& samples,double r,float largest):radius(r) {
+    for (double size=1;;size*=2) {
+        levels.emplace_back(samples,r*size);
+        if (size>=largest) break;
+    }
+}
+void Neighbours::visit(V p,float scale,const std::function<bool(uint32_t,double)>& fn) const {
+    size_t level=0;
+    while (level+1<levels.size() && float(1u<<level)<scale) ++level;
+    const double unit=1./(double(scale)*scale);
+    levels[level].visit(p,[&](uint32_t i,double q){return q*unit>radius*radius || fn(i,q*unit);});
+}
+
 void poisson(std::vector<Sample> samples,std::vector<Vertex>& vertices,std::vector<std::array<uint32_t,3>>& faces) {
     std::vector<V> normals(samples.size());
     size_t measured=0;
+    float largest=1;
+    for (const auto& s:samples) largest=std::max(largest,s.scale);
     for (const auto& s:samples) measured+=s.normal!=V{};
     const bool precise=measured*10>=samples.size()*9;
     if (precise) {
@@ -124,14 +146,14 @@ void poisson(std::vector<Sample> samples,std::vector<Vertex>& vertices,std::vect
         std::erase_if(samples,[](const Sample& s){return s.normal==V{};});
         normals.assign(samples.size(),V{});
         for (auto& s:samples) s.normal=cv::normalize(s.normal);
-        const Index index(samples,2.2);
+        const Neighbours index(samples,2.2,largest);
         std::vector<V> shift(samples.size());
         parallel(samples.size(),[&](size_t i) {
             const auto& own=samples[i];
             V n{};
             double weight=0,height=0;
             int count=0;
-            index.visit(own.point,[&](uint32_t j,double q) {
+            index.visit(own.point,own.scale,[&](uint32_t j,double q) {
                 const auto& s=samples[j];
                 const double similar=own.normal.dot(s.normal);
                 if (similar<.5) return true;
@@ -149,7 +171,7 @@ void poisson(std::vector<Sample> samples,std::vector<Vertex>& vertices,std::vect
     // Depth noise is a few grid steps thick: project points onto local planes twice,
     // then keep the normals of the thinned layer.
     for (int pass=0;pass<3;++pass) {
-        const Index index(samples,3.5);
+        const Neighbours index(samples,3.5,largest);
         std::vector<V> shift(samples.size());
         parallel(samples.size(),[&](size_t i) {
             const V p=samples[i].point;
@@ -158,7 +180,7 @@ void poisson(std::vector<Sample> samples,std::vector<Vertex>& vertices,std::vect
             V sum{},toward{};
             M moments=M::zeros();
             int count=0;
-            index.visit(p,[&](uint32_t j,double q) {
+            index.visit(p,samples[i].scale,[&](uint32_t j,double q) {
                 const auto& s=samples[j];
                 // Points across a crease or on the back of a thin part do not belong here.
                 double similar=1;
@@ -166,7 +188,7 @@ void poisson(std::vector<Sample> samples,std::vector<Vertex>& vertices,std::vect
                     similar=std::max(0.,previous.dot(normals[j])/(cv::norm(previous)*cv::norm(normals[j])));
                     similar*=similar*similar;
                 } else if (samples[i].direction.dot(s.direction)<0) return true;
-                const V d=s.point-p;
+                const V d=(s.point-p)/samples[i].scale;
                 const double w=std::min(s.count,8u)*s.support*similar*std::exp(-q/5);
                 weight+=w;sum+=w*d;toward+=w*s.direction;moments+=w*(d*d.t());
                 ++count;
@@ -182,7 +204,7 @@ void poisson(std::vector<Sample> samples,std::vector<Vertex>& vertices,std::vect
             if (std::abs(facing)<.1) return;
             if (facing<0) n=-n;
             // A volume of scattered points has no surface direction: let it vote weakly.
-            shift[i]=n*n.dot(centre);
+            shift[i]=n*(n.dot(centre)*samples[i].scale);
             normals[i]=n*(std::clamp(1.2-2*spectrum[2]/spectrum[1],.1,1.)*samples[i].support);
         });
         if (pass<2) for (size_t i=0;i<samples.size();++i) samples[i].point+=shift[i];

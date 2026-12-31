@@ -197,7 +197,7 @@ struct Mesh {
         middle.reserve(faces.size()*3/2);
         auto split=[&](uint32_t a,uint32_t b) {
             const auto [it,created]=middle.emplace(key(std::min(a,b),std::max(a,b)),0);
-            if (created) it->second=append({(vertices[a].p+vertices[b].p)*.5,(vertices[a].color+vertices[b].color)*.5});
+            if (created) it->second=append({(vertices[a].p+vertices[b].p)*.5,(vertices[a].color+vertices[b].color)*.5,(vertices[a].scale+vertices[b].scale)*.5f});
             return it->second;
         };
         std::vector<Face> result;
@@ -358,7 +358,7 @@ struct Mesh {
                     field.swap(next);
                 }
                 for (size_t i=0;i<field.size();++i) {
-                    const double d=(offset[i]-field[i])/spread;
+                    const double d=(offset[i]-field[i])/(spread*vertices[i].scale);
                     weight[i]=trust[i]*float(std::exp(-.5*d*d));
                 }
             }
@@ -373,21 +373,23 @@ struct Mesh {
     void trim(const std::vector<Sample>& samples,const std::vector<Sample>& removed,int holes,const Judge& empty) {
         const double reach=holes==0?3:10;
         std::vector<uint8_t> state(vertices.size()); // 1: no measurement nearby, 2: remove
-        const Index close(samples,3),wide(samples,reach),cleared(removed,3);
-        auto nearest=[](const Index& index,V p) {
+        float largest=1;
+        for (const auto& v:vertices) largest=std::max(largest,v.scale);
+        const Neighbours close(samples,3,largest),wide(samples,reach,largest),cleared(removed,3,largest);
+        auto nearest=[](const Neighbours& index,const Vertex& v) {
             double best=INFINITY;
-            index.visit(p,[&](uint32_t,double q){best=std::min(best,q);return true;});
+            index.visit(v.p,v.scale,[&](uint32_t,double q){best=std::min(best,q);return true;});
             return best;
         };
         parallel(vertices.size(),[&](size_t i) {
-            const double gap=removed.empty()?INFINITY:nearest(cleared,vertices[i].p);
-            if (gap<9 && gap<nearest(close,vertices[i].p)) { state[i]=2; return; }
+            const double gap=removed.empty()?INFINITY:nearest(cleared,vertices[i]);
+            if (gap<9 && gap<nearest(close,vertices[i])) { state[i]=2; return; }
             bool found=false;
-            close.visit(vertices[i].p,[&](uint32_t,double){found=true;return false;});
+            close.visit(vertices[i].p,vertices[i].scale,[&](uint32_t,double){found=true;return false;});
             if (found) return;
             state[i]=1;
             if (holes==2) return;
-            wide.visit(vertices[i].p,[&](uint32_t,double){found=true;return false;});
+            wide.visit(vertices[i].p,vertices[i].scale,[&](uint32_t,double){found=true;return false;});
             if (!found) state[i]=2;
         });
         std::vector<V> doubtful;
@@ -409,6 +411,42 @@ struct Mesh {
         std::vector<float> position;
         position.reserve(3*vertices.size());
         for (const auto& v:vertices) for (int j=0;j<3;++j) position.push_back(float(v.p[j]));
+        // Distant parts give up triangles first: the allowed error follows the local detail size.
+        float largest=1;
+        for (const auto& v:vertices) largest=std::max(largest,v.scale);
+        if (largest>=2) {
+            const int levels=int(std::log2(largest))+1;
+            for (float error=.05f;faces.size()>limit && error<3;error*=1.6f) {
+                std::vector<std::vector<Face>> parts(levels);
+                std::vector<int8_t> owner(vertices.size(),-1);
+                std::vector<uint8_t> shared(vertices.size());
+                for (const auto& f:faces) {
+                    const float scale=std::min({vertices[f[0]].scale,vertices[f[1]].scale,vertices[f[2]].scale});
+                    const int level=std::clamp(int(std::log2(scale)),0,levels-1);
+                    parts[level].push_back(f);
+                    for (auto i:f) {
+                        if (owner[i]<0) owner[i]=int8_t(level);
+                        else if (owner[i]!=level) shared[i]=1;
+                    }
+                }
+                size_t total=faces.size();
+                for (int level=levels;level-- && total>limit;) {
+                    auto& part=parts[level];
+                    if (part.empty()) continue;
+                    const size_t spare=total-limit,target=part.size()>spare?part.size()-spare:0;
+                    std::vector<Face> result(part.size());
+                    const auto count=meshopt_simplifyWithAttributes(result[0].data(),part[0].data(),3*part.size(),
+                        position.data(),vertices.size(),12,nullptr,0,nullptr,0,shared.data(),3*target,error*float(1<<level),
+                        meshopt_SimplifyRegularizeLight|meshopt_SimplifySparse|meshopt_SimplifyErrorAbsolute,nullptr);
+                    total-=part.size()-count/3;
+                    result.resize(count/3);
+                    part=std::move(result);
+                }
+                faces.clear();
+                for (const auto& part:parts) faces.insert(faces.end(),part.begin(),part.end());
+            }
+            if (faces.size()<=limit) { compact(); return; }
+        }
         std::vector<Face> result(faces.size());
         const auto count=meshopt_simplify(result[0].data(),faces[0].data(),3*faces.size(),position.data(),vertices.size(),12,
                                           3*limit,1.f,meshopt_SimplifyRegularizeLight);
@@ -422,6 +460,7 @@ struct Mesh {
             const auto normal=normals();
             for (size_t pos=0;pos<links.size();) {
                 const auto i=uint32_t(links[pos]>>32);
+                const double edge=this->edge*vertices[i].scale;
                 double sum=0,weight=0;
                 do {
                     const auto j=uint32_t(links[pos++]);
@@ -664,11 +703,12 @@ MeshReport extract(const std::vector<Sample>& samples,double voxel,const MeshOpt
         Mesh mesh;
         mesh.capacity=std::max(mesh.capacity,2*options.maxFaces);
         poisson(kept,mesh.vertices,mesh.faces);
+        if (input.scale) parallel(mesh.vertices.size(),[&](size_t i){mesh.vertices[i].scale=input.scale(mesh.vertices[i].p);});
         mesh.trim(kept,input.removed,options.holes,empty);
         double length=0;
         size_t edges=0;
         for (size_t i=0;i<mesh.faces.size();i+=16,++edges)
-            length+=cv::norm(mesh.vertices[mesh.faces[i][0]].p-mesh.vertices[mesh.faces[i][1]].p);
+            length+=cv::norm(mesh.vertices[mesh.faces[i][0]].p-mesh.vertices[mesh.faces[i][1]].p)/mesh.vertices[mesh.faces[i][0]].scale;
         if (edges) mesh.edge=length/edges;
         return mesh.write(voxel,options,path,paint,refine);
     }

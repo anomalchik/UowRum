@@ -77,7 +77,49 @@ struct Layout {
     std::vector<uint32_t> original,indices;
     uint32_t charts{};
 };
-Layout unwrap(const Geometry& g,uint32_t size,Progress progress) {
+// Pixels per unit of length in the photo that shows each vertex best, 0 where no photo does.
+std::vector<float> sharpness(const Project& project,const Geometry& g,const std::vector<Camera>& cams,
+                             const std::vector<size_t>& maps,const DepthReader& depths) {
+    std::vector<float> out(g.points.size());
+    for (size_t i:maps) {
+        const auto& cam=cams[i];
+        const auto& k=cam.k;
+        const double focal=k.fx*project.views[i].size.width/k.size.width;
+        const auto z=depths(i);
+        surface::parallel(g.points.size(),[&](size_t j) {
+            const V p=cam.r*V(g.points[j].position)+cam.t;
+            if (p[2]<=0) return;
+            const double x=k.fx*p[0]/p[2]+k.cx+.5,y=k.fy*p[1]/p[2]+k.cy+.5;
+            if (!(x>=0 && y>=0 && x<k.size.width && y<k.size.height)) return;
+            if (std::abs(z[size_t(y)*k.size.width+size_t(x)]/p[2]-1.)>=.01) return;
+            const double facing=-(cam.r*g.points[j].normal).dot(p)/cv::norm(p);
+            if (facing>.35) out[j]=std::max(out[j],float(focal/p[2]*facing));
+        });
+    }
+    return out;
+}
+// Fine relief would tear the UV map into tiny charts, most of the atlas going to the gaps
+// between them. Charts are therefore laid out on a smoothed copy of the surface.
+std::vector<cv::Vec3f> smoothed(const Geometry& g) {
+    std::vector<cv::Vec3f> out(g.points.size());
+    for (size_t i=0;i<out.size();++i) out[i]=g.points[i].position;
+    if (g.faces.size()<10000) return out;
+    std::vector<cv::Vec3f> sum(out.size());
+    std::vector<float> count(out.size());
+    for (int pass=0;pass<40;++pass) {
+        std::fill(sum.begin(),sum.end(),cv::Vec3f{});
+        std::fill(count.begin(),count.end(),0.f);
+        for (const auto& f:g.faces) for (int j=0;j<3;++j) {
+            sum[f[j]]+=out[f[(j+1)%3]]+out[f[(j+2)%3]];
+            count[f[j]]+=2;
+        }
+        // Alternating signs keep the surface from shrinking.
+        const float step=pass%2?-.53f:.5f;
+        for (size_t i=0;i<out.size();++i) if (count[i]>0) out[i]+=(sum[i]*(1/count[i])-out[i])*step;
+    }
+    return out;
+}
+Layout unwrap(const Geometry& g,const std::vector<float>& sharp,uint32_t size,Progress progress) {
     std::unique_ptr<xatlas::Atlas,decltype(&xatlas::Destroy)> atlas(xatlas::Create(),xatlas::Destroy);
     if (progress.notify) xatlas::SetProgressCallback(atlas.get(),[](xatlas::ProgressCategory category,int percent,void* data){
         constexpr double boundary[]={0,.05,.65,.95,1};
@@ -109,6 +151,16 @@ Layout unwrap(const Geometry& g,uint32_t size,Progress progress) {
                          [&](auto a,auto b){return corner(a)[axis]<corner(b)[axis];});
         open.push_back({r.begin,mid}); open.push_back({mid,r.end});
     }
+    // Texels follow the photos: a part shown from close up gets more of them than a distant one.
+    auto typical=[](std::vector<float> values) {
+        std::erase(values,0.f);
+        if (values.empty()) return 0.f;
+        const auto mid=values.begin()+values.size()/2;
+        std::nth_element(values.begin(),mid,values.end());
+        return *mid;
+    };
+    const float usual=typical(sharp);
+    const auto shape=smoothed(g);
     std::vector<uint32_t> local(g.points.size(),UINT32_MAX);
     std::vector<std::vector<uint32_t>> sources;
     for (auto& r:parts) {
@@ -120,11 +172,16 @@ Layout unwrap(const Geometry& g,uint32_t size,Progress progress) {
             if (local[v]==UINT32_MAX) {
                 local[v]=uint32_t(source.size());
                 source.push_back(v);
-                positions.push_back(g.points[v].position);
+                positions.push_back(shape[v]);
             }
             indices.push_back(local[v]);
         }
-        for (auto v:source) local[v]=UINT32_MAX;
+        std::vector<float> near;
+        for (auto v:source) { local[v]=UINT32_MAX; near.push_back(sharp[v]); }
+        if (usual>0) {
+            const float scale=std::clamp(typical(std::move(near))/usual,.2f,20.f);
+            for (auto& p:positions) p*=scale;
+        }
         xatlas::MeshDecl d;
         d.vertexCount=uint32_t(positions.size());
         d.vertexPositionData=positions.front().val;
@@ -598,7 +655,7 @@ PreviewMesh loadPreview(const fs::path& ply,bool fullCloud) {
 TextureReport bake(const Project& project,const std::vector<Camera>& cams,const std::vector<size_t>& maps,
                    const DepthReader& depths,bool masks,const fs::path& mesh,const fs::path& out,uint32_t size,bool reduceGlare,Progress progress) {
     const auto g=load(mesh,maps.size());
-    auto layout=unwrap(g,size,progress.range(.02,.4));
+    auto layout=unwrap(g,sharpness(project,g,cams,maps,depths),size,progress.range(.05,.4));
     TextureReport report{g.faces.size()};
     auto rgb=paint(project,cams,maps,depths,masks,g,layout,int(size),reduceGlare,report,progress.range(.4,.93));
     progress(.93);

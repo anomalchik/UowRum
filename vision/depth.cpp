@@ -1133,6 +1133,58 @@ MeshReport reconstructMesh(const Project& original,const fs::path& alignment,con
     }
     if (!(step>0 && std::isfinite(step))) throw std::runtime_error("Invalid mesh scale");
     std::vector<surface::Sample> samples,cleared;
+    // Size of a depth pixel at a point: the second best photo, as one may be a chance close-up.
+    auto footprint=[&](V p) {
+        double best=INFINITY,second=INFINITY;
+        for (auto i:maps) {
+            const auto& c=cams[i];
+            const auto& k=c.k;
+            const V q=c.r*p+c.t;
+            if (!(q[2]>0)) continue;
+            const double x=k.fx*q[0]/q[2]+k.cx,y=k.fy*q[1]/q[2]+k.cy;
+            if (!(x>=0 && y>=0 && x<k.size.width && y<k.size.height)) continue;
+            const double size=q[2]/k.fx;
+            if (size<best) { second=best;best=size; }
+            else second=std::min(second,size);
+        }
+        return second<INFINITY?second:best;
+    };
+    // Detail is as fine as the closest photos allow and gets coarser with distance:
+    // a remote background must not use up the memory and triangles of the subject.
+    std::vector<float> pixel;
+    double close=0;
+    V middle{};
+    constexpr double widest=26000; // steps across the scene: 15 octree levels, more overflow PoissonRecon
+    if (options.poisson) {
+        const auto begin=input.tellg();
+        std::string row;
+        std::vector<cv::Vec3f> points(count);
+        for (size_t i=0;i<count;++i) points[i]=readVertex(input,row,nullptr);
+        input.clear();input.seekg(begin);
+        pixel.resize(count);
+        surface::parallel(count,[&](size_t i){pixel[i]=float(footprint(points[i]));});
+        auto sorted=pixel;
+        const auto low=sorted.begin()+sorted.size()/10;
+        std::nth_element(sorted.begin(),low,sorted.end());
+        close=*low;
+        if (!(close>0 && std::isfinite(close))) throw std::runtime_error("No depth support");
+        if (!options.voxel) step=2.5*options.coarseness*close;
+        // Stray points far outside must not stretch the grid.
+        double extent=0;
+        for (int j=0;j<3;++j) {
+            std::vector<float> line;
+            for (size_t i=0;i<count;i+=1+count/1000000) line.push_back(points[i][j]);
+            std::sort(line.begin(),line.end());
+            const double lo=line[line.size()/100],hi=line[line.size()-1-line.size()/100];
+            middle[j]=(lo+hi)/2;
+            extent=std::max(extent,hi-lo);
+        }
+        if (extent>widest*step) {
+            if (options.voxel) throw std::runtime_error("Mesh grid extent exceeded; increase --voxel");
+            step=extent/widest;
+        }
+    }
+    auto detail=[&](double size) { return float(std::clamp(size/close,1.,64.)); };
     // An automatic step grows until the scene fits into memory.
     // A surface has about two triangles per cell.
     const size_t cellLimit=std::clamp<size_t>(options.maxFaces*3/5,6000000,12000000);
@@ -1151,11 +1203,17 @@ MeshReport reconstructMesh(const Project& original,const fs::path& alignment,con
                 if (options.poisson) { cleared.emplace_back().point=p/step; }
                 continue;
             }
+            if (options.poisson) {
+                const V d=p-middle;
+                if (std::max({std::abs(d[0]),std::abs(d[1]),std::abs(d[2])})>.55*widest*step) continue;
+            }
             Cell key;
+            const int level=pixel.empty()?0:int(std::log2(detail(pixel[i])));
             for (int j=0;j<3;++j) {
                 if (!(std::abs(p[j]/step)<1e7)) throw std::runtime_error("Mesh grid extent exceeded");
-                key[j]=int64_t(std::floor(p[j]/step));
+                key[j]=int64_t(std::floor(p[j]/(step*(1<<level))));
             }
+            key[0]+=int64_t(level)<<32;
             const auto [it,created]=bins.emplace(key,samples.size());
             if (created) {
                 if (samples.size()>=cellLimit) {
@@ -1167,12 +1225,14 @@ MeshReport reconstructMesh(const Project& original,const fs::path& alignment,con
                 samples.emplace_back();
             }
             auto& s=samples[it->second];
+            if (!pixel.empty()) s.scale=detail(pixel[i]);
             s.point+=p; s.color+=rgb; ++s.count;
         }
         if (fits && (std::getline(input,row) || !input.eof())) throw std::runtime_error("Unexpected dense cloud data");
     }
     for (auto& s:samples) { s.point/=double(s.count); s.color/=double(s.count); }
     surface::DepthInput inputMaps{cams,maps,depths,std::move(cleared)};
+    if (options.poisson) inputMaps.scale=[&](V p){return detail(footprint(p*step));};
     size_t oriented=0;
     // Distance from every sample to the surface seen by each map, along its normal.
     std::vector<std::array<double,2>> offsets(options.poisson?samples.size():0);
@@ -1215,7 +1275,7 @@ MeshReport reconstructMesh(const Project& original,const fs::path& alignment,con
         progress(.2+.2*++oriented/maps.size());
     }
     for (size_t l=0;l<offsets.size();++l) if (offsets[l][1]>0 && samples[l].normal!=V{})
-        samples[l].point+=cv::normalize(samples[l].normal)*std::clamp(offsets[l][0]/offsets[l][1],-step,step);
+        samples[l].point+=cv::normalize(samples[l].normal)*std::clamp(offsets[l][0]/offsets[l][1],-step*samples[l].scale,step*samples[l].scale);
     std::erase_if(samples,[](const auto& s){return cv::norm(s.direction)<1e-8;});
     for (auto& s:samples) { s.direction=cv::normalize(s.direction); s.point/=step; }
     if (!fs::create_directories(out)) throw std::runtime_error("Mesh directory exists");

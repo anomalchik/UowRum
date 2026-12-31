@@ -166,6 +166,8 @@ if(NOT ANDROID)
                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/glare_cli.py" "$<TARGET_FILE:uowrum>")
           add_test(NAME refine_cli COMMAND "${Python3_EXECUTABLE}"
                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/refine_cli.py" "$<TARGET_FILE:uowrum>")
+          add_test(NAME scale_cli COMMAND "${Python3_EXECUTABLE}"
+                   "${CMAKE_CURRENT_SOURCE_DIR}/tests/scale_cli.py" "$<TARGET_FILE:uowrum>")
           add_test(NAME relief_cli COMMAND "${Python3_EXECUTABLE}"
                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/relief_cli.py" "$<TARGET_FILE:uowrum>")
           add_test(NAME table_solver COMMAND "${Python3_EXECUTABLE}"

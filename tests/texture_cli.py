@@ -114,6 +114,34 @@ def plane(root):
         y=sum(p[1] for p in points)/3
         assert max(r,b)>60,(points,r,b)
         assert abs(y)<.1 or (r>b)==(y>0)
+    # A wall shown from close up gets more texels per unit of area than a distant one.
+    for i in range(2):
+        (root/f"frame-{i+1}"/"depth.pfm").write_bytes(b"Pf\n128 128\n-1.0\n"+(struct.pack("<f",4)*64+struct.pack("<f",16)*64)*w)
+    header = grid[:grid.index(b"end_header\n")+11]
+    header = header.replace(b"vertex %d" % (n+1)**2,b"vertex %d" % (2*(n+1)**2)).replace(b"face %d" % (2*n*n),b"face %d" % (4*n*n))
+    walls = [header]
+    for x0,x1,y0,z in [(-2.4,-.1,2,4),(.4,9.6,4,16)]:
+        walls += [struct.pack("<3f3B",x0+(x1-x0)*i/n,-y0+2*y0*j/n,z,33,33,33) for i in range(n+1) for j in range(n+1)]
+    for base in (0,(n+1)**2):
+        for i in range(n):
+            for j in range(n):
+                a,b = base+i*(n+1)+j,base+(i+1)*(n+1)+j
+                walls.append(struct.pack("<B3IB3I",3,a,a+1,b+1,3,b+1,b,a))
+    both = root/"both"
+    both.mkdir()
+    (both/"mesh.ply").write_bytes(b"".join(walls))
+    (both/"mesh.json").write_text(json.dumps(dict(schema=1,vertices=2*(n+1)**2,faces=4*n*n,maps=2)))
+    p=subprocess.run([sys.argv[1],"texture",root,root,root,both,root/"walls","--size","512"],capture_output=True)
+    assert p.returncode==0,p.stderr
+    vertices,faces,_=validate(root/"walls")
+    area,texels = [0,0],[0,0]
+    for face in faces:
+        a,b,c=[vertices[i] for i in face]
+        far=a[2]<-10
+        area[far]+=abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]))
+        texels[far]+=abs((b[6]-a[6])*(c[7]-a[7])-(b[7]-a[7])*(c[6]-a[6]))
+    ratio=texels[0]/area[0]/(texels[1]/area[1])
+    assert 8<ratio<32,ratio
     (root/"mesh.ply").write_bytes(ply[:-4]+struct.pack("<I",42))
     run("broken","256")
     assert not (root/"broken").exists()
