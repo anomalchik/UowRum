@@ -6,6 +6,7 @@
 #include "depth_spv.h"
 #include "gaps_spv.h"
 #include "stereo_spv.h"
+#include "stereo_split_spv.h"
 #include "preview_spv.h"
 #include <bit>
 #include <uowrum/depth.hpp>
@@ -45,6 +46,10 @@ struct Context {
     VkDescriptorPool descriptors{};
     VkCommandPool commands{};
     VkCommandBuffer cmd{};
+    std::array<VkCommandBuffer,3> ahead{};
+    std::array<VkFence,3> finished{};
+    size_t turn=0;
+    static constexpr uint32_t photoBinding=13;
     VkDescriptorSet set{};
     uint32_t family{};
     VkPhysicalDevice physical{};
@@ -52,6 +57,11 @@ struct Context {
     void* mapped{};
     VkBuffer staging{};
     VkDeviceMemory stagingMemory{};
+    VkImage image{};
+    VkImageView imageView{};
+    VkDeviceMemory imageMemory{};
+    VkSampler sampler{};
+    VkExtent3D imageSize{0,0,1};
 
     Context()=default;
     Context(const Context&)=delete;
@@ -60,8 +70,11 @@ struct Context {
         if (device) {
             vkDeviceWaitIdle(device);
             if (mapped) vkUnmapMemory(device,staging?stagingMemory:memory);
+            destroyImage();
+            vkDestroySampler(device,sampler,nullptr);
             vkDestroyBuffer(device,staging,nullptr);
             vkFreeMemory(device,stagingMemory,nullptr);
+            for (auto fence:finished) vkDestroyFence(device,fence,nullptr);
             vkDestroyCommandPool(device,commands,nullptr);
             vkDestroyDescriptorPool(device,descriptors,nullptr);
             vkDestroyPipeline(device,pipeline,nullptr);
@@ -176,9 +189,80 @@ struct Context {
         if (!memory) throw std::runtime_error("Not enough video memory");
         VK_CHECK(vkBindBufferMemory(device,buffer,memory,0));
     }
+    void destroyImage() {
+        vkDestroyImageView(device,imageView,nullptr);
+        vkDestroyImage(device,image,nullptr);
+        vkFreeMemory(device,imageMemory,nullptr);
+        imageView={};image={};imageMemory={};
+    }
+    // Moves two bytes per pixel from the start of the transfer buffer to the layers of the image.
+    void copyLayers(uint32_t width,uint32_t height,uint32_t layers,uint32_t maxLayers) {
+        if (width>imageSize.width || height>imageSize.height) {
+            destroyImage();
+            imageSize={std::max(width,imageSize.width),std::max(height,imageSize.height),1};
+            auto c=info<VkImageCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);
+            c.imageType=VK_IMAGE_TYPE_2D;
+            c.format=VK_FORMAT_R8G8_UNORM;
+            c.extent=imageSize;
+            c.mipLevels=1;
+            c.arrayLayers=maxLayers;
+            c.samples=VK_SAMPLE_COUNT_1_BIT;
+            c.tiling=VK_IMAGE_TILING_OPTIMAL;
+            c.usage=VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            VK_CHECK(vkCreateImage(device,&c,nullptr,&image));
+            VkMemoryRequirements req{};
+            vkGetImageMemoryRequirements(device,image,&req);
+            auto alloc=info<VkMemoryAllocateInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
+            alloc.allocationSize=req.size;
+            for (uint32_t i=0;i<heaps.memoryTypeCount && !imageMemory;++i) {
+                if (!(req.memoryTypeBits & (1u<<i)) || !(heaps.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) continue;
+                alloc.memoryTypeIndex=i;
+                if (vkAllocateMemory(device,&alloc,nullptr,&imageMemory)!=VK_SUCCESS) imageMemory={};
+            }
+            if (!imageMemory) throw std::runtime_error("Not enough video memory");
+            VK_CHECK(vkBindImageMemory(device,image,imageMemory,0));
+            auto v=info<VkImageViewCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO);
+            v.image=image;
+            v.viewType=VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+            v.format=c.format;
+            v.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,maxLayers};
+            VK_CHECK(vkCreateImageView(device,&v,nullptr,&imageView));
+            VkDescriptorImageInfo target{sampler,imageView,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            auto write=info<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+            write.dstSet=set;
+            write.dstBinding=photoBinding;
+            write.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            write.descriptorCount=1;
+            write.pImageInfo=&target;
+            vkUpdateDescriptorSets(device,1,&write,0,nullptr);
+        }
+        auto begin=info<VkCommandBufferBeginInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO);
+        begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        VK_CHECK(vkBeginCommandBuffer(cmd,&begin));
+        auto barrier=info<VkImageMemoryBarrier>(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER);
+        barrier.image=image;
+        barrier.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,maxLayers};
+        barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        barrier.oldLayout=VK_IMAGE_LAYOUT_UNDEFINED;
+        barrier.newLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        barrier.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,1,&barrier);
+        VkBufferImageCopy region{0,0,0,{VK_IMAGE_ASPECT_COLOR_BIT,0,0,layers},{0,0,0},{width,height,1}};
+        vkCmdCopyBufferToImage(cmd,staging,image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&region);
+        barrier.oldLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        barrier.newLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,0,nullptr,1,&barrier);
+        VK_CHECK(vkEndCommandBuffer(cmd));
+        auto submit=info<VkSubmitInfo>(VK_STRUCTURE_TYPE_SUBMIT_INFO);
+        submit.commandBufferCount=1;
+        submit.pCommandBuffers=&cmd;
+        VK_CHECK(vkQueueSubmit(queue,1,&submit,VK_NULL_HANDLE));
+        VK_CHECK(vkQueueWaitIdle(queue));
+    }
     void copy(bool upload,size_t offset,size_t bytes) {
         if (!bytes) return;
-        VK_CHECK(vkResetCommandPool(device,commands,0));
         auto begin=info<VkCommandBufferBeginInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO);
         begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         VK_CHECK(vkBeginCommandBuffer(cmd,&begin));
@@ -201,12 +285,24 @@ struct Context {
         VK_CHECK(vkQueueWaitIdle(queue));
     }
 
-    void buildPipeline(std::span<const uint32_t> code) {
-        VkDescriptorSetLayoutBinding binding{0,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,
-                                             VK_SHADER_STAGE_COMPUTE_BIT,nullptr};
+    void buildPipeline(std::span<const uint32_t> code,std::vector<VkDescriptorBufferInfo> windows={},int constant=0,
+                       bool photos=false) {
+        const bool split=!windows.empty();
+        if (!split) windows.push_back({buffer,0,VK_WHOLE_SIZE});
+        const auto count=uint32_t(windows.size());
+        std::vector<VkDescriptorSetLayoutBinding> slots;
+        for (uint32_t i=0;i<count;++i)
+            slots.push_back({i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr});
         auto d=info<VkDescriptorSetLayoutCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
-        d.bindingCount=1;
-        d.pBindings=&binding;
+        if (photos) {
+            slots.push_back({photoBinding,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr});
+            auto linear=info<VkSamplerCreateInfo>(VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO);
+            linear.magFilter=linear.minFilter=VK_FILTER_LINEAR;
+            linear.addressModeU=linear.addressModeV=linear.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            VK_CHECK(vkCreateSampler(device,&linear,nullptr,&sampler));
+        }
+        d.bindingCount=uint32_t(slots.size());
+        d.pBindings=slots.data();
         VK_CHECK(vkCreateDescriptorSetLayout(device,&d,nullptr,&bindings));
         VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,8};
         auto l=info<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
@@ -225,40 +321,62 @@ struct Context {
         c.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;
         c.stage.module=shader;
         c.stage.pName="main";
+        const VkSpecializationMapEntry entry{0,0,sizeof(constant)};
+        const VkSpecializationInfo special{1,&entry,sizeof(constant),&constant};
+        if (split) c.stage.pSpecializationInfo=&special;
         VK_CHECK(vkCreateComputePipelines(device,VK_NULL_HANDLE,1,&c,nullptr,&pipeline));
 
-        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1};
+        const VkDescriptorPoolSize sizes[]{{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,count},{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1}};
         auto pool=info<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
         pool.maxSets=1;
-        pool.poolSizeCount=1;
-        pool.pPoolSizes=&size;
+        pool.poolSizeCount=photos?2:1;
+        pool.pPoolSizes=sizes;
         VK_CHECK(vkCreateDescriptorPool(device,&pool,nullptr,&descriptors));
         auto a=info<VkDescriptorSetAllocateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
         a.descriptorPool=descriptors;
         a.descriptorSetCount=1;
         a.pSetLayouts=&bindings;
         VK_CHECK(vkAllocateDescriptorSets(device,&a,&set));
-        VkDescriptorBufferInfo buf{buffer,0,VK_WHOLE_SIZE};
-        auto write=info<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
-        write.dstSet=set;
-        write.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        write.descriptorCount=1;
-        write.pBufferInfo=&buf;
-        vkUpdateDescriptorSets(device,1,&write,0,nullptr);
+        std::vector<VkWriteDescriptorSet> writes(count,info<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET));
+        for (uint32_t i=0;i<count;++i) {
+            writes[i].dstSet=set;
+            writes[i].dstBinding=i;
+            writes[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[i].descriptorCount=1;
+            writes[i].pBufferInfo=&windows[i];
+        }
+        vkUpdateDescriptorSets(device,count,writes.data(),0,nullptr);
     }
 
     void createCommands() {
         auto pool=info<VkCommandPoolCreateInfo>(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO);
         pool.queueFamilyIndex=family;
+        pool.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
         VK_CHECK(vkCreateCommandPool(device,&pool,nullptr,&commands));
         auto a=info<VkCommandBufferAllocateInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO);
         a.commandPool=commands;
         a.commandBufferCount=1;
         VK_CHECK(vkAllocateCommandBuffers(device,&a,&cmd));
+        a.commandBufferCount=uint32_t(ahead.size());
+        VK_CHECK(vkAllocateCommandBuffers(device,&a,ahead.data()));
+        auto signaled=info<VkFenceCreateInfo>(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
+        signaled.flags=VK_FENCE_CREATE_SIGNALED_BIT;
+        for (auto& fence:finished) VK_CHECK(vkCreateFence(device,&signaled,nullptr,&fence));
     }
 
     void run(uint32_t arg0, uint32_t arg1, uint32_t x, uint32_t y=1) {
-        VK_CHECK(vkResetCommandPool(device,commands,0));
+        record(cmd,arg0,arg1,x,y,VK_NULL_HANDLE);
+        VK_CHECK(vkQueueWaitIdle(queue));
+    }
+    // Returns while the GPU is still busy, so that it always has the next step and keeps its clock up.
+    // The following copy waits for all steps.
+    void enqueue(uint32_t arg0, uint32_t arg1, uint32_t x, uint32_t y=1) {
+        const size_t slot=turn++%ahead.size();
+        VK_CHECK(vkWaitForFences(device,1,&finished[slot],VK_TRUE,UINT64_MAX));
+        VK_CHECK(vkResetFences(device,1,&finished[slot]));
+        record(ahead[slot],arg0,arg1,x,y,finished[slot]);
+    }
+    void record(VkCommandBuffer cmd,uint32_t arg0,uint32_t arg1,uint32_t x,uint32_t y,VkFence fence) {
         auto begin=info<VkCommandBufferBeginInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO);
         begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         VK_CHECK(vkBeginCommandBuffer(cmd,&begin));
@@ -277,8 +395,7 @@ struct Context {
         auto submit=info<VkSubmitInfo>(VK_STRUCTURE_TYPE_SUBMIT_INFO);
         submit.commandBufferCount=1;
         submit.pCommandBuffers=&cmd;
-        VK_CHECK(vkQueueSubmit(queue,1,&submit,VK_NULL_HANDLE));
-        VK_CHECK(vkQueueWaitIdle(queue));
+        VK_CHECK(vkQueueSubmit(queue,1,&submit,fence));
     }
 };
 }
@@ -420,15 +537,31 @@ DepthMap sweepGpu(Size size,std::span<const float> reference,std::span<const Swe
     return result;
 }
 
-void withStereo(size_t maxPixels,size_t maxViews,const std::function<void(const StereoFunction&)>& batch) {
+void withStereo(size_t maxPixels,size_t maxViews,const std::function<void(const StereoFunction&)>& batch,size_t maxBinding) {
     if (!maxPixels || maxPixels>16000000 || maxViews<2 || maxViews>8) throw std::invalid_argument("Invalid stereo batch");
-    constexpr size_t header=4*(3+48);
-    const size_t bytes=(header+(1+2*maxViews+4)*maxPixels)*sizeof(float);
+    constexpr size_t fixed=4*(3+48),slots=12;
+    const size_t floats=(maxViews+4)*maxPixels;
     std::lock_guard lock(dispatchGuard);
     Context ctx;
-    ctx.init(bytes);
+    const size_t limit=ctx.init(1<<27).maxStorageBytes;
+    const size_t window=std::min(limit,maxBinding?maxBinding:limit);
+    const bool split=(fixed+floats)*sizeof(float)>window;
+    // Bindings start at multiples of 256 bytes.
+    const size_t header=split?256:fixed,bytes=(header+floats)*sizeof(float);
     ctx.allocateStaged(bytes);
-    ctx.buildPipeline(stereo_spv);
+    if (split) {
+        const int bits=std::min(28,int(std::bit_width(window/sizeof(float)))-1);
+        const size_t size=sizeof(float)<<bits;
+        if (bits<6 || slots*size<floats*sizeof(float)) throw std::runtime_error("Depth map is too large for this GPU");
+        std::vector<VkDescriptorBufferInfo> windows{{ctx.buffer,0,fixed*sizeof(float)}};
+        for (size_t i=0;i<slots;++i) {
+            const size_t start=header*sizeof(float)+i*size;
+            // Unused slots still need a valid binding.
+            if (start<bytes) windows.push_back({ctx.buffer,start,std::min(size,bytes-start)});
+            else windows.push_back(windows.front());
+        }
+        ctx.buildPipeline(stereo_split_spv,windows,bits,true);
+    } else ctx.buildPipeline(stereo_spv,{},0,true);
     ctx.createCommands();
     batch([&](const StereoTask& task,std::span<std::array<float,4>> planes) {
         const auto [w,h]=task.size;
@@ -437,27 +570,37 @@ void withStereo(size_t maxPixels,size_t maxViews,const std::function<void(const 
             planes.size()!=n || !(task.nearZ>0 && task.nearZ<task.farZ && std::isfinite(task.farZ)) || task.iterations<1)
             throw std::invalid_argument("Invalid stereo task");
         const bool geometric=task.geometry>0;
+        auto layer=static_cast<uint8_t*>(ctx.mapped);
+        auto addLayer=[&](std::span<const float> gray) {
+            for (float v:gray) {
+                *layer++=uint8_t(std::clamp(v+.5f,0.f,255.f));
+                *layer++=v<0?0:255;
+            }
+        };
+        addLayer(task.reference);
+        for (const auto& v:task.views) {
+            if (v.gray.size()!=n || (geometric && v.inverseDepth.size()!=n)) throw std::invalid_argument("Invalid stereo source");
+            addLayer(v.gray);
+        }
+        ctx.copyLayers(w,h,uint32_t(1+views),uint32_t(1+maxViews));
         auto data=static_cast<float*>(ctx.mapped);
         std::fill_n(data,header,0.f);
         data[0]=1/task.nearZ;data[1]=1/task.farZ;data[2]=float(views);data[3]=task.geometry;
         std::ranges::copy(task.camera,data+4);
         data[9]=geometric?1.f:0.f;data[10]=task.warm?1.f:0.f;
-        std::ranges::copy(task.reference,data+header);
         for (size_t i=0;i<views;++i) {
             const auto& v=task.views[i];
-            if (v.gray.size()!=n || (geometric && v.inverseDepth.size()!=n)) throw std::invalid_argument("Invalid stereo source");
             std::ranges::copy(v.warp,data+12+12*i);
             std::ranges::copy(v.back,data+12+96+12*i);
-            std::ranges::copy(v.gray,data+header+(1+i)*n);
-            if (geometric) std::ranges::copy(v.inverseDepth,data+header+(1+views+i)*n);
+            if (geometric) std::ranges::copy(v.inverseDepth,data+header+i*n);
         }
-        const size_t at=header+(1+views*(geometric?2:1))*n;
+        const size_t at=header+(geometric?views:0)*n;
         if (task.warm) std::memcpy(data+at,planes.data(),planes.size_bytes());
         ctx.copy(true,0,(at+(task.warm?4*n:0))*sizeof(float));
         // Short submissions keep the desktop responsive.
         const uint32_t rows=std::max(8u,uint32_t(100000/w)/8*8);
         for (uint32_t pass=0;pass<=uint32_t(2*task.iterations);++pass)
-            for (uint32_t y=0;y<h;y+=rows) ctx.run(w|(pass<<16),h|(y<<16),(w+7)/8,(std::min(rows,h-y)+7)/8);
+            for (uint32_t y=0;y<h;y+=rows) ctx.enqueue(w|(pass<<16),h|(y<<16),(w+7)/8,(std::min(rows,h-y)+7)/8);
         ctx.copy(false,at*sizeof(float),4*n*sizeof(float));
         std::memcpy(planes.data(),data+at,planes.size_bytes());
     });

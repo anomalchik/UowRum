@@ -21,11 +21,13 @@ using Painter=std::function<size_t(std::vector<Vertex>&,const std::vector<sfm::V
 // Trust is 0..1.
 using Refiner=std::function<void(const std::vector<Vertex>&,const std::vector<sfm::V>& normals,double range,bool fine,
                                  double fraction,std::vector<float>& offset,std::vector<float>& trust)>;
+// How photos show a vertex: number of views, how many of them are black there, mean brightness.
+struct Tone { uint16_t seen{},dark{}; float mean{}; };
+using Shade=std::function<std::vector<Tone>(const std::vector<Vertex>&,const std::vector<sfm::V>& normals)>;
 // How well photos support grid-space points, 0..1. Zero: photos or masks prove the space empty.
 using Judge=std::function<std::vector<float>(const std::vector<sfm::V>&)>;
-template<class Fn> void parallel(size_t count,Fn fn) {
+template<class Fn> void parallel(size_t count,Fn fn,size_t block=512) {
     std::atomic<size_t> next=0;
-    constexpr size_t block=512;
     auto work=[&] {
         for (size_t begin;(begin=next.fetch_add(block))<count;)
             for (size_t i=begin;i<std::min(count,begin+block);++i) fn(i);
@@ -66,6 +68,7 @@ struct DepthInput {
     std::function<std::vector<float>(size_t)> load;
     std::vector<Sample> removed{}; // points deleted by the user, in grid space
     std::function<float(sfm::V)> scale{}; // local detail size at a grid-space point
+    Shade shade{}; // finds openings that depth maps cover with a film
     uint64_t stamp=14695981039346656037ull;
     void update(const void* data,size_t bytes) {
         auto p=static_cast<const unsigned char*>(data);

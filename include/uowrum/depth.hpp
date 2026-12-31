@@ -49,7 +49,9 @@ struct StereoTask {
 };
 // Planes: inverse depth at the pixel, its horizontal and vertical derivatives, cost (0 best, 2 none).
 using StereoFunction=std::function<void(const StereoTask&,std::span<std::array<float,4>> planes)>;
-void withStereo(size_t maxPixels,size_t maxViews,const std::function<void(const StereoFunction&)>& batch);
+// Data beyond maxBinding bytes (zero: the device limit) is split between several bindings.
+void withStereo(size_t maxPixels,size_t maxViews,const std::function<void(const StereoFunction&)>& batch,
+                size_t maxBinding=0);
 struct DepthReport {
     Size size;
     std::vector<size_t> sources; // zero-based frame indices

@@ -9,8 +9,65 @@ layout(std430,binding=0) buffer Data {
     vec4 options; // passes per run, seed, first pass has planes, unused
     vec4 forward[24]; // (u, v, 1, inverse depth) of the reference to a source, three rows each
     vec4 back[24];    // the opposite way
-    float data[]; // reference, sources, source depths (geometric only), planes
+#ifndef SPLIT
+    float data[]; // source depths (geometric only), planes
+#endif
 };
+#ifdef SPLIT
+// Mobile GPUs address at most 128 MiB through one binding: the same data in several windows.
+layout(constant_id=0) const int CHUNK_BITS=25;
+layout(std430,binding=1) buffer Chunk0 { float chunk0[]; };
+layout(std430,binding=2) buffer Chunk1 { float chunk1[]; };
+layout(std430,binding=3) buffer Chunk2 { float chunk2[]; };
+layout(std430,binding=4) buffer Chunk3 { float chunk3[]; };
+layout(std430,binding=5) buffer Chunk4 { float chunk4[]; };
+layout(std430,binding=6) buffer Chunk5 { float chunk5[]; };
+layout(std430,binding=7) buffer Chunk6 { float chunk6[]; };
+layout(std430,binding=8) buffer Chunk7 { float chunk7[]; };
+layout(std430,binding=9) buffer Chunk8 { float chunk8[]; };
+layout(std430,binding=10) buffer Chunk9 { float chunk9[]; };
+layout(std430,binding=11) buffer Chunk10 { float chunk10[]; };
+layout(std430,binding=12) buffer Chunk11 { float chunk11[]; };
+float LOAD(int i) {
+    int at=i&((1<<CHUNK_BITS)-1);
+    switch (i>>CHUNK_BITS) {
+        case 0: return chunk0[at];
+        case 1: return chunk1[at];
+        case 2: return chunk2[at];
+        case 3: return chunk3[at];
+        case 4: return chunk4[at];
+        case 5: return chunk5[at];
+        case 6: return chunk6[at];
+        case 7: return chunk7[at];
+        case 8: return chunk8[at];
+        case 9: return chunk9[at];
+        case 10: return chunk10[at];
+    }
+    return chunk11[at];
+}
+void SAVE(int i,float value) {
+    int at=i&((1<<CHUNK_BITS)-1);
+    switch (i>>CHUNK_BITS) {
+        case 0: chunk0[at]=value;break;
+        case 1: chunk1[at]=value;break;
+        case 2: chunk2[at]=value;break;
+        case 3: chunk3[at]=value;break;
+        case 4: chunk4[at]=value;break;
+        case 5: chunk5[at]=value;break;
+        case 6: chunk6[at]=value;break;
+        case 7: chunk7[at]=value;break;
+        case 8: chunk8[at]=value;break;
+        case 9: chunk9[at]=value;break;
+        case 10: chunk10[at]=value;break;
+        default: chunk11[at]=value;
+    }
+}
+#else
+#define LOAD(i) data[i]
+#define SAVE(i,value) data[i]=value
+#endif
+// Brightness and validity of the reference and the sources, one layer each.
+layout(binding=13) uniform sampler2DArray photos;
 const int MAX_VIEWS=8;
 const int SAMPLES=36;
 const float BAD=2.;
@@ -29,14 +86,18 @@ float random() {
 }
 ivec2 offsetOf(int i) { return ivec2(i%6,i/6)*2-5; }
 
+float reference(ivec2 at) {
+    vec2 s=texelFetch(photos,ivec3(at,0),0).xy;
+    return s.y<.5?-1.:s.x*255.;
+}
 bool prepareReference() {
-    float centre=data[pixel.y*size.x+pixel.x];
+    float centre=reference(pixel);
     if (centre<0.) return false;
     weightSum=0.;
     float sum=0.,square=0.;
     for (int i=0;i<SAMPLES;i++) {
         ivec2 at=pixel+offsetOf(i);
-        float v=all(greaterThanEqual(at,ivec2(0))) && all(lessThan(at,size))?data[at.y*size.x+at.x]:-1.;
+        float v=all(greaterThanEqual(at,ivec2(0))) && all(lessThan(at,size))?reference(at):-1.;
         vec2 d=vec2(offsetOf(i));
         float w=v<0.?0.:exp(-dot(d,d)/50.-abs(v-centre)/18.);
         refValue[i]=v;refWeight[i]=w;
@@ -58,8 +119,7 @@ float photometric(int view,vec3 plane) {
     if (centre.z<=0.) return BAD;
     vec3 dx=vec3(a.x,b.x,c.x)+plane.y*vec3(a.w,b.w,c.w);
     vec3 dy=vec3(a.y,b.y,c.y)+plane.z*vec3(a.w,b.w,c.w);
-    int base=(view+1)*n;
-    vec2 limit=vec2(size-1);
+    vec2 limit=vec2(size-1),texel=1./vec2(textureSize(photos,0).xy);
     float sum=0.,square=0.,product=0.;
     for (int i=0;i<SAMPLES;i++) {
         float w=refWeight[i];
@@ -68,12 +128,9 @@ float photometric(int view,vec3 plane) {
         vec3 q=centre+d.x*dx+d.y*dy;
         vec2 p=q.xy/q.z;
         if (!(q.z>0. && p.x>=0. && p.y>=0. && p.x<limit.x && p.y<limit.y)) return BAD;
-        ivec2 cell=ivec2(p);
-        int at=base+cell.y*size.x+cell.x;
-        vec4 s=vec4(data[at],data[at+1],data[at+size.x],data[at+size.x+1]);
-        if (min(min(s.x,s.y),min(s.z,s.w))<0.) return BAD;
-        vec2 t=p-vec2(cell);
-        float v=mix(mix(s.x,s.y,t.x),mix(s.z,s.w,t.x),t.y);
+        vec2 s=textureLod(photos,vec3((p+.5)*texel,float(view+1)),0.).xy;
+        if (s.y<.998) return BAD;
+        float v=s.x*255.;
         sum+=w*v;square+=w*v*v;product+=w*v*refValue[i];
     }
     float mean=sum/weightSum;
@@ -87,7 +144,7 @@ float geometric(int view,vec3 plane) {
     if (q.z<=0.) return 3.;
     ivec2 p=ivec2(floor(q.xy/q.z+.5));
     if (any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,size))) return 3.;
-    float invZ=data[(1+views+view)*n+p.y*size.x+p.x];
+    float invZ=LOAD(view*n+p.y*size.x+p.x);
     if (invZ<=0.) return 3.;
     vec4 ray=vec4(vec2(p),1.,invZ);
     vec3 r=vec3(dot(back[3*view],ray),dot(back[3*view+1],ray),dot(back[3*view+2],ray));
@@ -126,12 +183,12 @@ bool acceptable(vec3 plane) {
 int planeAt(ivec2 p) { return planes+4*(p.y*size.x+p.x); }
 vec3 planeFrom(ivec2 p) {
     int at=planeAt(p);
-    vec2 slope=vec2(data[at+1],data[at+2]);
-    return vec3(data[at]+dot(vec2(pixel-p),slope),slope);
+    vec2 slope=vec2(LOAD(at+1),LOAD(at+2));
+    return vec3(LOAD(at)+dot(vec2(pixel-p),slope),slope);
 }
 void store(vec3 plane,float value) {
     int at=planeAt(pixel);
-    data[at]=plane.x;data[at+1]=plane.y;data[at+2]=plane.z;data[at+3]=value;
+    SAVE(at,plane.x);SAVE(at+1,plane.y);SAVE(at+2,plane.z);SAVE(at+3,value);
 }
 float best3(vec3 plane) {
     float a=BAD,b=BAD,c=BAD;
@@ -149,7 +206,7 @@ void main() {
     if (any(greaterThanEqual(pixel,size))) return;
     n=size.x*size.y;
     views=int(range.z);
-    planes=(1+views*(range.w>0.?2:1))*n;
+    planes=(range.w>0.?views:0)*n;
     rng=uint(pixel.y*size.x+pixel.x)*2654435761u^(uint(pass)+uint(options.y)*97u+1u)*2246822519u;
     random();
     if (pass>0 && ((pixel.x+pixel.y)&1)!=(pass&1)) return;
@@ -180,7 +237,7 @@ void main() {
                 else { int k=(i+1)/2;p+=along*(k+1)+across*(i%2==0?k:-k); }
                 if (any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,size))) continue;
                 int at=planeAt(p);
-                if (data[at]>0. && data[at+3]<lowest) { lowest=data[at+3];chosen=p; }
+                if (LOAD(at)>0. && LOAD(at+3)<lowest) { lowest=LOAD(at+3);chosen=p; }
             }
             int slot=2*d+far;
             present[slot]=chosen.x>=0;

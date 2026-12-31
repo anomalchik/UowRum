@@ -665,10 +665,11 @@ std::vector<DepthReport> stereoMaps(const Project& project,const std::vector<Cam
                 StereoTask task{size,{float(a.k.fx),float(a.k.fy),float(a.k.cx),float(a.k.cy)},{},{},r.nearZ,r.farZ};
                 const auto reference=pixelsOf(i,size);
                 task.reference=reference;
-                std::vector<std::vector<float>> gray,depths;
-                for (auto j:r.sources) {
-                    gray.push_back(pixelsOf(j,size));
-                    if (!round) continue;
+                std::vector<std::vector<float>> gray(r.sources.size()),depths(r.sources.size());
+                surface::parallel(r.sources.size(),[&](size_t k) {
+                    const auto j=r.sources[k];
+                    gray[k]=pixelsOf(j,size);
+                    if (!round) return;
                     const auto own=coarse(j);
                     std::vector<float> z(size_t(own.width)*own.height,0.f);
                     if (fs::exists(folder(j)/"inverse.raw")) z=loadRaw<float>(folder(j)/"inverse.raw",z.size());
@@ -678,8 +679,8 @@ std::vector<DepthReport> stereoMaps(const Project& project,const std::vector<Cam
                                    cv::Size(int(size.width),int(size.height)),0,0,cv::INTER_NEAREST_EXACT);
                         z.assign(scaled.ptr<float>(),scaled.ptr<float>()+scaled.total());
                     }
-                    depths.push_back(std::move(z));
-                }
+                    depths[k]=std::move(z);
+                },1);
                 for (size_t j=0;j<r.sources.size();++j) {
                     auto b=cams[r.sources[j]];
                     b.k=b.k.resized(size);
@@ -1236,6 +1237,32 @@ MeshReport reconstructMesh(const Project& original,const fs::path& alignment,con
     for (auto& s:samples) { s.point/=double(s.count); s.color/=double(s.count); }
     surface::DepthInput inputMaps{cams,maps,depths,std::move(cleared)};
     if (options.poisson) inputMaps.scale=[&](V p){return detail(footprint(p*step));};
+    if (options.poisson) inputMaps.shade=[&](const std::vector<surface::Vertex>& vertices,const std::vector<V>& normals) {
+        std::vector<surface::Tone> tone(vertices.size());
+        for (auto i:maps) {
+            const auto& c=cams[i];
+            const auto& k=c.k;
+            const auto z=depths(i);
+            cv::Mat rgb;
+            const auto gray=prepare(project.views[i],k.size,meta.value("use_masks",false),&rgb);
+            cv::GaussianBlur(rgb,rgb,{},1);
+            surface::parallel(vertices.size(),[&](size_t j) {
+                const V p=c.r*(vertices[j].p*step)+c.t;
+                if (!(p[2]>0)) return;
+                const double x=k.fx*p[0]/p[2]+k.cx+.5,y=k.fy*p[1]/p[2]+k.cy+.5;
+                if (!(x>=0 && y>=0 && x<k.size.width && y<k.size.height)) return;
+                const auto cell=size_t(y)*k.size.width+size_t(x);
+                if (gray[cell]<0 || std::abs(z[cell]/p[2]-1)>=.006 || -(c.r*normals[j]).dot(p)<=.3*cv::norm(p)) return;
+                const auto q=rgb.at<cv::Vec3b>(int(y),int(x));
+                const auto value=std::max({q[0],q[1],q[2]});
+                ++tone[j].seen;
+                tone[j].dark+=value<=28;
+                tone[j].mean+=value;
+            });
+        }
+        for (auto& t:tone) if (t.seen) t.mean/=t.seen;
+        return tone;
+    };
     size_t oriented=0;
     // Distance from every sample to the surface seen by each map, along its normal.
     std::vector<std::array<double,2>> offsets(options.poisson?samples.size():0);

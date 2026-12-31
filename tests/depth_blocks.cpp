@@ -7,7 +7,7 @@
 int main() try {
     constexpr unsigned w=127,h=99,n=w*h;
     std::mt19937 rng(4723);
-    std::vector<float> ref(n),prior(n,5.f);
+    std::vector<float> ref(n),prior(n,5.f),inverse(n,.2f);
     for (auto& v:ref) v=float(12+rng()%44);
     std::array<std::vector<float>,3> images;
     std::array<ur::SweepSource,3> src;
@@ -50,6 +50,34 @@ int main() try {
             catch (const std::invalid_argument&) {}
         }
     }
+    // Phones bind at most 128 MiB at once: data in small windows has to give the same maps.
+    auto stereo=[&](size_t window) {
+        std::vector<std::array<float,4>> planes(n);
+        ur::withStereo(n,3,[&](const ur::StereoFunction& match) {
+            for (float geometry:{0.f,.1f}) {
+                ur::StereoTask task{{w,h},{100,100,63,49},ref,{},4,6,geometry,3,geometry>0};
+                for (int k=0;k<3;++k) {
+                    const float shift=5.f*std::array{7,-7,11}[k];
+                    task.views.push_back({{1,0,0,shift,0,1,0,0,0,0,1,0},{1,0,0,-shift,0,1,0,0,0,0,1,0},images[k],
+                                          geometry>0?std::span<const float>(inverse):std::span<const float>{}});
+                }
+                match(task,planes);
+            }
+        },window);
+        return planes;
+    };
+    // Compilers round differently and the search is random, so single pixels may settle elsewhere.
+    const auto whole=stereo(0),again=stereo(0),windows=stereo(65536);
+    size_t found=0,kept=0,close=0,repeated=0;
+    for (size_t i=0;i<n;++i) {
+        const bool a=std::abs(whole[i][0]-.2f)<.002f,b=std::abs(windows[i][0]-.2f)<.002f;
+        found+=a;kept+=b;
+        close+=std::abs(whole[i][3]-windows[i][3])<.02f;
+        repeated+=whole[i]==again[i];
+    }
+    std::cout<<"stereo: "<<found<<" correct, "<<kept<<" in windows, equal cost "<<close<<", repeated "<<repeated<<" of "<<n<<'\n';
+    if (found<n/4) throw std::runtime_error("Stereo missed the plane");
+    if (kept*100<found*99 || close*100<n*97) throw std::runtime_error("Data windows changed the depth map");
     return 0;
 } catch (const std::exception& e) {
     std::cerr<<e.what()<<'\n';
