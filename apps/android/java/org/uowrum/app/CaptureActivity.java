@@ -61,6 +61,7 @@ import java.util.Date;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The white button starts a series and ends it. The series is taken from the places shown around the
@@ -106,6 +107,9 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private CameraDevice device;
     private CameraCaptureSession session;
     private ImageReader reader;
+    // One press or one place is one file: some cameras send full pictures on their own.
+    private final AtomicBoolean wanted=new AtomicBoolean();
+    private int extra;
     private CameraCharacteristics camera;
     private int count;
     private int mode;
@@ -258,6 +262,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         if (eyes!=null) { eyes.close();eyes=null; }
         if (reader!=null) { reader.close();reader=null; }
         saving=false;
+        wanted.set(false);
     }
 
     @Override protected void onDestroy() {
@@ -635,8 +640,9 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             still.set(CaptureRequest.JPEG_QUALITY,(byte)96);
             // All photographs keep the axes of the sensor; the turn is only written to EXIF.
             still.set(CaptureRequest.JPEG_ORIENTATION,0);
+            wanted.set(true);
             session.capture(still.build(),new CameraCaptureSession.CaptureCallback() {
-                @Override public void onCaptureFailed(CameraCaptureSession s,CaptureRequest r,CaptureFailure f) { main.post(() -> saving=false); }
+                @Override public void onCaptureFailed(CameraCaptureSession s,CaptureRequest r,CaptureFailure f) { wanted.set(false);main.post(() -> saving=false); }
             },background);
             saving=true;
             last=System.currentTimeMillis();
@@ -644,6 +650,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             guide.shot(place);
             guide.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         } catch (CameraAccessException|IllegalStateException e) {
+            wanted.set(false);
             fail(e.getMessage());
         }
     }
@@ -655,6 +662,10 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         File fresh=new File(project.photos(),"shot.tmp");
         try (Image image=source.acquireNextImage()) {
             if (image==null) return;
+            if (!wanted.getAndSet(false)) {
+                if (extra++%30==0) Log.w("UowRum","Unrequested picture "+extra);
+                return;
+            }
             ByteBuffer data=image.getPlanes()[0].getBuffer();
             byte[] bytes=new byte[data.remaining()];
             data.get(bytes);
