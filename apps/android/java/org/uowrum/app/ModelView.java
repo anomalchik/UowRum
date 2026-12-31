@@ -54,9 +54,10 @@ final class ModelView extends GLSurfaceView implements GLSurfaceView.Renderer {
     private final ExecutorService loader=Executors.newSingleThreadExecutor();
     private final ScaleGestureDetector pinch;
     private String folder;
-    private boolean turning,touched;
+    private boolean turning,touched,moved;
     private float lastX,lastY;
     private int lastFingers;
+    private volatile long cost;
     private volatile float yaw,pitch=20,zoom=1,moveX,moveY;
     // Below: rendering thread only.
     private int program,vertices,indices,texture,layout,count,kind=-1;
@@ -73,6 +74,7 @@ final class ModelView extends GLSurfaceView implements GLSurfaceView.Renderer {
         pinch=new ScaleGestureDetector(context,new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override public boolean onScale(ScaleGestureDetector d) {
                 zoom=Math.max(.2f,Math.min(40,zoom*d.getScaleFactor()));
+                moved=true;
                 return true;
             }
         });
@@ -133,6 +135,7 @@ final class ModelView extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
         frame=Core.frame(model);
         Core.free(model);
+        post(() -> moved=true);
     }
 
     private static int shader(int type,String source) {
@@ -172,6 +175,13 @@ final class ModelView extends GLSurfaceView implements GLSurfaceView.Renderer {
     }
 
     @Override public void onDrawFrame(GL10 gl) {
+        long begin=System.nanoTime();
+        draw();
+        GLES30.glFinish();
+        cost=(System.nanoTime()-begin)/1000000;
+    }
+
+    private void draw() {
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT|GLES30.GL_DEPTH_BUFFER_BIT);
         if (kind<0) return;
         float distance=2.8f/zoom*Math.max(1,1/aspect);
@@ -194,14 +204,16 @@ final class ModelView extends GLSurfaceView implements GLSurfaceView.Renderer {
     }
 
     private void turn() {
-        // Few frames during the calculation leave the graphics processor to it.
-        int delay=Core.busy()?100:33;
-        if (!touched) yaw+=delay*.012f;
-        requestRender();
+        // Few frames during the calculation leave the graphics processor to it. Hot phones draw slowly:
+        // pauses grow with the time of a frame, otherwise the whole system waits for this view.
+        long delay=Math.min(5000,Core.busy()?Math.max(100,cost*8):Math.max(33,cost*2));
+        if (!touched) yaw+=Math.min(delay,100)*.012f;
+        if (!touched || moved) requestRender();
+        moved=false;
         handler.postDelayed(this::turn,delay);
     }
 
-    @Override public void onResume() { super.onResume();if (!turning) { turning=true;turn(); } }
+    @Override public void onResume() { super.onResume();if (!turning) { turning=moved=true;turn(); } }
     @Override public void onPause() { turning=false;handler.removeCallbacksAndMessages(null);super.onPause(); }
 
     @Override public boolean onTouchEvent(MotionEvent e) {
@@ -219,7 +231,7 @@ final class ModelView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 moveX+=(x-lastX)/getHeight()*.83f;
                 moveY-=(y-lastY)/getHeight()*.83f;
             }
-            requestRender();
+            moved=true;
         }
         lastX=x;lastY=y;
         lastFingers=move || e.getActionMasked()==MotionEvent.ACTION_DOWN?fingers:0;

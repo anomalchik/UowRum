@@ -6,6 +6,7 @@
 #include <uowrum/pair_report.hpp>
 #include <uowrum/preview.hpp>
 #include <uowrum/sfm.hpp>
+#include <meshoptimizer.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <atomic>
@@ -129,6 +130,22 @@ void centre(Model& m,size_t stride) {
         values[i]=std::hypot(points[i][0]-m.frame[0],points[i][1]-m.frame[1],points[i][2]-m.frame[2]);
     m.frame[3]=std::max(quantile(.8),1e-9f);
 }
+// Order that suits the graphics processor. A mesh without texture is on screen only while the texture
+// is being calculated: a coarse one leaves the phone responsive.
+void lighten(Model& m,size_t stride) {
+    if (m.indices.empty()) return;
+    const size_t n=m.vertices.size()/stride,limit=3*300000;
+    std::vector<uint32_t> index(m.indices.size()/4);
+    std::memcpy(index.data(),m.indices.data(),m.indices.size());
+    if (m.kind==1 && index.size()>limit)
+        index.resize(meshopt_simplifySloppy(index.data(),index.data(),index.size(),reinterpret_cast<const float*>(m.vertices.data()),
+                                            n,stride,nullptr,limit,1.f,nullptr));
+    meshopt_optimizeVertexCache(index.data(),index.data(),index.size(),n);
+    std::vector<uint8_t> used(m.vertices.size());
+    used.resize(stride*meshopt_optimizeVertexFetch(used.data(),index.data(),index.size(),m.vertices.data(),n,stride));
+    m.vertices=std::move(used);
+    m.indices=bytes(index);
+}
 std::unique_ptr<Model> newest(const fs::path& run) {
     const int done=completed(run);
     if (done<2) return {};
@@ -157,6 +174,7 @@ std::unique_ptr<Model> newest(const fs::path& run) {
         m->kind=done==5;
     }
     centre(*m,m->kind==2?32:16);
+    lighten(*m,m->kind==2?32:16);
     return m;
 }
 
