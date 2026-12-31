@@ -295,10 +295,39 @@ final class GuideView extends View {
         canvas.drawCircle(x,y,k==next?2*size:size,paint);
     }
 
+    /** The orange point is inside this ring exactly when the phone is at its place. */
+    private void ring(Canvas canvas,float width,int next,float c,float s) {
+        if (next<0) return;
+        float[] m=place.screen,p=cells.get(next),o=place.target;
+        float depth=m[3]*o[0]+m[7]*o[1]+m[11]*o[2]+m[15];
+        if (depth<=radius) return;
+        float x=((m[0]*o[0]+m[4]*o[1]+m[8]*o[2]+m[12])/depth+1)*.5f*width,y=(1-(m[1]*o[0]+m[5]*o[1]+m[9]*o[2]+m[13])/depth)*.5f*getHeight();
+        float scale=(float)Math.sqrt(m[0]*m[0]+m[4]*m[4]+m[8]*m[8])*.5f*width;
+        float size=Math.max(width*.04f,scale*radius*(float)Math.sin(Math.toRadians(CATCH))/(depth-radius));
+        float a=o[0]+radius*(c*p[0]-s*p[1]),b=o[1]+radius*p[2],d=o[2]-radius*(s*p[0]+c*p[1]);
+        float w=m[3]*a+m[7]*b+m[11]*d+m[15];
+        boolean there=away(next)<=CATCH;
+        if (w>0 && !there) {
+            float dx=((m[0]*a+m[4]*b+m[8]*d+m[12])/w+1)*.5f*width-x,dy=(1-(m[1]*a+m[5]*b+m[9]*d+m[13])/w)*.5f*getHeight()-y;
+            float length=(float)Math.hypot(dx,dy);
+            if (length>size) {
+                Path way=new Path();
+                way.moveTo(x+dx*size/length,y+dy*size/length);
+                way.lineTo(x+dx,y+dy);
+                line(canvas,way,NEXT&0xffffff|0xb0000000,width*.006f);
+            }
+        }
+        Path circle=new Path();
+        circle.addCircle(x,y,size,Path.Direction.CW);
+        line(canvas,circle,0x90000000,width*.016f);
+        line(canvas,circle,there?NEXT:0xffffffff,width*.009f);
+    }
+
     private void globe(Canvas canvas,float width) {
         float[] side=side(),at=new float[4],clip=new float[4];
         float c=(float)Math.cos(north),s=(float)Math.sin(north);
         int next=closest(true);
+        ring(canvas,width,next,c,s);
         for (int k=0;k<cells.size();++k) {
             float[] p=cells.get(k);
             float x=c*p[0]-s*p[1],y=s*p[0]+c*p[1];

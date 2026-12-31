@@ -7,7 +7,9 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.ImageFormat;
+import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
+import android.graphics.YuvImage;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
@@ -101,6 +103,10 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private CameraDevice device;
     private CameraCaptureSession session;
     private ImageReader reader;
+    // The camera makes a JPEG in 0.6 s and shows nothing meanwhile; a picture without compression comes with the video.
+    private boolean plain=true;
+    private volatile double shotTime;
+    private volatile int shotIso;
     // One press or one place is one file: some cameras send full pictures on their own.
     private final AtomicBoolean wanted=new AtomicBoolean();
     private int extra;
@@ -495,7 +501,10 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             most=manual?Math.min(range.getUpper(),6400):1;
             StreamConfigurationMap map=camera.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             Size photo=largest(map.getOutputSizes(ImageFormat.JPEG),17000000);
-            reader=ImageReader.newInstance(photo.getWidth(),photo.getHeight(),ImageFormat.JPEG,2);
+            Size whole=largest(map.getOutputSizes(ImageFormat.YUV_420_888),17000000);
+            if (whole.getWidth()<photo.getWidth()) plain=false;
+            Log.i("UowRum","Photographs "+photo+", without compression "+whole+" "+plain);
+            reader=ImageReader.newInstance(photo.getWidth(),photo.getHeight(),plain?ImageFormat.YUV_420_888:ImageFormat.JPEG,2);
             reader.setOnImageAvailableListener(this::store,background);
             Size screen=largest(map.getOutputSizes(SurfaceTexture.class),1600000);
             preview.getSurfaceTexture().setDefaultBufferSize(screen.getWidth(),screen.getHeight());
@@ -536,7 +545,15 @@ public final class CaptureActivity extends Activity implements SensorEventListen
                             // The screen has just been closed.
                         }
                     }
-                    @Override public void onConfigureFailed(CameraCaptureSession s) { fail("configuration"); }
+                    @Override public void onConfigureFailed(CameraCaptureSession s) {
+                        if (!plain) { fail("configuration");return; }
+                        main.post(() -> {
+                            if (thread==null || isFinishing()) return;
+                            pauseCamera();
+                            plain=false;
+                            resumeCamera();
+                        });
+                    }
                 }));
         } catch (CameraAccessException|RuntimeException e) {
             fail(e.getMessage());
@@ -623,7 +640,6 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private void take(int place) {
         if (session==null || saving || reader==null) return;
         try {
-            // An ordinary photograph stops the video for 0.7 s, and the object is lost meanwhile.
             CaptureRequest.Builder still=device.createCaptureRequest(CameraDevice.TEMPLATE_VIDEO_SNAPSHOT);
             still.addTarget(reader.getSurface());
             still.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
@@ -636,6 +652,8 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             still.set(CaptureRequest.JPEG_QUALITY,(byte)96);
             // All photographs keep the axes of the sensor; the turn is only written to EXIF.
             still.set(CaptureRequest.JPEG_ORIENTATION,0);
+            shotTime=time;
+            shotIso=isoFor(time);
             wanted.set(true);
             session.capture(still.build(),new CameraCaptureSession.CaptureCallback() {
                 @Override public void onCaptureFailed(CameraCaptureSession s,CaptureRequest r,CaptureFailure f) { wanted.set(false);main.post(() -> saving=false); }
@@ -662,16 +680,40 @@ public final class CaptureActivity extends Activity implements SensorEventListen
                 if (extra++%30==0) Log.w("UowRum","Unrequested picture "+extra);
                 return;
             }
-            ByteBuffer data=image.getPlanes()[0].getBuffer();
-            byte[] bytes=new byte[data.remaining()];
-            data.get(bytes);
-            Files.write(fresh.toPath(),bytes);
+            if (image.getFormat()==ImageFormat.JPEG) {
+                ByteBuffer data=image.getPlanes()[0].getBuffer();
+                byte[] bytes=new byte[data.remaining()];
+                data.get(bytes);
+                Files.write(fresh.toPath(),bytes);
+            } else compress(image,fresh);
             describe(fresh,image.getWidth(),image.getHeight());
             Files.move(fresh.toPath(),target.toPath());
             main.post(() -> { ++count;saving=false; });
         } catch (IOException|RuntimeException e) {
             fresh.delete();
             fail(e.getMessage());
+        }
+    }
+
+    private static void compress(Image image,File target) throws IOException {
+        int w=image.getWidth(),h=image.getHeight();
+        byte[] all=new byte[w*h*3/2];
+        Image.Plane[] planes=image.getPlanes();
+        ByteBuffer luma=planes[0].getBuffer();
+        for (int y=0;y<h;++y) { luma.position(y*planes[0].getRowStride());luma.get(all,y*w,w); }
+        // Order of NV21: V before U.
+        for (int k=1;k<3;++k) {
+            ByteBuffer data=planes[k].getBuffer();
+            int step=planes[k].getPixelStride(),stride=planes[k].getRowStride();
+            byte[] row=new byte[(w/2-1)*step+1];
+            for (int y=0;y<h/2;++y) {
+                data.position(y*stride);
+                data.get(row);
+                for (int x=0,to=w*h+y*w+2-k;x<w/2;++x,to+=2) all[to]=row[x*step];
+            }
+        }
+        try (java.io.OutputStream out=new java.io.BufferedOutputStream(new java.io.FileOutputStream(target),1<<16)) {
+            if (!new YuvImage(all,ImageFormat.NV21,w,h,null).compressToJpeg(new Rect(0,0,w,h),96,out)) throw new IOException("JPEG");
         }
     }
 
@@ -684,6 +726,11 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             double diagonal=sensor.getWidth()*Math.hypot(width,height)/width;
             exif.setAttribute(ExifInterface.TAG_FOCAL_LENGTH,Math.round(lenses[0]*1000)+"/1000");
             exif.setAttribute(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM,String.valueOf(Math.round(lenses[0]*43.267/diagonal)));
+        }
+        if (exif.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME,0)==0) {
+            exif.setAttribute(ExifInterface.TAG_EXPOSURE_TIME,String.valueOf(shotTime));
+            exif.setAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS,String.valueOf(shotIso));
+            exif.setAttribute(ExifInterface.TAG_DATETIME,new SimpleDateFormat("yyyy:MM:dd HH:mm:ss",Locale.ROOT).format(new Date()));
         }
         exif.setAttribute(ExifInterface.TAG_MAKE,Build.MANUFACTURER);
         exif.setAttribute(ExifInterface.TAG_MODEL,Build.MODEL);

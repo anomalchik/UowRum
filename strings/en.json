@@ -363,7 +363,7 @@
   "delete_project": "Delete the project “{0}” with its photos and model?",
   "copying": "Copying photos: {0} of {1}",
   "phone_busy": "Another project is being processed",
-  "hint_orbit": "Bring the phone to the orange point",
+  "hint_orbit": "Move the phone until the orange point is inside the ring",
   "hint_steady": "Hold still, the photo would be blurred",
   "hint_table": "Fix the phone and start the table",
   "hint_moved": "The phone must stand still",
