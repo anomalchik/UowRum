@@ -214,7 +214,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
                 .setLightEstimationMode(Config.LightEstimationMode.DISABLED).setPlaneFindingMode(Config.PlaneFindingMode.HORIZONTAL);
             if (ar.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) config.setDepthMode(Config.DepthMode.AUTOMATIC);
             ar.configure(config);
-        } catch (UnavailableException|RuntimeException e) {
+        } catch (UnavailableException|RuntimeException|LinkageError e) {
             forget(e);
         }
         return true;
@@ -227,7 +227,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     }
 
     /** Continue with the gyroscope. */
-    private void forget(Exception reason) {
+    private void forget(Throwable reason) {
         Log.w("UowRum","ARCore",reason);
         say(Text.get(this,"no_ar",reason.getClass().getSimpleName()));
         root.removeView(view);
@@ -236,7 +236,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         guide.reset();
         root.addView(preview,0,frame);
     }
-    private void retry(Exception reason) {
+    private void retry(Throwable reason) {
         main.post(() -> {
             if (view==null || thread==null || isFinishing()) return;
             pauseCamera();
@@ -343,7 +343,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
                                 shared.setCaptureCallback(watcher,background);
                                 session=s;
                                 view.run(ar);
-                            } catch (Exception e) {
+                            } catch (Exception|LinkageError e) {
                                 retry(e);
                             }
                         });

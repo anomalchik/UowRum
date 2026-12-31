@@ -45,7 +45,15 @@ Check
 $classes=Get-ChildItem "$out\classes" -Recurse -Filter *.class | ForEach-Object FullName
 java -cp "$sdk\lib\d8.jar" com.android.tools.r8.D8 --min-api 31 --lib $platform --output "$out\pack" "$tools\arcore\classes.jar" @classes
 Check
-Copy-Item "$root\build\android\libuowrum_app.so","$tools\arcore\jni\arm64-v8a\libarcore_sdk_jni.so" "$out\pack\lib\arm64-v8a"
+Copy-Item "$root\build\android\libuowrum_app.so","$tools\arcore\jni\arm64-v8a\*.so" "$out\pack\lib\arm64-v8a"
+# A library missing from the package is otherwise noticed only on the phone.
+$readelf=(Get-ChildItem $tools -Recurse -Filter llvm-readelf.exe | Select-Object -First 1).FullName
+$system='libc.so','libm.so','libdl.so','liblog.so','libandroid.so','libvulkan.so','libz.so'
+$packed=Get-ChildItem "$out\pack\lib\arm64-v8a\*.so"
+foreach ($line in & $readelf -d $packed.FullName | Select-String 'NEEDED.*\[(.+)\]') {
+    $name=$line.Matches[0].Groups[1].Value
+    if ($name -notin $system -and $name -notin $packed.Name) { throw "The package lacks $name" }
+}
 # The library is stored without compression, so Android maps it straight from the APK.
 jar --update --no-manifest --no-compress --file "$out\base.apk" -C "$out\pack" .
 Check
