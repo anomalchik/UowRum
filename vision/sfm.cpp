@@ -156,10 +156,11 @@ SparseModel finish(Scene& s,std::vector<Track> tracks,SparseModel result,bool re
 // pairs, and a pair inside a group has to match the turn already known. Returns the wrong pairs.
 std::vector<std::array<size_t,2>> lookalikes(std::span<const Pinhole> cameras,const std::vector<Edge>& edges) {
     struct Turn { size_t first,second; M r; double support; };
+    struct Flat { size_t first,second; std::vector<cv::Mat> r; };
     std::vector<Turn> turns;
+    std::vector<Flat> flats;
     for (const auto& e:edges) {
-        // The turn between views of a plane is ambiguous.
-        if (e.links.size()<12 || e.homographySupport*10>=e.links.size()*8) continue;
+        if (e.links.size()<12) continue;
         const auto& a=cameras[e.first];
         const auto& b=cameras[e.second];
         std::vector<cv::Point2d> x,y;
@@ -168,13 +169,26 @@ std::vector<std::array<size_t,2>> lookalikes(std::span<const Pinhole> cameras,co
             y.push_back(normalized(b,link.b.pixel));
         }
         cv::Mat mask;
+        // The turn between views of a plane is ambiguous: such pairs do not build groups, but all
+        // their possible turns can still contradict one.
+        if (e.homographySupport*10>=e.links.size()*8) {
+            const auto h=cv::findHomography(x,y,cv::RANSAC,3/std::min(a.fx,b.fx));
+            if (h.empty()) continue;
+            Flat flat{e.first,e.second,{}};
+            std::vector<cv::Mat> t,n;
+            cv::decomposeHomographyMat(h,M::eye(),flat.r,t,n);
+            if (!flat.r.empty()) flats.push_back(std::move(flat));
+            continue;
+        }
         const auto essential=cv::findEssentialMat(x,y,M::eye(),cv::RANSAC,.999,2/std::min(a.fx,b.fx),mask);
         if (essential.rows!=3) continue;
         M r;
         V t;
         const double count=cv::recoverPose(essential,x,y,M::eye(),r,t,mask);
         // The same few labels support many wrong pairs, so one strong pair outweighs a crowd of weak ones.
-        if (count>=8) turns.push_back({e.first,e.second,r,count*count*count});
+        // A label is flat: matches off its plane show that the pair sees the object itself.
+        const double solid=count*(1-double(e.homographySupport)/double(e.links.size()));
+        if (count>=8) turns.push_back({e.first,e.second,r,solid*solid*solid});
     }
     std::stable_sort(turns.begin(),turns.end(),[](const auto& a,const auto& b){return a.support>b.support;});
     auto angle=[](const M& r){return std::acos(std::clamp((cv::trace(r)-1)/2,-1.,1.))*180/CV_PI;};
@@ -202,6 +216,9 @@ std::vector<std::array<size_t,2>> lookalikes(std::span<const Pinhole> cameras,co
     // Turns add up along a series, so only a gross contradiction counts.
     for (const auto& t:turns) if (group[t.first]==group[t.second] &&
         angle(world[t.second]*world[t.first].t()*t.r.t())>40) wrong.push_back({t.first,t.second});
+    for (const auto& f:flats) if (group[f.first]==group[f.second] &&
+        std::ranges::all_of(f.r,[&](const cv::Mat& r){return angle(world[f.second]*world[f.first].t()*M(r).t())>40;}))
+        wrong.push_back({f.first,f.second});
     std::ranges::sort(wrong);
     return wrong;
 }

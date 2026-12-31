@@ -26,22 +26,22 @@ public final class WorkService extends Service {
     private static final String CHANNEL="progress";
     private final Handler handler=new Handler(Looper.getMainLooper());
     private PowerManager.WakeLock lock;
+    private Project project;
 
-    static File photos(Context c) { return c.getExternalFilesDir("photos"); }
-    static File work(Context c) { return new File(c.getFilesDir(),"run"); }
-
-    static void start(Context c,boolean fresh) {
-        c.startForegroundService(new Intent(c,WorkService.class).putExtra("fresh",fresh));
+    static void start(Context c,Project p,boolean fresh) {
+        c.startForegroundService(new Intent(c,WorkService.class).putExtra("project",p.id).putExtra("fresh",fresh));
     }
 
     @Override public int onStartCommand(Intent intent,int flags,int id) {
         getSystemService(NotificationManager.class).createNotificationChannel(
             new NotificationChannel(CHANNEL,Text.get(this,"processing"),NotificationManager.IMPORTANCE_LOW));
+        if (lock==null) project=Project.find(this,intent.getStringExtra("project"));
         startForeground(1,notification(),ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         if (lock==null) {
+            if (project==null) { stopSelf();return START_NOT_STICKY; }
             lock=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"uowrum:work");
             lock.acquire();
-            Core.start(photos(this).getPath(),work(this).getPath(),getCacheDir().getPath(),intent.getBooleanExtra("fresh",false));
+            Core.start(project.photos().getPath(),project.work().getPath(),getCacheDir().getPath(),intent.getBooleanExtra("fresh",false),project.table);
             handler.post(this::watch);
         }
         return START_NOT_STICKY;
@@ -52,8 +52,8 @@ public final class WorkService extends Service {
         String text=stage==Core.READY?Text.get(this,"ready"):stage==Core.FAILED?Text.get(this,"phone_failed",Core.error()):
             stage==Core.IDLE?Text.get(this,"processing"):Text.get(this,"stage_percent",Text.stage(this,stage),Core.percent());
         return new Notification.Builder(this,CHANNEL).setSmallIcon(R.drawable.cube).setContentTitle("UowRum").setContentText(text)
-            .setOnlyAlertOnce(true).setContentIntent(PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),
-                PendingIntent.FLAG_IMMUTABLE)).build();
+            .setOnlyAlertOnce(true).setContentIntent(PendingIntent.getActivity(this,0,new Intent(this,ProjectActivity.class).putExtra("project",project==null?"":project.id),
+                PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT)).build();
     }
 
     private void watch() {
@@ -73,13 +73,13 @@ public final class WorkService extends Service {
 
     private void export() {
         ContentValues values=new ContentValues();
-        values.put(MediaStore.Downloads.DISPLAY_NAME,"model-"+System.currentTimeMillis()/1000+".glb");
+        values.put(MediaStore.Downloads.DISPLAY_NAME,project.name.replaceAll("[^\\p{L}\\p{N}]+","-")+"-"+System.currentTimeMillis()/1000+".glb");
         values.put(MediaStore.Downloads.MIME_TYPE,"model/gltf-binary");
         values.put(MediaStore.Downloads.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/UowRum");
         try {
             Uri target=getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,values);
             try (OutputStream out=getContentResolver().openOutputStream(target)) {
-                Files.copy(new File(work(this),"export/model.glb").toPath(),out);
+                Files.copy(new File(project.work(),"export/model.glb").toPath(),out);
             }
         } catch (Exception e) {
             Log.e("UowRum","Cannot copy the model to Downloads",e);

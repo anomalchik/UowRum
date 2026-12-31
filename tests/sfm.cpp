@@ -45,14 +45,15 @@ std::vector<Edge> synthetic(bool pureRotation,double turn=0.04) {
     return edges;
 }
 // A drum with the same labels on opposite sides, photographed all the way around.
-void lookalike() {
+// Large flat labels give the misleading pairs more matches than the honest ones have.
+void lookalike(uint32_t labels,bool flat) {
     constexpr size_t views=16;
     std::mt19937 engine(5);
     std::uniform_real_distribution<double> uniform(-1.,1.);
     struct Spot { double angle,height,radius; uint32_t label; };
     std::vector<Spot> spots;
     for (uint32_t i=0;i<900;++i) spots.push_back({3.14159265*uniform(engine),uniform(engine),1+.15*uniform(engine),i});
-    for (uint32_t i=0;i<90;++i) {
+    for (uint32_t i=0;i<labels;++i) {
         Spot s{.6*uniform(engine),.8*uniform(engine),1+.15*uniform(engine),1000+i};
         spots.push_back(s);
         s.angle+=3.14159265;s.label+=1000;
@@ -80,6 +81,8 @@ void lookalike() {
             if (p.feature>=1000 && (p.feature+1000==q.feature || q.feature+1000==p.feature)) e.links.push_back({p,q});
         if (e.links.size()<20) continue;
         wrong+=!near;
+        // From exactly opposite sides the label looks the same: one homography explains all of it.
+        if (flat) e.homographySupport=e.links.size()*(near?30:b==a+views/2?100:75)/100;
         edges.push_back(std::move(e));
     }
     require(wrong>=8,"The drum has no misleading pairs");
@@ -142,7 +145,8 @@ void separateGroups(bool honest) {
 }
 int main() try {
     tracks();
-    lookalike();
+    lookalike(90,false);
+    lookalike(400,true);
     separateGroups(true);
     separateGroups(false);
     std::vector<ur::Pinhole> cameras(6,k); // last view deliberately disconnected

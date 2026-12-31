@@ -27,7 +27,7 @@ std::atomic<int> stage{0};
 std::atomic<double> fraction{0};
 std::atomic<int64_t> began{0};
 std::mutex guard;
-std::string failure;
+std::string failure,place; // place: results folder of the last calculation
 
 int64_t now() {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -44,13 +44,13 @@ std::vector<std::string> names(const Project& p) {
     return list;
 }
 
-void reconstruct(const fs::path& photos,const fs::path& run,bool fresh) {
+void reconstruct(const fs::path& photos,const fs::path& run,bool fresh,bool table) {
     ScanOptions scan;
     scan.photos=photos;
     const auto found=scanDirectory(scan);
     // Masks lie next to the photos as NAME_msk.png. An incomplete set is reported as an error.
     const bool masks=found.matched>0;
-    const auto project=selectPhotos(found,Mode::object,masks);
+    const auto project=selectPhotos(found,table?Mode::turntable:Mode::object,masks);
     if (project.views.size()<2) throw std::runtime_error("Need at least two photographs");
     int done=fresh?0:completed(run);
     if (done && names(loadProject(run/"input"))!=names(project)) done=0;
@@ -73,13 +73,15 @@ void reconstruct(const fs::path& photos,const fs::path& run,bool fresh) {
         if (!file) throw std::runtime_error("Cannot write the result, storage may be full");
     };
     step(1,{"pairs","poses"},[&](const Progress& progress) {
-        // The surroundings help to find the cameras, so masks are not used here.
         // Long series compare neighbours only, as on the desktop.
         PairOptions pairs;
-        if (project.views.size()<=100) pairs.window.reset();
-        analyzeSeries(project,pairs,false,run/"pairs",MatchProfile::thorough,progress.range(0,.95));
+        pairs.closedLoop=table;
+        if (!table && project.views.size()<=100) pairs.window.reset();
+        analyzeSeries(project,pairs,masks,run/"pairs",MatchProfile::thorough,progress.range(0,.95));
         AlignOptions options;
         options.calibrate=options.deferCloud=true;
+        options.guideMasks=masks;
+        if (table) options.solver=TableSolver::hybrid;
         options.progress=progress.range(.95,1);
         alignProject(project,run/"pairs",run/"poses",options);
     });
@@ -193,22 +195,30 @@ void report(const char* message) {
     failure=message;
 }
 bool busy() { return stage>0 && stage<ready; }
+bool current(const std::string& run) {
+    std::lock_guard lock(guard);
+    return place==run;
+}
 jobject buffer(JNIEnv* env,std::vector<uint8_t>& data) { return env->NewDirectByteBuffer(data.data(),jlong(data.size())); }
 Model& model(jlong handle) { return *reinterpret_cast<Model*>(handle); }
 }
 
 extern "C" {
-JNIEXPORT void JNICALL Java_org_uowrum_app_Core_start(JNIEnv* env,jclass,jstring photos,jstring work,jstring temp,jboolean fresh) {
+JNIEXPORT void JNICALL Java_org_uowrum_app_Core_start(JNIEnv* env,jclass,jstring photos,jstring work,jstring temp,jboolean fresh,jboolean table) {
     if (busy()) return;
     setenv("TMPDIR",text(env,temp).c_str(),1);
+    {
+        std::lock_guard lock(guard);
+        place=text(env,work);
+    }
     fraction=0;
     began=now();
     stage=1;
-    std::thread([photos=fs::path(text(env,photos)),run=fs::path(text(env,work)),fresh=bool(fresh)] {
+    std::thread([photos=fs::path(text(env,photos)),run=fs::path(text(env,work)),fresh=bool(fresh),table=bool(table)] {
         // All worker threads inherit this. Otherwise they take every core and the screen stops responding.
         setpriority(PRIO_PROCESS,id_t(gettid()),10);
         try {
-            reconstruct(photos,run,fresh);
+            reconstruct(photos,run,fresh,table);
             stage=ready;
         } catch (const std::exception& e) {
             report(e.what());
@@ -217,6 +227,7 @@ JNIEXPORT void JNICALL Java_org_uowrum_app_Core_start(JNIEnv* env,jclass,jstring
     }).detach();
 }
 JNIEXPORT jint JNICALL Java_org_uowrum_app_Core_stage(JNIEnv*,jclass) { return stage; }
+JNIEXPORT jboolean JNICALL Java_org_uowrum_app_Core_current(JNIEnv* env,jclass,jstring work) { return ::current(text(env,work)); }
 JNIEXPORT jint JNICALL Java_org_uowrum_app_Core_percent(JNIEnv*,jclass) { return jint(100*fraction); }
 JNIEXPORT jstring JNICALL Java_org_uowrum_app_Core_error(JNIEnv* env,jclass) {
     std::lock_guard lock(guard);
@@ -225,7 +236,7 @@ JNIEXPORT jstring JNICALL Java_org_uowrum_app_Core_error(JNIEnv* env,jclass) {
 JNIEXPORT jintArray JNICALL Java_org_uowrum_app_Core_seconds(JNIEnv* env,jclass,jstring work) {
     const fs::path run(text(env,work));
     const int current=stage;
-    const bool working=current>0 && current<ready;
+    const bool working=current>0 && current<ready && ::current(run.string());
     std::vector<jint> list;
     for (int k=1,n=working?current-1:completed(run);k<=n;++k) {
         jint seconds=0;

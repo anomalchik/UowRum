@@ -10,8 +10,10 @@ final class Core {
     static { System.loadLibrary("uowrum_app"); }
 
     /** Continues an interrupted run of the same photographs unless a fresh one is requested. */
-    static native void start(String photos,String work,String temp,boolean fresh);
+    static native void start(String photos,String work,String temp,boolean fresh,boolean table);
     static native int stage();
+    /** Whether the running or the last calculation belongs to this results folder. */
+    static native boolean current(String work);
     static native int percent();
     static native String error();
     /** Seconds of every finished stage; the last one may still be running. */

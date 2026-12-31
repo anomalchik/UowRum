@@ -3,51 +3,52 @@ package org.uowrum.app;
 import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
-import android.graphics.Color;
+import android.graphics.Bitmap;
+import android.graphics.ImageDecoder;
+import android.graphics.Outline;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
-import android.os.Process;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowManager;
-import android.widget.Button;
+import android.view.ViewOutlineProvider;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
-import java.util.Locale;
+import java.io.File;
+import java.io.IOException;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
-/** The model on the whole screen with the list of stages above it. */
+/** The list of projects. */
 public final class MainActivity extends Activity {
-    private final Handler handler=new Handler(Looper.getMainLooper());
-    private ModelView model;
-    private TextView text;
-    private Button button;
-    private int shown=-1,percent=-1;
-    private long processor;
-    private boolean blink;
+    private final ExecutorService loader=Executors.newSingleThreadExecutor();
+    private LinearLayout list;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        Project.adopt(this);
         FrameLayout root=new FrameLayout(this);
-        model=new ModelView(this);
-        root.addView(model);
-        int gap=Math.round(16*getResources().getDisplayMetrics().density);
-        text=new TextView(this);
-        text.setTextColor(Color.WHITE);
-        text.setTextSize(16);
-        text.setShadowLayer(6,0,0,Color.BLACK);
-        text.setPadding(gap,gap,gap,gap);
-        root.addView(text,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
-        button=new Button(this);
-        FrameLayout.LayoutParams place=new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
-        place.bottomMargin=gap;
-        root.addView(button,place);
+        root.setBackgroundColor(Ui.BACK);
         root.setFitsSystemWindows(true);
-        button.setOnClickListener(v -> {
-            // The core has no cancellation points inside a stage. Finished stages stay on disk.
-            if (Core.busy()) { finishAndRemoveTask();Process.killProcess(Process.myPid()); }
-            else WorkService.start(this,finished()==Core.STAGES);
-        });
+        LinearLayout page=Ui.column(this);
+        page.addView(Ui.bar(this,Ui.text(this,"UowRum",20,Ui.TEXT),false));
+        ScrollView scroll=new ScrollView(this);
+        list=Ui.column(this);
+        int gap=Ui.px(this,16);
+        // The last card must not hide under the button.
+        list.setPadding(gap,0,gap,Ui.px(this,96));
+        scroll.addView(list);
+        page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        root.addView(page);
+        ImageView add=Ui.icon(this,R.drawable.plus,Text.get(this,"new_project"),
+            () -> startActivity(new Intent(this,ModeActivity.class)));
+        add.setBackground(Ui.plate(this,Ui.PRIMARY,16));
+        add.setElevation(Ui.px(this,6));
+        FrameLayout.LayoutParams place=new FrameLayout.LayoutParams(Ui.px(this,60),Ui.px(this,60),Gravity.BOTTOM|Gravity.END);
+        place.setMargins(0,0,gap,gap);
+        root.addView(add,place);
         setContentView(root);
         requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},1);
         command(getIntent());
@@ -55,55 +56,59 @@ public final class MainActivity extends Activity {
 
     @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent);command(intent); }
 
-    // adb shell am start -n org.uowrum.app/.MainActivity --ez start true [--ez fresh true]
+    // adb shell am start -n org.uowrum.app/.MainActivity --ez start true [--ez fresh true] [--es project ID]
     private void command(Intent intent) {
-        if (intent.getBooleanExtra("start",false) && !Core.busy()) WorkService.start(this,intent.getBooleanExtra("fresh",false));
+        if (!intent.getBooleanExtra("start",false)) return;
         intent.removeExtra("start");
+        Project p=Project.find(this,intent.getStringExtra("project"));
+        List<Project> all=Project.all(this);
+        if (p==null && !all.isEmpty()) p=all.get(0);
+        if (p==null) return;
+        if (!Core.busy()) WorkService.start(this,p,intent.getBooleanExtra("fresh",false));
+        ProjectActivity.open(this,p);
     }
 
-    private int finished() {
-        int count=Core.seconds(WorkService.work(this).getPath()).length;
-        return Core.busy()?count-1:count;
-    }
-    private static String time(int seconds) { return String.format(Locale.ROOT,"%d:%02d",seconds/60,seconds%60); }
-
-    // Some steps cannot tell their progress. The mark blinks only while the calculation really works.
-    private String mark() {
-        long time=Process.getElapsedCpuTime();
-        if (time-processor>300 || percent!=Core.percent()) blink=!blink;
-        processor=time;percent=Core.percent();
-        return blink?"▶ ":"▷ ";
-    }
-
-    private void refresh() {
-        int[] seconds=Core.seconds(WorkService.work(this).getPath());
-        String[] files=WorkService.photos(this).list((folder,name) -> !name.toLowerCase(java.util.Locale.ROOT).endsWith("_msk.png"));
-        int photos=files==null?0:files.length,done=finished();
-        StringBuilder list=new StringBuilder(photos>0?Text.get(this,"phone_photos",photos):
-            Text.get(this,"phone_empty",WorkService.photos(this)));
-        for (int i=0;i<seconds.length;++i) {
-            list.append('\n').append(i<done?"✓ ":mark());
-            list.append(i<done?Text.stage(this,i+1):Text.get(this,"stage_percent",Text.stage(this,i+1),Core.percent()));
-            list.append("   ").append(time(seconds[i]));
+    @Override protected void onResume() {
+        super.onResume();
+        list.removeAllViews();
+        List<Project> projects=Project.all(this);
+        if (projects.isEmpty()) {
+            TextView empty=Ui.text(this,Text.get(this,"no_projects"),16,Ui.DIM);
+            empty.setGravity(Gravity.CENTER);
+            list.addView(empty,Ui.below(this,160));
         }
-        if (Core.stage()==Core.FAILED) list.append('\n').append(Text.get(this,"phone_failed",Core.error()));
-        if (done==Core.STAGES) {
-            int total=0;
-            for (int s:seconds) total+=s;
-            list.append('\n').append(Text.get(this,"ready")).append("   ").append(time(total));
-        }
-        text.setText(list);
-        button.setText(Text.get(this,Core.busy()?"stop":done==Core.STAGES?"phone_rebuild":done>0?"phone_continue":"phone_build"));
-        button.setVisibility(Core.busy() || photos>1?View.VISIBLE:View.GONE);
-        if (Core.busy()) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        if (done!=shown) {
-            shown=done;
-            model.load(WorkService.work(this).getPath());
-        }
-        handler.postDelayed(this::refresh,500);
+        for (Project p:projects) list.addView(card(p),Ui.below(this,12));
     }
 
-    @Override protected void onResume() { super.onResume();model.onResume();refresh(); }
-    @Override protected void onPause() { handler.removeCallbacksAndMessages(null);model.onPause();super.onPause(); }
+    private View card(Project p) {
+        List<File> photos=p.list();
+        String work=p.work().getPath();
+        int done=Core.seconds(work).length;
+        String state=Core.busy() && Core.current(work)?Text.get(this,"processing"):
+            done==Core.STAGES?Text.get(this,"ready"):done>0?Text.stage(this,done):Text.get(this,"not_built");
+        View card=Ui.tile(this,p.table?R.drawable.scan_table:R.drawable.scan_object,p.name,
+            Text.get(this,"phone_photos",photos.size())+"   ·   "+state,() -> ProjectActivity.open(this,p));
+        if (!photos.isEmpty()) {
+            ImageView picture=(ImageView)((LinearLayout)card).getChildAt(0);
+            loader.execute(() -> {
+                try {
+                    Bitmap small=ImageDecoder.decodeBitmap(ImageDecoder.createSource(photos.get(0)),(decoder,info,source) ->
+                        decoder.setTargetSampleSize(Math.max(1,Math.min(info.getSize().getWidth(),info.getSize().getHeight())/300)));
+                    runOnUiThread(() -> {
+                        picture.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                        picture.setImageBitmap(small);
+                        picture.setClipToOutline(true);
+                        picture.setOutlineProvider(new ViewOutlineProvider() {
+                            @Override public void getOutline(View v,Outline o) { o.setRoundRect(0,0,v.getWidth(),v.getHeight(),Ui.px(v.getContext(),6)); }
+                        });
+                    });
+                } catch (IOException e) {
+                    // A damaged photograph is reported by the calculation; here the picture of the mode stays.
+                }
+            });
+        }
+        return card;
+    }
+
+    @Override protected void onDestroy() { loader.shutdownNow();super.onDestroy(); }
 }
