@@ -7,7 +7,31 @@ using namespace ur::sfm;
 
 double panel(double x,double y) { return 4+.1*x+.02*y+.006*std::sin(60*x); }
 
+// A plate and thin bars in front of a blurred meadow; their depth has spread four pixels too far.
+bool borders() {
+    cv::Mat rgb(240,320,CV_8UC3);
+    std::vector<float> depth(240*320);
+    auto solid=[](int x,int y){return (x>=60 && x<160 && y>=60 && y<180) || (x>=200 && x<290 && x%12<4 && y>=60 && y<180);};
+    for (int y=0;y<240;++y) for (int x=0;x<320;++x) {
+        const int noise=(x*7+y*13)%9-4;
+        rgb.at<cv::Vec3b>(y,x)=solid(x,y)?cv::Vec3b(uint8_t(70+noise),uint8_t(75+noise),uint8_t(95+noise)):
+                                          cv::Vec3b(uint8_t(120+x/20),uint8_t(160+y/20),uint8_t(60+noise));
+        bool spread=false;
+        for (int k=-4;k<=4 && !spread;++k) spread=solid(x+k,y) || solid(x,y+k);
+        if (spread && !(x>=196 && !solid(x,y))) depth[y*320+x]=4;
+    }
+    const auto before=depth;
+    separate(depth,rgb);
+    size_t halo=0,cleared=0,body=0,kept=0;
+    for (int y=0;y<240;++y) for (int x=0;x<320;++x) if (before[y*320+x]>0) {
+        if (solid(x,y)) { ++body;kept+=depth[y*320+x]>0; } else { ++halo;cleared+=!(depth[y*320+x]>0); }
+    }
+    std::cout<<"halo "<<cleared<<" / "<<halo<<", subject "<<kept<<" / "<<body<<'\n';
+    return halo>500 && cleared*10>=halo*9 && kept*100>=body*99;
+}
+
 int main() {
+    if (!borders()) { std::cerr<<"Border pixels misjudged\n"; return 1; }
     std::vector<Camera> cams(4);
     std::vector<std::vector<size_t>> neighbours;
     std::vector<std::vector<float>> maps,truth;

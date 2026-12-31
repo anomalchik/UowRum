@@ -1,5 +1,6 @@
 #pragma once
 #include "scene.hpp"
+#include <opencv2/core.hpp>
 #include <functional>
 #include <vector>
 namespace ur::sfm {
@@ -13,4 +14,7 @@ struct DepthStore {
 };
 void agree(const std::vector<Camera>& cams,const std::vector<std::vector<size_t>>& neighbours,const DepthStore& maps,
            int rounds=6,const std::function<void(double)>& progress={});
+// Beside a sharp edge of the subject a blurred background takes over its depth. Such pixels look like
+// the far side of the edge, not like the surface they were assigned to: clear them.
+void separate(std::vector<float>& depth,const cv::Mat& rgb);
 }

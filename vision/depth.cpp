@@ -739,6 +739,9 @@ std::vector<DepthReport> stereoMaps(const Project& project,const std::vector<Cam
             confidence[u]=std::clamp(1-p[3],.01f,1.f);
             for (int l=0;l<3;++l) normals[u][l]=int8_t(std::lround(n[l]*127.));
         });
+        cv::Mat rgb;
+        prepare(project.views[i],r.size,false,&rgb);
+        separate(z,rgb);
         r.valid=size_t(std::ranges::count_if(z,[](float v){return v>0;}));
         if (!r.valid) {
             skipped.push_back({{"frame",i+1},{"reason","No reliable depths"}});

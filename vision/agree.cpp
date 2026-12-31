@@ -2,8 +2,48 @@
 #include "surface.hpp"
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
+#include <array>
 
 namespace ur::sfm {
+void separate(std::vector<float>& depth,const cv::Mat& rgb) {
+    const int w=rgb.cols,h=rgb.rows;
+    const int step=std::max(1,int(std::lround(std::max(w,h)/1600.))),border=6,reach=10;
+    const cv::Mat z(h,w,CV_32F,depth.data());
+    cv::Mat low,high,distance;
+    cv::erode(z,low,{});cv::dilate(z,high,{});
+    cv::Mat smooth(h,w,CV_8U);
+    for (size_t u=0;u<depth.size();++u) smooth.data[u]=low.ptr<float>()[u]>0 && high.ptr<float>()[u]<1.02f*low.ptr<float>()[u];
+    cv::distanceTransform(smooth,distance,cv::DIST_L2,3);
+    std::vector<uint8_t> wrong(depth.size());
+    surface::parallel(depth.size(),[&](size_t u) {
+        if (!(depth[u]>0) || distance.ptr<float>()[u]>border*step) return;
+        const int x=int(u%w),y=int(u/w);
+        const auto& own=rgb.at<cv::Vec3b>(y,x);
+        // Likeness to the same side, to its part away from the edge, and to what lies behind.
+        std::array<float,3> like{};
+        std::array<int,3> count{};
+        for (int b=-reach;b<=reach;++b) for (int a=-reach;a<=reach;++a) {
+            const int px=x+a*step,py=y+b*step;
+            if ((!a && !b) || px<0 || py<0 || px>=w || py>=h) continue;
+            const size_t at=size_t(py)*w+px;
+            const float other=depth[at];
+            if (other>0 && other<.98f*depth[u]) continue; // something in front of both
+            const auto& c=rgb.at<cv::Vec3b>(py,px);
+            const int dr=c[0]-own[0],dg=c[1]-own[1],db=c[2]-own[2];
+            const float k=std::exp(-float(dr*dr+dg*dg+db*db)/600);
+            const bool behind=!(other>0) || other>1.02f*depth[u];
+            const int kind=behind?2:0;
+            like[kind]+=k;++count[kind];
+            if (!behind && distance.ptr<float>()[at]>border*step) { like[1]+=k;++count[1]; }
+        }
+        if (count[2]*10<count[0]+count[2]) return;
+        // Wrong pixels support each other, so prefer the inside of the subject. Thin bars have none.
+        const int same=count[1]>=8;
+        const float inside=like[same]/std::max(1,count[same]),outside=like[2]/count[2];
+        wrong[u]=outside>.2f && outside>2.5f*inside;
+    });
+    for (size_t u=0;u<depth.size();++u) if (wrong[u]) depth[u]=0;
+}
 void agree(const std::vector<Camera>& cams,const std::vector<std::vector<size_t>>& neighbours,const DepthStore& maps,
            int rounds,const std::function<void(double)>& progress) {
     // Both maps see the same place, whichever of them chose the other.
