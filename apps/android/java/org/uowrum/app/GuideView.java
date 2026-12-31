@@ -16,6 +16,14 @@ import java.util.List;
  * a ring that turns with the table. Every place is photographed once.
  */
 final class GuideView extends View {
+    /** What one picture tells about the phone; the first camera is one unit away from the object, Y is up. */
+    static final class State {
+        boolean tracking;
+        long time;
+        int pick; // number of the choice that target belongs to
+        float[] camera,target; // target is null until the object is found
+        final float[] screen=new float[16]; // world to clip space
+    }
     static final int GLOBE=0,RING=1,NONE=2;
     private static final int SLOTS=60;
     private static final double CATCH=9,CATCH_TURN=2,APART=5; // degrees
@@ -26,7 +34,7 @@ final class GuideView extends View {
     private int kind;
     private boolean active;
     private boolean[] done=new boolean[0];
-    private ArView.State place;
+    private State place;
     private float radius;
     private double north,angle; // of the globe; of the turntable, radians
     private long flash;
@@ -39,7 +47,7 @@ final class GuideView extends View {
     private float[] border; // of the object in the picture basis
     private float[] stood; // the followed spot when the globe was built
     private boolean pending; // the border is being looked for
-    private ArView.State basis;
+    private State basis;
     private final List<float[]> edge=new ArrayList<>(); // the border in the room
     private final float[] shift=new float[3]; // from the followed spot to the middle of the object
 
@@ -60,12 +68,9 @@ final class GuideView extends View {
         kind=what;active=false;
         invalidate();
     }
-    /**
-     * The object is chosen, the globe stands around it already before the series. seen: the picture in
-     * which it was chosen, null if positions are known only from the choice on.
-     */
-    void choose(int number,ArView.State seen,boolean outlined) {
-        pick=number;basis=seen;border=stood=null;pending=outlined;
+    /** The object is chosen, the globe stands around it already before the series. */
+    void choose(int number,boolean outlined) {
+        pick=number;basis=null;border=stood=null;pending=outlined;
         place=null;radius=0;
         edge.clear();
         java.util.Arrays.fill(shift,0);
@@ -87,7 +92,7 @@ final class GuideView extends View {
         invalidate();
     }
 
-    void place(ArView.State state) {
+    void place(State state) {
         place=kind==GLOBE && pick!=0 && state.pick==pick && state.tracking && state.target!=null?state:null;
         if (place!=null) {
             if (basis==null) basis=state;
@@ -124,9 +129,7 @@ final class GuideView extends View {
         far=(float)Math.sqrt(far);
         for (float[] p:points) size=Math.max(size,(float)Math.sqrt((p[0]-middle[0])*(p[0]-middle[0])+(p[1]-middle[1])*(p[1]-middle[1])+(p[2]-middle[2])*(p[2]-middle[2])));
         radius=Math.max(.12f*far,Math.min(.5f*far,1.1f*size));
-        // ARCore gives a spot on the surface, the own tracker looks for the middle by itself.
-        float inside=basis.metric?.5f*radius/far:0;
-        for (int k=0;k<3;++k) shift[k]=middle[k]-target[k]+inside*(middle[k]-basis.camera[k]);
+        for (int k=0;k<3;++k) shift[k]=middle[k]-target[k];
         edge.clear();
         edge.addAll(points);
         north=0;
@@ -134,7 +137,7 @@ final class GuideView extends View {
         north=Math.atan2(target[2]+shift[2]-c[2],c[0]-target[0]-shift[0]);
     }
     /** Point of the room seen at x, y of clip space at a depth. */
-    static float[] at(float[] m,float x,float y,float depth) {
+    private static float[] at(float[] m,float x,float y,float depth) {
         // Third row of the matrix is not used: the tracker leaves it empty.
         double[][] a={{m[0],m[4],m[8],x*depth-m[12]},{m[1],m[5],m[9],y*depth-m[13]},{m[3],m[7],m[11],depth-m[15]}};
         double d=det(a,0,1,2);
@@ -177,7 +180,7 @@ final class GuideView extends View {
 
     /** Side from which the camera sees the object, in the axes of the globe. */
     private float[] side() {
-        // Here Z is up, in ARCore it is Y.
+        // Here Z is up, in the State it is Y.
         double x=place.camera[0]-place.target[0],y=place.target[2]-place.camera[2],z=place.camera[1]-place.target[1];
         double length=Math.max(1e-6,Math.sqrt(x*x+y*y+z*z)),c=Math.cos(north),s=Math.sin(north);
         return new float[]{(float)((c*x+s*y)/length),(float)((c*y-s*x)/length),(float)(z/length)};

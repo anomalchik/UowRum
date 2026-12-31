@@ -306,7 +306,7 @@ JNIEXPORT jfloatArray JNICALL Java_org_uowrum_app_Core_track(JNIEnv* env,jclass,
     } catch (const std::exception& e) {
         report(e.what());
     }
-    // As in ARCore: Y is up, the matrix goes by columns.
+    // As in OpenGL: Y is up, the matrix goes by columns.
     std::array<float,24> out{float(s.aimed),float(s.tracking),float(s.camera[0]),float(s.camera[2]),float(-s.camera[1]),
                              float(s.target[0]),float(s.target[2]),float(-s.target[1])};
     const double scale[3]{2*f,-2*f*width/height,1};

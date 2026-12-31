@@ -39,7 +39,6 @@ import android.util.Size;
 import android.util.SizeF;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
-import android.view.PixelCopy;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
@@ -47,12 +46,6 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
-import com.google.ar.core.ArCoreApk;
-import com.google.ar.core.Config;
-import com.google.ar.core.Session;
-import com.google.ar.core.SharedCamera;
-import com.google.ar.core.exceptions.UnavailableApkTooOldException;
-import com.google.ar.core.exceptions.UnavailableException;
 import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -61,7 +54,6 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
-import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -71,9 +63,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * object, one photograph from each; with a turntable at equal angles or intervals. Or every photograph
  * is taken by hand.
  */
-public final class CaptureActivity extends Activity implements SensorEventListener,TextureView.SurfaceTextureListener,ArView.Listener {
-    // ARCore loses close objects: on OnePlus CPH2769 it placed a keyboard on the desk 97 m away.
-    private static final boolean ARCORE=false;
+public final class CaptureActivity extends Activity implements SensorEventListener,TextureView.SurfaceTextureListener {
     private static final int AUTO=0,TIME=1,MANUAL=2;
     private static final long PAUSE=700,INTERVAL=2000; // milliseconds
     private static final double BLUR=8,SHARP=3,STILL=.06; // pixels of the photograph, allowed and wished; radians per second
@@ -84,12 +74,9 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private FrameLayout root;
     private FrameLayout.LayoutParams frame;
     private TextureView preview;
-    private ArView view; // null: guidance by the core
-    private Session ar;
-    private int texture;
-    private boolean asked,aimed;
-    private ArView.State before;
-    // Without ARCore the core follows the object itself.
+    private boolean aimed;
+    private GuideView.State before;
+    // The core follows the object in small pictures of the camera.
     private ImageReader eyes;
     private HandlerThread follower,senses;
     private long tracker,spinner;
@@ -102,7 +89,6 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private volatile float[] aim; // x, y, number of the choice
     private int followed; // follower thread: the choice in work
     private int picks,picked; // number of choices; the current one, zero without
-    private ArView.State newest;
     private final float[][] turns=new float[64][];
     private final long[] moments=new long[64];
     private int turned;
@@ -147,11 +133,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         preview=new TextureView(this);
         int width=getResources().getDisplayMetrics().widthPixels;
         frame=new FrameLayout.LayoutParams(width,width*4/3,Gravity.CENTER);
-        if (project.table || !ARCORE) root.addView(preview,frame);
-        else {
-            view=new ArView(this,this);
-            root.addView(view,frame);
-        }
+        root.addView(preview,frame);
         guide=new GuideView(this,this::pick);
         root.addView(guide,frame);
         int gap=Ui.px(this,16);
@@ -191,9 +173,8 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         last=0;
         restart=true;
         // Without a choice the object is in the middle.
-        if (!project.table && picked==0) choose(.5f,.5f,null,false);
+        if (!project.table && picked==0) choose(.5f,.5f,false);
         show();
-        if (view!=null) view.fix();
         guide.begin();
     }
 
@@ -207,12 +188,11 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         finish();
     }
 
-    private void choose(float x,float y,ArView.State seen,boolean outlined) {
+    private void choose(float x,float y,boolean outlined) {
         picked=++picks;
         aimed=false;
-        guide.choose(picked,seen,outlined);
-        if (view!=null) view.choose(x,y,picked);
-        else aim=new float[]{x,y,picked};
+        guide.choose(picked,outlined);
+        aim=new float[]{x,y,picked};
     }
 
     /** The user has circled the object with a finger or touched it. */
@@ -224,15 +204,11 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             top=Math.min(top,path[i+1]);bottom=Math.max(bottom,path[i+1]);
         }
         x=(left+right)/2;y=(top+bottom)/2;
-        // ARCore knows positions before the choice; the own tracker starts with it.
-        choose(x,y,view!=null && newest!=null && newest.tracking?newest:null,true);
+        choose(x,y,true);
         int number=picked;
         Bitmap picture=Bitmap.createBitmap(240,320,Bitmap.Config.ARGB_8888);
-        if (view==null) { preview.getBitmap(picture);outline(picture,path,number); }
-        else PixelCopy.request(view,picture,result -> {
-            if (result==PixelCopy.SUCCESS) outline(picture,path,number);
-            else guide.outline(number,new float[0]);
-        },main);
+        preview.getBitmap(picture);
+        outline(picture,path,number);
     }
     private void outline(Bitmap picture,float[] path,int number) {
         new Thread(() -> {
@@ -264,7 +240,6 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     @Override protected void onResume() { super.onResume();resumeCamera(); }
     private void resumeCamera() {
         if (project==null || checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED) return;
-        if (view!=null && !prepare()) return;
         thread=new HandlerThread("camera");
         thread.start();
         background=new Handler(thread.getLooper());
@@ -272,27 +247,21 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         if (turn==null) turn=sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
         running=false;
         picked=0;
-        newest=null;
         show();
         guide.forget();
-        if (view==null) {
-            // Its own thread: saving a photograph must not delay the rotation.
-            senses=new HandlerThread("senses");
-            senses.start();
-            if (turn!=null) sensors.registerListener(history,turn,5000,new Handler(senses.getLooper()));
-            follower=new HandlerThread("follower");
-            follower.start();
-            if (!project.table) tracker=Core.tracker();
-            stand=null;
-            aimed=false;
-            aim=null;
-        }
+        // Its own thread: saving a photograph must not delay the rotation.
+        senses=new HandlerThread("senses");
+        senses.start();
+        if (turn!=null) sensors.registerListener(history,turn,5000,new Handler(senses.getLooper()));
+        follower=new HandlerThread("follower");
+        follower.start();
+        if (!project.table) tracker=Core.tracker();
+        stand=null;
+        aimed=false;
+        aim=null;
         Sensor gyroscope=sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
         if (gyroscope!=null) sensors.registerListener(this,gyroscope,SensorManager.SENSOR_DELAY_GAME);
-        if (view!=null) {
-            view.onResume();
-            if (texture!=0) open();
-        } else if (preview.isAvailable()) open();
+        if (preview.isAvailable()) open();
         else preview.setSurfaceTextureListener(this);
     }
 
@@ -301,11 +270,6 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         if (sensors!=null) { sensors.unregisterListener(this);sensors.unregisterListener(history); }
         session=null;
         before=null;
-        if (view!=null && thread!=null) {
-            view.halt();
-            view.onPause();
-            if (ar!=null) ar.pause();
-        }
         if (device!=null) { device.close();device=null; }
         if (thread!=null) {
             // A photograph being saved is finished first.
@@ -317,6 +281,8 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             follower.quit();
             try { follower.join(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             follower=null;
+            try { if (tape!=null) tape.close(); } catch (IOException e) { Log.w("UowRum","Tape",e); }
+            tape=null;taped=0;
             senses.quit();
             if (tracker!=0) Core.forget(tracker);
             if (spinner!=0) Core.halt(spinner);
@@ -328,66 +294,8 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         wanted.set(false);
     }
 
-    @Override protected void onDestroy() {
-        if (ar!=null) ar.close();
-        super.onDestroy();
-    }
-
-    /** False while Google Play installs ARCore; this screen resumes afterwards. */
-    private boolean prepare() {
-        if (ar!=null) return true;
-        try {
-            // An installed service is tried even on a phone that Google has not certified.
-            boolean installed=true;
-            try { getPackageManager().getPackageInfo("com.google.ar.core",0); }
-            catch (PackageManager.NameNotFoundException e) { installed=false; }
-            if (!installed) {
-                // Offer to install it only where Google says that it works.
-                if (ArCoreApk.getInstance().checkAvailability(this)!=ArCoreApk.Availability.SUPPORTED_NOT_INSTALLED)
-                    throw new IllegalStateException("ARCore is not available");
-                if (install()) return false;
-            }
-            try { ar=new Session(this,EnumSet.of(Session.Feature.SHARED_CAMERA)); }
-            catch (UnavailableApkTooOldException e) {
-                if (install()) return false;
-                throw e;
-            }
-            Config config=ar.getConfig().setFocusMode(Config.FocusMode.AUTO).setUpdateMode(Config.UpdateMode.LATEST_CAMERA_IMAGE)
-                .setLightEstimationMode(Config.LightEstimationMode.DISABLED).setPlaneFindingMode(Config.PlaneFindingMode.HORIZONTAL);
-            ar.configure(config);
-        } catch (UnavailableException|RuntimeException|LinkageError e) {
-            forget(e);
-        }
-        return true;
-    }
-
-    private boolean install() throws UnavailableException {
-        boolean first=!asked;
-        asked=true;
-        return ArCoreApk.getInstance().requestInstall(this,first)==ArCoreApk.InstallStatus.INSTALL_REQUESTED;
-    }
-
-    /** Continue without ARCore. */
-    private void forget(Throwable reason) {
-        Log.w("UowRum","ARCore",reason);
-        root.removeView(view);
-        view=null;
-        if (ar!=null) { ar.close();ar=null; }
-        root.addView(preview,0,frame);
-    }
-    private void retry(Throwable reason) {
-        main.post(() -> {
-            if (view==null || thread==null || isFinishing()) return;
-            pauseCamera();
-            forget(reason);
-            resumeCamera();
-        });
-    }
-
-    @Override public void ready(int id) { texture=id;if (view!=null && thread!=null && device==null && reader==null) open(); }
-    @Override public void frame(ArView.State state) {
+    private void frame(GuideView.State state) {
         if (thread==null) return;
-        newest=state;
         aimed=picked!=0 && state.pick==picked && state.target!=null;
         guide.place(state);
         double distance=guide.distance();
@@ -400,15 +308,12 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             before=state;
         }
         if (!running && picked==0) decide();
-        else if (view==null && !aimed) {
+        else if (!aimed) {
             // Nothing to hold on to in this picture, try the next one. The phone has moved: only the middle is known.
-            if (state.pick==picked) choose(.5f,.5f,null,false);
+            if (state.pick==picked) choose(.5f,.5f,false);
             hint.setText(Text.get(this,"hint_search"));
-        } else if (!state.tracking) hint.setText(Text.get(this,view==null?"hint_lost":"hint_tracking"));
-        else if (!aimed) hint.setText(Text.get(this,"hint_search"));
+        } else if (!state.tracking) hint.setText(Text.get(this,"hint_lost"));
         else decide();
-        if (view!=null && ++looked%30==0) Log.i("UowRum","ARCore "+state.tracking+", camera "+Arrays.toString(state.camera)+", object "+Arrays.toString(state.target)+
-            ", distance "+distance);
     }
 
     private final SensorEventListener history=new SensorEventListener() {
@@ -473,10 +378,11 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             float[] spot=aim;
             boolean now=spot!=null;
             if (now) { followed=(int)spot[2];if (aim==spot) aim=null; }
+            record(plane,image.getWidth(),image.getHeight(),turn==null?90:turn,focal,rotation,time,now?spot:null);
             long began=System.nanoTime();
             float[] s=Core.track(tracker,plane.getBuffer(),image.getWidth(),image.getHeight(),plane.getRowStride(),turn==null?90:turn,focal,rotation,now,now?spot[0]:0,now?spot[1]:0);
             long spent=(System.nanoTime()-began)/1000000;
-            ArView.State state=new ArView.State();
+            GuideView.State state=new GuideView.State();
             state.time=time;
             state.pick=followed;
             state.tracking=s[1]>0;
@@ -489,6 +395,31 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             main.post(() -> frame(state));
         } catch (IllegalStateException e) {
             // The screen is being closed.
+        }
+    }
+    // For tuning on a computer: input of the tracker, only if the folder "track" has been created by hand.
+    private java.io.DataOutputStream tape;
+    private long taped;
+    private void record(Image.Plane plane,int w,int h,int turn,float focal,float[] rotation,long time,float[] spot) {
+        File folder=new File(getExternalFilesDir(null),"track");
+        if (!folder.isDirectory() || taped>1200000000L) return;
+        try {
+            if (spot!=null) {
+                if (tape!=null) tape.close();
+                taped=0;
+                tape=new java.io.DataOutputStream(new java.io.BufferedOutputStream(new java.io.FileOutputStream(new File(folder,time+".raw")),1<<20));
+            }
+            if (tape==null) return;
+            tape.writeInt(w);tape.writeInt(h);tape.writeInt(turn);tape.writeFloat(focal);tape.writeLong(time);
+            for (float f:rotation) tape.writeFloat(f);
+            tape.writeFloat(spot==null?-1:spot[0]);tape.writeFloat(spot==null?-1:spot[1]);
+            ByteBuffer data=plane.getBuffer().duplicate();
+            byte[] row=new byte[w];
+            for (int y=0;y<h;++y) { data.position(y*plane.getRowStride());data.get(row);tape.write(row); }
+            taped+=w*h;
+        } catch (IOException e) {
+            Log.w("UowRum","Tape",e);
+            tape=null;
         }
     }
     private static double degrees(double cosine) { return Math.toDegrees(Math.acos(Math.max(-1,Math.min(1,cosine)))); }
@@ -556,10 +487,6 @@ public final class CaptureActivity extends Activity implements SensorEventListen
                 Integer facing=info.get(CameraCharacteristics.LENS_FACING);
                 if (facing!=null && facing==CameraCharacteristics.LENS_FACING_BACK) { id=c;camera=info;break; }
             }
-            if (view!=null) {
-                id=ar.getCameraConfig().getCameraId();
-                camera=cameras.getCameraCharacteristics(id);
-            }
             if (id==null) throw new IllegalStateException("LENS_FACING_BACK");
             int[] abilities=camera.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
             Range<Integer> range=camera.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
@@ -570,16 +497,6 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             Size photo=largest(map.getOutputSizes(ImageFormat.JPEG),17000000);
             reader=ImageReader.newInstance(photo.getWidth(),photo.getHeight(),ImageFormat.JPEG,2);
             reader.setOnImageAvailableListener(this::store,background);
-            if (view!=null) {
-                SharedCamera shared=ar.getSharedCamera();
-                // Not setAppSurfaces: ARCore would fill the reader with every frame of the video.
-                cameras.openCamera(id,shared.createARDeviceStateCallback(new CameraDevice.StateCallback() {
-                    @Override public void onOpened(CameraDevice d) { main.post(() -> share(d)); }
-                    @Override public void onDisconnected(CameraDevice d) { d.close(); }
-                    @Override public void onError(CameraDevice d,int error) { d.close();retry(new IllegalStateException("camera "+error)); }
-                },background),background);
-                return;
-            }
             Size screen=largest(map.getOutputSizes(SurfaceTexture.class),1600000);
             preview.getSurfaceTexture().setDefaultBufferSize(screen.getWidth(),screen.getHeight());
             Size small=largest(map.getOutputSizes(ImageFormat.YUV_420_888),400000);
@@ -592,46 +509,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
                 @Override public void onError(CameraDevice d,int error) { d.close();fail("error "+error); }
             },background);
         } catch (CameraAccessException|RuntimeException e) {
-            if (view!=null) retry(e);
-            else fail(e.getMessage());
-        }
-    }
-
-    /** ARCore and full size photographs use the same camera. */
-    private void share(CameraDevice opened) {
-        if (thread==null || reader==null || view==null) { opened.close();return; }
-        device=opened;
-        try {
-            SharedCamera shared=ar.getSharedCamera();
-            ar.setCameraTextureName(texture);
-            CaptureRequest.Builder stream=opened.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
-            List<OutputConfiguration> outputs=new ArrayList<>();
-            for (Surface s:shared.getArCoreSurfaces()) { stream.addTarget(s);outputs.add(new OutputConfiguration(s)); }
-            outputs.add(new OutputConfiguration(reader.getSurface()));
-            opened.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR,outputs,background::post,
-                shared.createARSessionStateCallback(new CameraCaptureSession.StateCallback() {
-                    @Override public void onConfigured(CameraCaptureSession s) {
-                        try { s.setRepeatingRequest(stream.build(),watcher,background); }
-                        catch (CameraAccessException|IllegalStateException e) { retry(e); }
-                    }
-                    // ARCore takes over the stream once it runs.
-                    @Override public void onActive(CameraCaptureSession s) {
-                        main.post(() -> {
-                            if (device!=opened || session!=null || view==null) return;
-                            try {
-                                ar.resume();
-                                shared.setCaptureCallback(watcher,background);
-                                session=s;
-                                view.run(ar);
-                            } catch (Exception|LinkageError e) {
-                                retry(e);
-                            }
-                        });
-                    }
-                    @Override public void onConfigureFailed(CameraCaptureSession s) { retry(new IllegalStateException("configuration")); }
-                },background)));
-        } catch (CameraAccessException|RuntimeException e) {
-            retry(e);
+            fail(e.getMessage());
         }
     }
 
@@ -750,8 +628,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             still.addTarget(reader.getSurface());
             still.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
             double time=shutterTime(pace);
-            // A change of the exposure mode interrupts the video that ARCore lives on.
-            if (manual && sensitivity>0 && time<exposure*(view!=null?.6:.95)) {
+            if (manual && sensitivity>0 && time<exposure*.95) {
                 still.set(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_OFF);
                 still.set(CaptureRequest.SENSOR_EXPOSURE_TIME,(long)(time*1e9));
                 still.set(CaptureRequest.SENSOR_SENSITIVITY,isoFor(time));

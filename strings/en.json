@@ -372,7 +372,6 @@
   "err_copy": "Cannot copy a photo: {0}",
   "hint_target": "Circle the object with a finger or touch it",
   "hint_chosen": "The object is chosen. Press the white button or circle it again",
-  "hint_tracking": "Slowly move the phone from side to side",
   "hint_lost": "The object is lost. Point the camera at a side already photographed",
   "by_angle": "By angle",
   "by_time": "By time",

@@ -14,10 +14,6 @@ function Get-Tool([string]$folder,[string]$archive,[string]$url,[string]$hash,[s
 Get-Tool 'jdk-21.0.13.1+2' 'jdk21.zip' 'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip' 'BBEBEA1469996B276683C9299C227B294F85C847039C82633218186A4AD4FBF2'
 Get-Tool 'android-16' 'build-tools-36.1.zip' 'https://dl.google.com/android/repository/build-tools_r36.1_windows.zip' '23189D2D52B40A070A05E9CF7E497C9563F67FEE76902E8FD3135EF29EF4DBEB'
 Get-Tool 'android-36' 'platform-36.zip' 'https://dl.google.com/android/repository/platform-36_r02.zip' '37607369A28C5B640B3A7998868D45898EBCB777565A0E85F9ACF36F29631D2E'
-New-Item "$tools\arcore" -ItemType Directory -Force | Out-Null
-if (!(Test-Path "$tools\arcore\classes.jar")) {
-    Get-Tool 'arcore\jni' 'arcore.zip' 'https://dl.google.com/dl/android/maven2/com/google/ar/core/1.58.0/core-1.58.0.aar' '250533F8E8A3190DB715BDB704AE6C757D3FE9DAC094690C35351D98DDC4A567' 'arcore'
-}
 powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\android.ps1" -Jobs $Jobs
 Check
 $env:JAVA_HOME="$tools\jdk-21.0.13.1+2"
@@ -34,18 +30,16 @@ $code=[int]$version[1].Value*10000+[int]$version[2].Value*100+[int]$version[3].V
 Copy-Item "$root\strings\*.json" "$out\assets"
 & "$sdk\aapt2.exe" compile --dir "$app\res" -o "$out\res.zip"
 Check
-& "$sdk\aapt2.exe" compile --dir "$tools\arcore\res" -o "$out\arcore.zip"
-Check
 & "$sdk\aapt2.exe" link -o "$out\base.apk" -I $platform --manifest "$app\AndroidManifest.xml" -A "$out\assets" --java "$out\gen" `
-    --min-sdk-version 31 --target-sdk-version 34 --version-code $code --version-name $name --debug-mode --extra-packages com.google.ar.core "$out\res.zip" "$out\arcore.zip"
+    --min-sdk-version 31 --target-sdk-version 34 --version-code $code --version-name $name --debug-mode "$out\res.zip"
 Check
 $sources=Get-ChildItem "$app\java","$out\gen" -Recurse -Filter *.java | ForEach-Object FullName
-javac -encoding UTF-8 --release 17 -classpath "$platform;$tools\arcore\classes.jar" -d "$out\classes" @sources
+javac -encoding UTF-8 --release 17 -classpath $platform -d "$out\classes" @sources
 Check
 $classes=Get-ChildItem "$out\classes" -Recurse -Filter *.class | ForEach-Object FullName
-java -cp "$sdk\lib\d8.jar" com.android.tools.r8.D8 --min-api 31 --lib $platform --output "$out\pack" "$tools\arcore\classes.jar" @classes
+java -cp "$sdk\lib\d8.jar" com.android.tools.r8.D8 --min-api 31 --lib $platform --output "$out\pack" @classes
 Check
-Copy-Item "$root\build\android\libuowrum_app.so","$tools\arcore\jni\arm64-v8a\*.so" "$out\pack\lib\arm64-v8a"
+Copy-Item "$root\build\android\libuowrum_app.so" "$out\pack\lib\arm64-v8a"
 # A library missing from the package is otherwise noticed only on the phone.
 $readelf=(Get-ChildItem $tools -Recurse -Filter llvm-readelf.exe | Select-Object -First 1).FullName
 $system='libc.so','libm.so','libdl.so','liblog.so','libandroid.so','libvulkan.so','libz.so'
