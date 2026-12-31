@@ -3,6 +3,8 @@ package org.uowrum.app;
 import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.ImageDecoder;
 import android.graphics.Outline;
@@ -17,6 +19,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.File;
 import java.io.IOException;
+import java.text.DateFormat;
+import java.util.Date;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -33,7 +37,17 @@ public final class MainActivity extends Activity {
         root.setBackgroundColor(Ui.BACK);
         root.setFitsSystemWindows(true);
         LinearLayout page=Ui.column(this);
-        page.addView(Ui.bar(this,Ui.text(this,"UowRum",20,Ui.TEXT),false));
+        LinearLayout bar=Ui.bar(this,Ui.text(this,"UowRum",20,Ui.TEXT),false);
+        try {
+            // Builds of one version differ only by the time of installation.
+            PackageInfo info=getPackageManager().getPackageInfo(getPackageName(),0);
+            TextView version=Ui.text(this,info.versionName+"   ·   "+DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(new Date(info.lastUpdateTime)),13,Ui.DIM);
+            version.setPadding(0,0,Ui.px(this,12),0);
+            bar.addView(version);
+        } catch (PackageManager.NameNotFoundException e) {
+            throw new IllegalStateException(e);
+        }
+        page.addView(bar);
         ScrollView scroll=new ScrollView(this);
         list=Ui.column(this);
         int gap=Ui.px(this,16);

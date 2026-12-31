@@ -11,6 +11,7 @@ import com.google.ar.core.Camera;
 import com.google.ar.core.Coordinates2d;
 import com.google.ar.core.Frame;
 import com.google.ar.core.HitResult;
+import com.google.ar.core.Plane;
 import com.google.ar.core.Pose;
 import com.google.ar.core.Session;
 import com.google.ar.core.TrackingState;
@@ -18,7 +19,6 @@ import com.google.ar.core.exceptions.CameraNotAvailableException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
-import java.util.List;
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 
@@ -132,11 +132,19 @@ final class ArView extends GLSurfaceView implements GLSurfaceView.Renderer {
     }
 
     private void aim(Frame frame) {
-        List<HitResult> hits=frame.hitTest(width*.5f,height*.5f);
-        if (hits.isEmpty()) return; // Keeps trying: the room is not measured yet.
+        HitResult hit=null;
+        for (HitResult h:frame.hitTest(width*.5f,height*.5f)) {
+            // Planes are endless: beyond its measured part a floor would win over the object above it.
+            if (h.getTrackable() instanceof Plane p && !p.isPoseInPolygon(h.getHitPose())) continue;
+            if (h.getDistance()<.05f) continue;
+            hit=h;
+            break;
+        }
+        if (hit==null) return; // Keeps trying: the room is not measured yet.
+        android.util.Log.i("UowRum","Aimed at "+hit.getTrackable().getClass().getSimpleName()+", "+hit.getDistance()+" m");
         choose=false;
         if (anchor!=null) anchor.detach();
-        Pose at=hits.get(0).getHitPose();
+        Pose at=hit.getHitPose();
         anchor=session==null?null:session.createAnchor(Pose.makeTranslation(at.getTranslation()));
     }
 

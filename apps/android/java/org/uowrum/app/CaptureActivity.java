@@ -341,6 +341,8 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         } else if (!state.tracking) hint.setText(Text.get(this,view==null?"hint_lost":"hint_tracking"));
         else if (!aimed) hint.setText(Text.get(this,"hint_search"));
         else decide();
+        if (view!=null && ++looked%30==0) Log.i("UowRum","ARCore "+state.tracking+", camera "+Arrays.toString(state.camera)+", object "+Arrays.toString(state.target)+
+            ", distance "+distance);
     }
 
     private final SensorEventListener history=new SensorEventListener() {
@@ -497,7 +499,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             reader.setOnImageAvailableListener(this::store,background);
             if (view!=null) {
                 SharedCamera shared=ar.getSharedCamera();
-                shared.setAppSurfaces(id,List.of(reader.getSurface()));
+                // Not setAppSurfaces: ARCore would fill the reader with every frame of the video.
                 cameras.openCamera(id,shared.createARDeviceStateCallback(new CameraDevice.StateCallback() {
                     @Override public void onOpened(CameraDevice d) { main.post(() -> share(d)); }
                     @Override public void onDisconnected(CameraDevice d) { d.close(); }
