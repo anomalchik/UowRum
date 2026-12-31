@@ -22,7 +22,9 @@ public final class MainActivity extends Activity {
     private ModelView model;
     private TextView text;
     private Button button;
-    private int shown=-1;
+    private int shown=-1,percent=-1;
+    private long processor;
+    private boolean blink;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -65,6 +67,14 @@ public final class MainActivity extends Activity {
     }
     private static String time(int seconds) { return String.format(Locale.ROOT,"%d:%02d",seconds/60,seconds%60); }
 
+    // Some steps cannot tell their progress. The mark blinks only while the calculation really works.
+    private String mark() {
+        long time=Process.getElapsedCpuTime();
+        if (time-processor>300 || percent!=Core.percent()) blink=!blink;
+        processor=time;percent=Core.percent();
+        return blink?"▶ ":"▷ ";
+    }
+
     private void refresh() {
         int[] seconds=Core.seconds(WorkService.work(this).getPath());
         String[] files=WorkService.photos(this).list();
@@ -72,7 +82,7 @@ public final class MainActivity extends Activity {
         StringBuilder list=new StringBuilder(photos>0?Text.get(this,"phone_photos",photos):
             Text.get(this,"phone_empty",WorkService.photos(this)));
         for (int i=0;i<seconds.length;++i) {
-            list.append('\n').append(i<done?"✓ ":"▶ ");
+            list.append('\n').append(i<done?"✓ ":mark());
             list.append(i<done?Text.stage(this,i+1):Text.get(this,"stage_percent",Text.stage(this,i+1),Core.percent()));
             list.append("   ").append(time(seconds[i]));
         }

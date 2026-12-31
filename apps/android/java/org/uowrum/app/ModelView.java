@@ -9,6 +9,7 @@ import android.opengl.GLUtils;
 import android.opengl.Matrix;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import java.nio.ByteBuffer;
@@ -146,6 +147,7 @@ final class ModelView extends GLSurfaceView implements GLSurfaceView.Renderer {
     private int uniform(String name) { return GLES30.glGetUniformLocation(program,name); }
 
     @Override public void onSurfaceCreated(GL10 gl,EGLConfig config) {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY);
         program=GLES30.glCreateProgram();
         GLES30.glAttachShader(program,shader(GLES30.GL_VERTEX_SHADER,VERTEX));
         GLES30.glAttachShader(program,shader(GLES30.GL_FRAGMENT_SHADER,FRAGMENT));

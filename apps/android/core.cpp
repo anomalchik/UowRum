@@ -16,6 +16,8 @@
 #include <fstream>
 #include <mutex>
 #include <thread>
+#include <sys/resource.h>
+#include <unistd.h>
 
 using namespace ur;
 namespace {
@@ -181,6 +183,8 @@ JNIEXPORT void JNICALL Java_org_uowrum_app_Core_start(JNIEnv* env,jclass,jstring
     began=now();
     stage=1;
     std::thread([photos=fs::path(text(env,photos)),run=fs::path(text(env,work)),fresh=bool(fresh)] {
+        // All worker threads inherit this. Otherwise they take every core and the screen stops responding.
+        setpriority(PRIO_PROCESS,id_t(gettid()),10);
         try {
             reconstruct(photos,run,fresh);
             stage=ready;
