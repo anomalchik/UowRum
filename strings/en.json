@@ -369,5 +369,8 @@
   "hint_moved": "The phone must stand still",
   "need_camera": "Taking photos needs access to the camera",
   "err_camera": "The camera is not available: {0}",
-  "err_copy": "Cannot copy a photo: {0}"
+  "err_copy": "Cannot copy a photo: {0}",
+  "hint_target": "Point the circle at the object and press the white button",
+  "hint_tracking": "Slowly move the phone from side to side",
+  "no_ar": "ARCore does not work ({0}). Guidance by the gyroscope"
 }

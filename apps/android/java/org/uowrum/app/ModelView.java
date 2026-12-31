@@ -147,14 +147,18 @@ final class ModelView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (ok[0]==0) throw new IllegalStateException(GLES30.glGetShaderInfoLog(shader));
         return shader;
     }
+    static int program(String vertex,String fragment) {
+        int program=GLES30.glCreateProgram();
+        GLES30.glAttachShader(program,shader(GLES30.GL_VERTEX_SHADER,vertex));
+        GLES30.glAttachShader(program,shader(GLES30.GL_FRAGMENT_SHADER,fragment));
+        GLES30.glLinkProgram(program);
+        return program;
+    }
     private int uniform(String name) { return GLES30.glGetUniformLocation(program,name); }
 
     @Override public void onSurfaceCreated(GL10 gl,EGLConfig config) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY);
-        program=GLES30.glCreateProgram();
-        GLES30.glAttachShader(program,shader(GLES30.GL_VERTEX_SHADER,VERTEX));
-        GLES30.glAttachShader(program,shader(GLES30.GL_FRAGMENT_SHADER,FRAGMENT));
-        GLES30.glLinkProgram(program);
+        program=program(VERTEX,FRAGMENT);
         int[] ids=new int[2];
         GLES30.glGenBuffers(2,ids,0);
         vertices=ids[0];indices=ids[1];

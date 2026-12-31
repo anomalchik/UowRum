@@ -19,3 +19,9 @@ Pinned sources and SHA-256 digests: `cmake/Dependencies.cmake`. License files be
 `tools/opencv.ps1` pins the OpenCV archive and adds an explicit `<iterator>` include to the local `stereo_geom.cpp` for libc++ compatibility. For system OpenCV packages retain the supplied notices for their components.
 
 Keep the applicable copyright notices and license texts with any binary distribution. The local compiler, shader compiler, build tools, test dependencies and sample photographs are not part of the source distribution.
+
+## ARCore SDK 1.58.0 (Android application only)
+
+Copyright Google LLC, https://github.com/google-ar/arcore-android-sdk. Its use is governed by the licence in that repository and the ARCore Additional Terms of Service, https://developers.google.com/ar/develop/terms.
+
+Guided capture runs on Google Play Services for AR (ARCore), which is provided by Google LLC and governed by the Google Privacy Policy, https://policies.google.com/privacy.
