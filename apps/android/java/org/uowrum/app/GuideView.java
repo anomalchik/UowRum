@@ -15,10 +15,11 @@ import java.util.List;
 final class GuideView extends View {
     static final int GLOBE=0,RING=1,NONE=2;
     private static final int SLOTS=60;
-    private static final double CATCH=6,CATCH_TURN=2; // degrees
+    private static final double CATCH=9,CATCH_TURN=2,APART=5; // degrees
     private static final int NEXT=0xffff9a3c;
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
     private final List<float[]> cells=new ArrayList<>();
+    private final List<float[]> taken=new ArrayList<>();
     private int kind;
     private boolean active;
     private boolean[] done=new boolean[0];
@@ -41,6 +42,7 @@ final class GuideView extends View {
     void show(int what) { kind=what;active=false;place=null;invalidate(); }
     void begin() {
         active=true;place=null;radius=0;angle=0;
+        taken.clear();
         done=new boolean[kind==RING?SLOTS:cells.size()];
         invalidate();
     }
@@ -93,8 +95,13 @@ final class GuideView extends View {
     /** The place where the camera is now if it still has to be photographed, otherwise -1. */
     int due() {
         int k=closest(false);
-        return k>=0 && !done[k] && away(k)<(kind==RING?CATCH_TURN:CATCH)?k:-1;
+        if (k<0 || done[k] || away(k)>(kind==RING?CATCH_TURN:CATCH)) return -1;
+        // On the border of two places there would be two equal photographs.
+        if (kind==GLOBE) for (float[] s:taken) if (between(s,side())<APART) return -1;
+        return k;
     }
+    /** Degrees to the closest place, for the log. */
+    double nearest() { int k=closest(false);return k<0?-1:away(k); }
     int left() {
         int n=0;
         for (boolean d:done) if (!d) ++n;
@@ -102,6 +109,7 @@ final class GuideView extends View {
     }
     void shot(int k) {
         if (k>=0) done[k]=true;
+        if (kind==GLOBE && place!=null) taken.add(side());
         flash=System.currentTimeMillis();
         invalidate();
     }

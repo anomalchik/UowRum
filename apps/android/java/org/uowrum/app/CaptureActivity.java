@@ -33,6 +33,7 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.util.Range;
 import android.util.Size;
 import android.util.SizeF;
 import android.view.Gravity;
@@ -72,7 +73,8 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private static final int AUTO=0,TIME=1,MANUAL=2;
  // degrees between photographs
     private static final long PAUSE=700,INTERVAL=2000; // milliseconds
-    private static final double BLUR=3,STILL=.06; // pixels; radians per second
+    private static final double BLUR=8,SHARP=3,STILL=.06; // pixels of the photograph, allowed and wished; radians per second
+    private static final double SHORTEST=.008; // seconds of exposure
 
     private final Handler main=new Handler(Looper.getMainLooper());
     private Project project;
@@ -120,6 +122,10 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private long last;
     private double rate;
     private volatile double exposure=.02;
+    private volatile int sensitivity; // zero if the camera does not tell it
+    private int most=1;
+    private boolean manual;
+    private double pace; // pixels per second at the last decision
     private volatile boolean focused;
 
     @Override protected void onCreate(Bundle state) {
@@ -328,11 +334,14 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         guide.place(state);
         aimed=state.target!=null;
         double distance=guide.distance();
-        if (state.tracking && before!=null && before.tracking && state.time>before.time && distance>0) {
+        // Over a tenth of a second: between two frames the noise is larger than the motion.
+        if (!state.tracking || distance==0) { before=null;speed=0; }
+        else if (before==null) before=state;
+        else if (state.time-before.time>100000000L) {
             double x=state.camera[0]-before.camera[0],y=state.camera[1]-before.camera[1],z=state.camera[2]-before.camera[2];
-            speed=Math.max(Math.sqrt(x*x+y*y+z*z)/distance/((state.time-before.time)/1e9),speed*.7);
+            speed=Math.sqrt(x*x+y*y+z*z)/distance/((state.time-before.time)/1e9);
+            before=state;
         }
-        before=state;
         if (!running) decide();
         else if (view==null && !aimed) {
             // Nothing to hold on to in this picture, try the next one.
@@ -493,6 +502,11 @@ public final class CaptureActivity extends Activity implements SensorEventListen
                 camera=cameras.getCameraCharacteristics(id);
             }
             if (id==null) throw new IllegalStateException("LENS_FACING_BACK");
+            int[] abilities=camera.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+            Range<Integer> range=camera.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
+            manual=range!=null && abilities!=null && Arrays.stream(abilities).anyMatch(a -> a==CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR);
+            // More only multiplies the noise.
+            most=manual?Math.min(range.getUpper(),6400):1;
             StreamConfigurationMap map=camera.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             Size photo=largest(map.getOutputSizes(ImageFormat.JPEG),17000000);
             reader=ImageReader.newInstance(photo.getWidth(),photo.getHeight(),ImageFormat.JPEG,2);
@@ -596,6 +610,8 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         @Override public void onCaptureCompleted(CameraCaptureSession s,CaptureRequest r,TotalCaptureResult result) {
             Long time=result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
             if (time!=null) exposure=time/1e9;
+            Integer iso=result.get(CaptureResult.SENSOR_SENSITIVITY);
+            if (iso!=null) sensitivity=iso;
             Integer focus=result.get(CaptureResult.CONTROL_AF_STATE);
             focused=focus==null || focus==CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED ||
                 focus==CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED || focus==CaptureResult.CONTROL_AF_STATE_INACTIVE;
@@ -612,10 +628,19 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private void decide() {
         long since=System.currentTimeMillis()-last;
         // The focal length of a phone camera is about 0.75 of the width of its photograph.
-        boolean steady=reader!=null && (rate+speed)*exposure*.75*reader.getWidth()+turning*exposure*reader.getHeight()<BLUR;
+        double moving=reader==null?1e9:(rate+speed)*.75*reader.getWidth()+turning*reader.getHeight(),blur=moving*shutterTime(moving);
+        pace=moving;
         int spot=mode==AUTO && running && (!project.table || spinning && visible)?guide.due():-1;
+        if (spot<0) arrived=0;
+        else if (arrived==0) arrived=System.currentTimeMillis();
+        // In a dark room a hand is never steady enough: a slightly blurred photograph is better than none.
+        boolean steady=blur<(arrived>0 && System.currentTimeMillis()-arrived>1500?2:1)*BLUR;
         boolean due=running && (mode==TIME?since>=INTERVAL:spot>=0 && since>=PAUSE);
         if (mode==TIME) steady&=rate<STILL;
+        if (running && System.currentTimeMillis()-told>1000) {
+            told=System.currentTimeMillis();
+            Log.i("UowRum","Waiting, place "+spot+", nearest "+guide.nearest()+", blur "+blur+", exposure "+exposure+", rate "+rate+", speed "+speed+", focused "+focused);
+        }
         if (due && steady && focused) take(spot);
         String key;
         if (mode==MANUAL) key="hint_manual";
@@ -626,6 +651,16 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         String title=Text.get(this,"phone_photos",count);
         if (project.table && running && spinning && mode==AUTO) title+="   ·   "+Math.round(guide.degrees())+"°";
         hint.setText(title+"\n"+Text.get(this,key));
+    }
+
+    private long told,arrived;
+
+    /** Seconds of exposure for a photograph when the picture moves by so many pixels per second. */
+    private double shutterTime(double moving) {
+        if (!manual || sensitivity==0) return exposure;
+        double wished=Math.min(exposure,Math.max(SHORTEST,SHARP/Math.max(1,moving)));
+        // The lost light is replaced by sensitivity as far as the sensor allows.
+        return Math.max(wished,exposure*sensitivity/most);
     }
 
     private void show() {
@@ -644,6 +679,12 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             CaptureRequest.Builder still=device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
             still.addTarget(reader.getSurface());
             still.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+            double time=shutterTime(pace);
+            if (manual && sensitivity>0 && time<exposure*.95) {
+                still.set(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_OFF);
+                still.set(CaptureRequest.SENSOR_EXPOSURE_TIME,(long)(time*1e9));
+                still.set(CaptureRequest.SENSOR_SENSITIVITY,(int)Math.min(most,Math.round(sensitivity*exposure/time)));
+            }
             still.set(CaptureRequest.JPEG_QUALITY,(byte)96);
             // All photographs keep the axes of the sensor; the turn is only written to EXIF.
             still.set(CaptureRequest.JPEG_ORIENTATION,0);
@@ -653,7 +694,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             },background);
             saving=true;
             last=System.currentTimeMillis();
-            Log.i("UowRum","Shot, mode "+mode+", place "+place+", speed "+speed+", rate "+rate);
+            Log.i("UowRum","Shot, mode "+mode+", place "+place+", exposure "+time+" of "+exposure+", sensitivity "+sensitivity+", speed "+speed+", rate "+rate);
             guide.shot(place);
             guide.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         } catch (CameraAccessException|IllegalStateException e) {
