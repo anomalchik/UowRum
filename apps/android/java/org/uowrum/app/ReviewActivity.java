@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.ImageDecoder;
+import android.media.ExifInterface;
 import android.os.Bundle;
 import android.util.LruCache;
 import android.view.Gravity;
@@ -117,10 +118,19 @@ public final class ReviewActivity extends Activity {
     private void open(int i) {
         if (i<0 || i>=photos.size()) return;
         shown=i;
-        number.setText(i+1+" / "+photos.size());
+        String light=exposure(photos.get(i));
+        number.setText(i+1+" / "+photos.size()+(light.isEmpty()?"":"   ·   "+light));
         picture.setImageDrawable(null);
         large.setVisibility(View.VISIBLE);
         load(photos.get(i),picture,1600);
+    }
+    private static String exposure(File photo) {
+        try {
+            ExifInterface exif=new ExifInterface(photo);
+            return Ui.exposure(exif.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME,0),exif.getAttributeInt(ExifInterface.TAG_ISO_SPEED_RATINGS,0));
+        } catch (IOException e) {
+            return "";
+        }
     }
     private void close() { large.setVisibility(View.GONE); }
     @Override public void onBackPressed() {

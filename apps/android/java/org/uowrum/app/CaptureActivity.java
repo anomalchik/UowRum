@@ -102,7 +102,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private int turned;
     private double speed; // of the camera around the object, radians per second
     private GuideView guide;
-    private TextView hint,automatic;
+    private TextView hint,automatic,light;
     private SensorManager sensors;
     private HandlerThread thread;
     private Handler background;
@@ -154,6 +154,11 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         hint.setShadowLayer(6,0,0,0xff000000);
         hint.setPadding(gap,gap,gap,gap);
         root.addView(hint,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
+        light=Ui.text(this,"",15,Ui.TEXT);
+        light.setShadowLayer(6,0,0,0xff000000);
+        FrameLayout.LayoutParams low=new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
+        low.bottomMargin=Ui.px(this,104);
+        root.addView(light,low);
         shutter=new View(this);
         shutter.setContentDescription(Text.get(this,"shoot"));
         shutter.setOnClickListener(v -> press());
@@ -630,6 +635,8 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         // The focal length of a phone camera is about 0.75 of the width of its photograph.
         double moving=reader==null?1e9:(rate+speed)*.75*reader.getWidth()+turning*reader.getHeight(),blur=moving*shutterTime(moving);
         pace=moving;
+        double time=shutterTime(moving);
+        light.setText(sensitivity==0?"":Ui.exposure(time,isoFor(time)));
         int spot=mode==AUTO && running && (!project.table || spinning && visible)?guide.due():-1;
         if (spot<0) arrived=0;
         else if (arrived==0) arrived=System.currentTimeMillis();
@@ -663,6 +670,8 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         return Math.max(wished,exposure*sensitivity/most);
     }
 
+    private int isoFor(double time) { return time<exposure*.95?(int)Math.min(most,Math.round(sensitivity*exposure/time)):sensitivity; }
+
     private void show() {
         automatic.setText(Text.get(this,mode==MANUAL?"manual":mode==TIME?"by_time":project.table?"by_angle":"pairs_auto"));
         automatic.setBackground(Ui.plate(this,mode==MANUAL?Ui.CARD:Ui.PRIMARY,8));
@@ -683,7 +692,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             if (manual && sensitivity>0 && time<exposure*.95) {
                 still.set(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_OFF);
                 still.set(CaptureRequest.SENSOR_EXPOSURE_TIME,(long)(time*1e9));
-                still.set(CaptureRequest.SENSOR_SENSITIVITY,(int)Math.min(most,Math.round(sensitivity*exposure/time)));
+                still.set(CaptureRequest.SENSOR_SENSITIVITY,isoFor(time));
             }
             still.set(CaptureRequest.JPEG_QUALITY,(byte)96);
             // All photographs keep the axes of the sensor; the turn is only written to EXIF.

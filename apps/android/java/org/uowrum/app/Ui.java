@@ -18,6 +18,12 @@ final class Ui {
 
     static int px(Context c,float dp) { return Math.round(dp*c.getResources().getDisplayMetrics().density); }
 
+    /** As photographers write it: 1/125 · ISO 800. */
+    static String exposure(double seconds,int iso) {
+        String time=seconds<=0?"":seconds<.3?"1/"+Math.round(1/seconds):String.format(java.util.Locale.ROOT,"%.1f\"",seconds);
+        return time+(time.isEmpty() || iso<=0?"":"   ·   ")+(iso>0?"ISO "+iso:"");
+    }
+
     static RippleDrawable plate(Context c,int color,float radius) {
         GradientDrawable shape=new GradientDrawable();
         shape.setColor(color);
