@@ -213,6 +213,11 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             top=Math.min(top,path[i+1]);bottom=Math.max(bottom,path[i+1]);
         }
         x=(left+right)/2;y=(top+bottom)/2;
+        // A line along a part: its middle lies on the part, the middle of its bounds may not.
+        int end=path.length-2;
+        if (end>2 && Math.hypot(path[end]-path[0],path[end+1]-path[1])>.5*Math.hypot(right-left,bottom-top)) {
+            x=path[end/4*2];y=path[end/4*2+1];
+        }
         paused=false;
         choose(x,y,true);
         int number=picked;
@@ -626,11 +631,12 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             told=System.currentTimeMillis();
             Log.i("UowRum","Waiting, place "+spot+", nearest "+guide.nearest()+", blur "+blur+", exposure "+exposure+", rate "+rate+", speed "+speed+", focused "+focused);
         }
-        if (due && steady && focused) take(spot);
+        boolean centred=mode!=AUTO || guide.centred();
+        if (due && steady && focused && centred) take(spot);
         String key;
         if (mode==MANUAL) key="hint_manual";
         else if (!running) key=project.table?"hint_begin":paused?"hint_paused":picked!=0?"hint_chosen":"hint_target";
-        else if (!project.table) key=guide.left()==0?"hint_all":spot>=0 && !steady?"hint_steady":"hint_orbit";
+        else if (!project.table) key=guide.left()==0?"hint_all":!centred?"hint_centre":spot>=0 && !steady?"hint_steady":"hint_orbit";
         else if (mode==TIME) key=rate<STILL?"hint_table":"hint_moved";
         else key=!spinning?"hint_spin":!visible?"hint_unseen":turned360?"hint_ring":spot>=0 && !steady?"hint_slower":"hint_turning";
         String title=Text.get(this,"phone_photos",count);

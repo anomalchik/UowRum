@@ -13,6 +13,7 @@ namespace {
 using V=cv::Vec3d;
 using M=cv::Matx33d;
 constexpr int features=260;
+constexpr size_t most=130; // keyframes
 
 M turn(const V& w) {
     M r;
@@ -138,7 +139,7 @@ struct Tracker::Data {
             std::vector<M> inverse(points.size());
             for (size_t i=0;i<points.size();++i) {
                 auto& p=points[i];
-                if (p.seen.size()<2) continue;
+                if (p.seen.size()<2) continue; // also those whose keyframes are gone
                 terms.clear();
                 M h=M::zeros();
                 for (auto& sight:p.seen) {
@@ -236,7 +237,25 @@ struct Tracker::Data {
         target=gaze*std::clamp(sum/h,0.,.6);
     }
 
+    // The time of adjust grows with the keyframes: the one with the closest neighbour is given up.
+    void thin() {
+        size_t worst=0;
+        double least=1e30;
+        // The first one holds the size, the last ones hold the current tracks.
+        for (size_t i=1;i+4<keys.size();++i) for (size_t j=0;j<keys.size();++j) if (i!=j) {
+            const double away=cv::norm(keys[i].c-keys[j].c)/std::max(.1,cv::norm(keys[i].c-target))+angle(keys[i].r*V(0,0,1),keys[j].r*V(0,0,1));
+            if (away<least) { least=away;worst=i; }
+        }
+        if (!worst) return;
+        keys.erase(keys.begin()+ptrdiff_t(worst));
+        for (auto& p:points) {
+            std::erase_if(p.seen,[&](const Sight& s){return s.key==worst;});
+            for (auto& s:p.seen) s.key-=s.key>worst;
+        }
+    }
+
     void remember(const Pyramid& image) {
+        if (measured && keys.size()>=most) thin();
         const size_t id=keys.size();
         keys.push_back({r,c,image});
         cv::Mat mask(image[0].size(),CV_8U,cv::Scalar(255));
@@ -341,8 +360,7 @@ struct Tracker::Data {
                 return !p || cv::norm(*p-t.at)>(points[t.point].good?4:20);
             });
         }
-        // A series is a few minutes long; the limit protects from an endless one.
-        if (keys.size()<160 && (parallax()>14 || tracks.size()<features/2)) {
+        if (parallax()>14 || tracks.size()<features/2) {
             if (keys.size()>1 || parallax()>14) remember(image);
         }
     }

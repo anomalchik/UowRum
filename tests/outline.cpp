@@ -28,6 +28,17 @@ int main() {
     auto find=[&](const std::vector<ur::Spot>& path){return overlap(truth,ur::outlineObject(image.data,w,h,path));};
     const double circled=find({{.35f,.2f},{.65f,.2f},{.78f,.5f},{.65f,.82f},{.35f,.82f},{.22f,.5f}}),touched=find({{.5f,.53f}});
     std::cout<<"overlap: circled "<<circled<<", touched "<<touched<<'\n';
+    // A thin leg between a dark floor and a bright wall: a line along it.
+    cv::Mat scene(h,w,CV_8UC3),leg=cv::Mat::zeros(h,w,CV_8U);
+    cv::line(leg,{70,90},{110,240},255,11);
+    for (int y=0;y<h;++y) for (int x=0;x<w;++x) {
+        cv::Vec3d c=x<y/2+10?cv::Vec3d(50,45,45):(x/9+y/9)%2?cv::Vec3d(190,190,185):cv::Vec3d(120,140,150);
+        if (leg.at<uint8_t>(y,x)) c=cv::Vec3d(170,110,50);
+        for (int k=0;k<3;++k) scene.at<cv::Vec3b>(y,x)[k]=cv::saturate_cast<uint8_t>(c[k]+rng.gaussian(8));
+    }
+    const double stroked=overlap(leg,ur::outlineObject(scene.data,w,h,{{75/240.f,110/320.f},{90/240.f,165/320.f},{105/240.f,222/320.f}}));
+    std::cout<<"stroked "<<stroked<<'\n';
+    if (stroked<.75) throw std::runtime_error("Outline of a thin object");
     // Nothing differs from the surroundings: the line of the user stays.
     const cv::Mat flat(h,w,CV_8UC3,cv::Scalar(90,90,90));
     const auto same=ur::outlineObject(flat.data,w,h,{{.3f,.3f},{.7f,.3f},{.7f,.7f},{.3f,.7f}});

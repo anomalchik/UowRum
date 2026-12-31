@@ -29,6 +29,7 @@ final class GuideView extends View {
     private static final double CATCH_TURN=2,FRONT=30; // degrees
     private static final float RING_SIZE=.024f,DOT=.0105f; // radii in widths of the screen; the orange point is twice as large
     private static final int NEXT=0xffff9a3c;
+    private static final float MIDDLE=.2f; // radius of the zone for the object, widths of the screen
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
     private final List<float[]> cells=new ArrayList<>();
     private int kind;
@@ -225,6 +226,12 @@ final class GuideView extends View {
         // A point behind the object may cross the ring as well.
         return o!=null && p!=null && away(k)<FRONT && Math.hypot(p[0]-o[0],p[1]-o[1])<=(RING_SIZE+2*DOT)*getWidth();
     }
+    /** Whether the object is in the middle of the picture; a photograph needs it whole. */
+    boolean centred() {
+        if (kind!=GLOBE || place==null) return true;
+        float[] o=seen(place.target[0],place.target[1],place.target[2]);
+        return o!=null && Math.hypot(o[0]-getWidth()*.5f,o[1]-getHeight()*.5f)<=MIDDLE*getWidth();
+    }
     /** Where a place of the globe or a point of the room is on the screen, null behind the camera. */
     private float[] seen(int k) {
         float[] p=cells.get(k);
@@ -314,6 +321,21 @@ final class GuideView extends View {
         canvas.drawCircle(x,y,k==next?2*size:size,paint);
     }
 
+    /** Shows where the object has to be, only while it is not there. */
+    private void middle(Canvas canvas,float width) {
+        if (!active || centred()) return;
+        Path zone=new Path();
+        zone.addCircle(width*.5f,getHeight()*.5f,MIDDLE*width,Path.Direction.CW);
+        line(canvas,zone,0x90000000,width*.014f);
+        line(canvas,zone,0xffffd24a,width*.008f);
+        float[] o=seen(place.target[0],place.target[1],place.target[2]);
+        if (o==null) return;
+        Path way=new Path();
+        way.moveTo(o[0],o[1]);
+        way.lineTo(width*.5f,getHeight()*.5f);
+        line(canvas,way,0xffffd24a,width*.006f);
+    }
+
     /** The mark on the object that has to meet the orange point. */
     private void ring(Canvas canvas,float width,int next) {
         float[] o=seen(place.target[0],place.target[1],place.target[2]),p=next<0?null:seen(next);
@@ -346,5 +368,6 @@ final class GuideView extends View {
             dot(canvas,k,next,(clip[0]/clip[3]+1)*.5f*width,(1-clip[1]/clip[3])*.5f*getHeight(),width*(front?DOT:.005f),front?230:60);
         }
         ring(canvas,width,next);
+        middle(canvas,width);
     }
 }
