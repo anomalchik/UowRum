@@ -141,6 +141,7 @@ struct Mesh {
         }
     }
     double edge=1; // typical edge length in grid steps
+    Shade shade{};
     std::vector<uint64_t> links; // sorted directed edges, one copy of each neighbour
     std::vector<uint8_t> fixed;  // open boundary vertices
     static uint64_t key(uint32_t a,uint32_t b) { return (uint64_t(a)<<32)|b; }
@@ -398,6 +399,57 @@ struct Mesh {
         for (size_t i=0,j=0;i<state.size();++i) if (state[i]==1 && !support[j++]) state[i]=2;
         std::erase_if(faces,[&](const Face& f){return state[f[0]]==2 || state[f[1]]==2 || state[f[2]]==2;});
     }
+    // Nothing can be measured inside a black opening, so depth maps stretch the surrounding surface
+    // over it. Such a film is black from every side and ends abruptly at a much brighter rim, unlike
+    // a shadow, which fades, or dark plastic, which is only partly that black and has a dimmer rim.
+    void open(const Shade& shade) {
+        const auto tone=shade(vertices,normals());
+        std::vector<uint32_t> parent(vertices.size());
+        for (uint32_t i=0;i<parent.size();++i) parent[i]=i;
+        auto root=[&](uint32_t i) {
+            while (parent[i]!=i) { parent[i]=parent[parent[i]]; i=parent[i]; }
+            return i;
+        };
+        auto black=[&](uint32_t i){return tone[i].seen>=2 && tone[i].dark*4>=tone[i].seen*3;};
+        for (const auto& f:faces) for (int j=0;j<3;++j) {
+            const auto a=f[j],b=f[(j+1)%3];
+            if (black(a) && black(b)) parent[root(a)]=root(b);
+        }
+        struct Patch { size_t size{},core{},around{}; double inside{},outside{}; };
+        std::vector<Patch> patches(vertices.size());
+        std::vector<uint32_t> owner(vertices.size(),UINT32_MAX);
+        for (uint32_t i=0;i<vertices.size();++i) if (black(i)) {
+            auto& p=patches[owner[i]=root(i)];
+            ++p.size;
+            p.core+=tone[i].mean<=8;
+            p.inside+=tone[i].mean;
+        }
+        // The rim itself is blurred: compare with the surface a few edges away.
+        for (int ring=0;ring<8;++ring) {
+            std::vector<std::pair<uint32_t,uint32_t>> next;
+            for (const auto& f:faces) for (int j=0;j<3;++j) for (int k=1;k<3;++k) {
+                const auto a=f[j],b=f[(j+k)%3];
+                if (owner[a]!=UINT32_MAX && owner[b]==UINT32_MAX) next.emplace_back(b,owner[a]);
+            }
+            for (auto [i,patch]:next) if (owner[i]==UINT32_MAX) {
+                owner[i]=patch;
+                if (ring<3 || !tone[i].seen) continue;
+                ++patches[patch].around;
+                patches[patch].outside+=tone[i].mean;
+            }
+        }
+        std::erase_if(faces,[&](const Face& f) {
+            return std::ranges::any_of(f,[&](auto i) {
+                if (!black(i)) return false;
+                const auto& p=patches[root(i)];
+                if (p.size<12 || !p.around) return false;
+                const double contrast=p.outside/p.around-p.inside/p.size;
+                return contrast>=35 && contrast*p.core>=25.*p.size;
+            });
+        });
+        if (faces.empty()) throw std::runtime_error("No supported mesh components");
+        compact();
+    }
     void compact() {
         std::vector<uint32_t> index(vertices.size(),UINT32_MAX);
         for (auto& f:faces) for (auto& i:f) index[i]=0;
@@ -496,6 +548,7 @@ struct Mesh {
         connect();
         if (options.denoise) denoise(options.multiscale && options.relief?1:2);
         if (options.refine) sculpt(options.refine,refine,options.smooth);
+        if (shade) open(shade);
         simplify(options.maxFaces);
         size_t recolored=0;
         if (options.photoColors) {
@@ -710,6 +763,7 @@ MeshReport extract(const std::vector<Sample>& samples,double voxel,const MeshOpt
         for (size_t i=0;i<mesh.faces.size();i+=16,++edges)
             length+=cv::norm(mesh.vertices[mesh.faces[i][0]].p-mesh.vertices[mesh.faces[i][1]].p)/mesh.vertices[mesh.faces[i][0]].scale;
         if (edges) mesh.edge=length/edges;
+        if (options.holes!=2) mesh.shade=input.shade;
         return mesh.write(voxel,options,path,paint,refine);
     }
     // Accumulate the same samples in the same order on shared boundaries.
