@@ -44,9 +44,59 @@ std::vector<Edge> synthetic(bool pureRotation,double turn=0.04) {
     }
     return edges;
 }
+// A drum with the same labels on opposite sides, photographed all the way around.
+void lookalike() {
+    constexpr size_t views=16;
+    std::mt19937 engine(5);
+    std::uniform_real_distribution<double> uniform(-1.,1.);
+    struct Spot { double angle,height,radius; uint32_t label; };
+    std::vector<Spot> spots;
+    for (uint32_t i=0;i<900;++i) spots.push_back({3.14159265*uniform(engine),uniform(engine),1+.15*uniform(engine),i});
+    for (uint32_t i=0;i<90;++i) {
+        Spot s{.6*uniform(engine),.8*uniform(engine),1+.15*uniform(engine),1000+i};
+        spots.push_back(s);
+        s.angle+=3.14159265;s.label+=1000;
+        spots.push_back(s);
+    }
+    std::vector<std::vector<Observation>> seen(views);
+    for (size_t v=0;v<views;++v) {
+        const double turn=2*3.14159265*v/views,c=std::cos(turn),s=std::sin(turn);
+        for (const auto& spot:spots) {
+            if (std::cos(spot.angle-turn)<.45) continue;
+            const double x=spot.radius*std::cos(spot.angle),y=spot.radius*std::sin(spot.angle);
+            auto q=k.project({-s*x+c*y,spot.height,4-(c*x+s*y)});
+            q.x+=.2*uniform(engine);q.y+=.2*uniform(engine);
+            seen[v].push_back({v,spot.label,q});
+        }
+    }
+    std::vector<Edge> edges;
+    size_t wrong=0;
+    for (size_t a=0;a<views;++a) for (size_t b=a+1;b<views;++b) {
+        Edge e{a,b,{}};
+        for (const auto& p:seen[a]) for (const auto& q:seen[b])
+            if (p.feature==q.feature) e.links.push_back({p,q});
+        const bool near=!e.links.empty();
+        if (!near) for (const auto& p:seen[a]) for (const auto& q:seen[b])
+            if (p.feature>=1000 && (p.feature+1000==q.feature || q.feature+1000==p.feature)) e.links.push_back({p,q});
+        if (e.links.size()<20) continue;
+        wrong+=!near;
+        edges.push_back(std::move(e));
+    }
+    require(wrong>=8,"The drum has no misleading pairs");
+    const auto model=reconstruct(std::vector<Pinhole>(views,k),std::move(edges));
+    std::cout<<"rejected "<<model.rejectedPairs.size()<<" of "<<wrong<<" misleading pairs\n";
+    for (size_t v=0;v<views;++v) {
+        require(bool(model.poses[v]),"A view of the drum is missing");
+        const auto& p=model.poses[v]->rotation;
+        const auto& q=model.poses[(v+views/2)%views]->rotation;
+        require(p[6]*q[6]+p[7]*q[7]+p[8]*q[8]<-.98,"Opposite views face the same way");
+    }
+    require(model.rejectedPairs.size()*2>wrong,"Misleading pairs were kept");
+}
 }
 int main() try {
     tracks();
+    lookalike();
     std::vector<ur::Pinhole> cameras(6,k); // last view deliberately disconnected
     bool rejected=false;
     try { ur::reconstruct(cameras,synthetic(true)); }

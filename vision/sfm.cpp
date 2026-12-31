@@ -143,6 +143,61 @@ void addFrame(Scene& s,const References& refs,const std::vector<Track>& tracks,s
 }
 SparseModel grow(Scene& s,const References& refs,const std::vector<Track>& tracks,bool refineFocal,
                  const std::vector<Edge>& edges,Progress registration,std::span<const size_t> lenses);
+
+// Opposite sides of an object may carry the same labels and look alike: such pairs agree with each
+// other, but not with the way around the object. Groups of photographs grow from the strongest
+// pairs, and a pair inside a group has to match the turn already known. Returns the wrong pairs.
+std::vector<std::array<size_t,2>> lookalikes(std::span<const Pinhole> cameras,const std::vector<Edge>& edges) {
+    struct Turn { size_t first,second; M r; double support; };
+    std::vector<Turn> turns;
+    for (const auto& e:edges) {
+        // The turn between views of a plane is ambiguous.
+        if (e.links.size()<12 || e.homographySupport*10>=e.links.size()*8) continue;
+        const auto& a=cameras[e.first];
+        const auto& b=cameras[e.second];
+        std::vector<cv::Point2d> x,y;
+        for (const auto& link:e.links) {
+            x.push_back(normalized(a,link.a.pixel));
+            y.push_back(normalized(b,link.b.pixel));
+        }
+        cv::Mat mask;
+        const auto essential=cv::findEssentialMat(x,y,M::eye(),cv::RANSAC,.999,2/std::min(a.fx,b.fx),mask);
+        if (essential.rows!=3) continue;
+        M r;
+        V t;
+        const double count=cv::recoverPose(essential,x,y,M::eye(),r,t,mask);
+        // The same few labels support many wrong pairs, so one strong pair outweighs a crowd of weak ones.
+        if (count>=8) turns.push_back({e.first,e.second,r,count*count*count});
+    }
+    std::stable_sort(turns.begin(),turns.end(),[](const auto& a,const auto& b){return a.support>b.support;});
+    auto angle=[](const M& r){return std::acos(std::clamp((cv::trace(r)-1)/2,-1.,1.))*180/CV_PI;};
+    std::vector<size_t> group(cameras.size());
+    std::iota(group.begin(),group.end(),size_t(0));
+    std::vector<M> world(cameras.size(),M::eye());
+    for (const auto& strong:turns) {
+        const auto a=group[strong.first],b=group[strong.second];
+        if (a==b) continue;
+        std::vector<std::pair<M,double>> votes;
+        for (const auto& t:turns) {
+            if (group[t.first]==a && group[t.second]==b) votes.push_back({world[t.second].t()*t.r*world[t.first],t.support});
+            if (group[t.first]==b && group[t.second]==a) votes.push_back({world[t.first].t()*t.r.t()*world[t.second],t.support});
+        }
+        double most=0;
+        M chosen;
+        for (const auto& [r,w]:votes) {
+            double sum=0;
+            for (const auto& [other,support]:votes) if (angle(other*r.t())<12) sum+=support;
+            if (sum>most) { most=sum;chosen=r; }
+        }
+        for (size_t i=0;i<group.size();++i) if (group[i]==b) { world[i]=world[i]*chosen;group[i]=a; }
+    }
+    std::vector<std::array<size_t,2>> wrong;
+    // Turns add up along a series, so only a gross contradiction counts.
+    for (const auto& t:turns) if (group[t.first]==group[t.second] &&
+        angle(world[t.second]*world[t.first].t()*t.r.t())>40) wrong.push_back({t.first,t.second});
+    std::ranges::sort(wrong);
+    return wrong;
+}
 }
 
 SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges,bool refineFocal,
@@ -162,6 +217,8 @@ SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges
             if (link.a.frame!=edge.first || link.b.frame!=edge.second)
                 throw std::invalid_argument("Observation frame mismatch");
     }
+    const auto wrong=lookalikes(cameras,edges);
+    std::erase_if(edges,[&](const Edge& e){return std::ranges::binary_search(wrong,std::array{e.first,e.second});});
     const auto tracks=buildTracks(edges);
     References refs(cameras.size());
     for (size_t i=0;i<tracks.size();++i) for (const auto& o : tracks[i])
@@ -201,6 +258,8 @@ SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges
     }
     if (!coverage) throw std::runtime_error("No reliable seed: insufficient parallax or overlap");
     best.seedAttempts=attempts;
+    best.rejectedPairs.insert(best.rejectedPairs.end(),wrong.begin(),wrong.end());
+    std::ranges::sort(best.rejectedPairs);
     return best;
 }
 
