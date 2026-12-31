@@ -99,6 +99,10 @@ public final class ProjectActivity extends Activity {
             menu.getMenu().add(Text.get(this,"import_photos")).setOnMenuItemClickListener(i -> { pick();return true; });
             menu.getMenu().add(Text.get(this,"shoot")).setOnMenuItemClickListener(i -> { shoot();return true; });
         }
+        if (copying==null && !project.list().isEmpty()) menu.getMenu().add(Text.get(this,"view_photos")).setOnMenuItemClickListener(i -> {
+            startActivity(new Intent(this,ReviewActivity.class).putExtra("project",project.id));
+            return true;
+        });
         menu.getMenu().add(Text.get(this,"rename")).setOnMenuItemClickListener(i -> { rename();return true; });
         if (free) menu.getMenu().add(Text.get(this,"remove")).setOnMenuItemClickListener(i -> { remove();return true; });
         menu.show();

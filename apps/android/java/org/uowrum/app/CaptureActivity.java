@@ -3,7 +3,7 @@ package org.uowrum.app;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.ImageFormat;
 import android.graphics.SurfaceTexture;
@@ -63,12 +63,13 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Takes the series itself: on the way around an object whenever a new side is seen and the phone is
- * steady, with a turntable at equal angles or intervals while the phone stands still, or by hand.
+ * The white button starts a series and ends it. The series is taken from the places shown around the
+ * object, one photograph from each; with a turntable at equal angles or intervals. Or every photograph
+ * is taken by hand.
  */
 public final class CaptureActivity extends Activity implements SensorEventListener,TextureView.SurfaceTextureListener,ArView.Listener {
     private static final int AUTO=0,TIME=1,MANUAL=2;
-    private static final double STEP=7,TURN=6; // degrees between photographs
+ // degrees between photographs
     private static final long PAUSE=700,INTERVAL=2000; // milliseconds
     private static final double BLUR=3,STILL=.06; // pixels; radians per second
 
@@ -91,6 +92,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private long recentTime;
     private float turning; // widths of the picture per second
     private boolean turned360,spinning;
+    private volatile boolean restart;
     private volatile boolean aim;
     private final float[][] turns=new float[64][];
     private final long[] moments=new long[64];
@@ -107,6 +109,9 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private CameraCharacteristics camera;
     private int count;
     private int mode;
+    private volatile boolean running;
+    private View shutter;
+    private boolean closing;
     private boolean saving;
     private long last;
     private double rate;
@@ -139,23 +144,44 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         hint.setShadowLayer(6,0,0,0xff000000);
         hint.setPadding(gap,gap,gap,gap);
         root.addView(hint,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
-        View shutter=new View(this);
-        shutter.setBackground(Ui.plate(this,0xffffffff,36));
+        shutter=new View(this);
         shutter.setContentDescription(Text.get(this,"shoot"));
-        shutter.setOnClickListener(v -> { if (!project.table && !aimed && mode!=MANUAL) choose();else take(); });
-        guide.setOnLongClickListener(v -> { if (!project.table) choose();return true; });
+        shutter.setOnClickListener(v -> press());
         place(root,shutter,Ui.px(this,72),Ui.px(this,72),Gravity.CENTER_HORIZONTAL);
         automatic=Ui.button(this,Text.get(this,"pairs_auto"),Ui.CARD,() -> {
             mode=mode==AUTO?project.table?TIME:MANUAL:mode==TIME?MANUAL:AUTO;
-            last=System.currentTimeMillis();
+            running=false;
             show();
         });
         place(root,automatic,-2,-2,Gravity.START);
-        place(root,Ui.button(this,Text.get(this,"ready"),Ui.CARD,this::finish),-2,-2,Gravity.END);
+        place(root,Ui.button(this,Text.get(this,"ready"),Ui.CARD,() -> { if (!closing) review(); }),-2,-2,Gravity.END);
         setContentView(root);
         show();
         if (checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.CAMERA},1);
+    }
+
+    private void press() {
+        if (closing) return;
+        if (mode==MANUAL) { take(-1);return; }
+        if (running) { review();return; }
+        running=true;
+        last=0;
+        aimed=false;
+        restart=true;
+        show();
+        guide.begin();
+        if (!project.table) choose();
+    }
+
+    /** The series is over: look at the photographs. */
+    private void review() {
+        closing=true;
+        running=false;
+        // The last photograph may still be on its way.
+        if (saving) { main.postDelayed(this::review,100);return; }
+        if (count>0) startActivity(new Intent(this,ReviewActivity.class).putExtra("project",project.id));
+        finish();
     }
 
     private void choose() { if (view!=null) view.choose();else aim=true; }
@@ -181,6 +207,8 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         background=new Handler(thread.getLooper());
         Sensor turn=sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
         if (turn==null) turn=sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+        running=false;
+        show();
         if (view==null) {
             // Its own thread: saving a photograph must not delay the rotation.
             senses=new HandlerThread("senses");
@@ -191,8 +219,6 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             if (!project.table) tracker=Core.tracker();
             stand=null;
             aimed=aim=false;
-            guide.reset();
-            if (project.table) guide.ring(0);
         }
         Sensor gyroscope=sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
         if (gyroscope!=null) sensors.registerListener(this,gyroscope,SensorManager.SENSOR_DELAY_GAME);
@@ -275,7 +301,6 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         root.removeView(view);
         view=null;
         if (ar!=null) { ar.close();ar=null; }
-        guide.reset();
         root.addView(preview,0,frame);
     }
     private void retry(Throwable reason) {
@@ -298,10 +323,13 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             speed=Math.max(Math.sqrt(x*x+y*y+z*z)/distance/((state.time-before.time)/1e9),speed*.7);
         }
         before=state;
-        if (mode==MANUAL) decide();
-        else if (view==null && !aimed) hint.setText(Text.get(this,"hint_target"));
-        else if (!state.tracking) hint.setText(Text.get(this,view==null?"hint_lost":"hint_tracking"));
-        else if (!aimed) hint.setText(Text.get(this,"hint_target"));
+        if (!running) decide();
+        else if (view==null && !aimed) {
+            // Nothing to hold on to in this picture, try the next one.
+            aim=true;
+            hint.setText(Text.get(this,"hint_search"));
+        } else if (!state.tracking) hint.setText(Text.get(this,view==null?"hint_lost":"hint_tracking"));
+        else if (!aimed) hint.setText(Text.get(this,"hint_search"));
         else decide();
     }
 
@@ -364,7 +392,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
                 turnTable(image,plane,turn==null?90:turn,focal,rotation,time);
                 return;
             }
-            boolean now=aim;
+            boolean now=aim && running;
             if (now) aim=false;
             long began=System.nanoTime();
             float[] s=Core.track(tracker,plane.getBuffer(),image.getWidth(),image.getHeight(),plane.getRowStride(),turn==null?90:turn,focal,rotation,now);
@@ -386,6 +414,11 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private static double degrees(double cosine) { return Math.toDegrees(Math.acos(Math.max(-1,Math.min(1,cosine)))); }
 
     private void turnTable(Image image,Image.Plane plane,int turn,float focal,float[] rotation,long time) {
+        if (!running) {
+            main.post(() -> { if (thread!=null) decide(); });
+            return;
+        }
+        if (restart) { restart=false;stand=null; }
         // Gravity shows a slow inclination; the direction drifts by itself, so only quick turns count.
         boolean moved=stand==null || degrees(stand[6]*rotation[6]+stand[7]*rotation[7]+stand[8]*rotation[8])>2;
         if (recent==null || time-recentTime>1000000000L) { recent=rotation;recentTime=time; }
@@ -406,12 +439,13 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         boolean again=moved;
         main.post(() -> {
             if (thread==null) return;
-            if (again) guide.reset();
+            if (!running) return;
+            if (again) guide.begin();
             spinning=s[0]>0;
             visible=s[1]>0;
             turned360=s[2]>0;
             turning=(float)(s[4]/seconds);
-            guide.ring(s[3]);
+            guide.turn(s[3]);
             decide();
         });
     }
@@ -567,27 +601,32 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         long since=System.currentTimeMillis()-last;
         // The focal length of a phone camera is about 0.75 of the width of its photograph.
         boolean steady=reader!=null && (rate+speed)*exposure*.75*reader.getWidth()+turning*exposure*reader.getHeight()<BLUR;
-        boolean due=mode==TIME?since>=INTERVAL:mode==AUTO && since>=PAUSE &&
-            (project.table?spinning && visible && guide.freshTurn()>=TURN:guide.fresh()>=STEP);
+        int spot=mode==AUTO && running && (!project.table || spinning && visible)?guide.due():-1;
+        boolean due=running && (mode==TIME?since>=INTERVAL:spot>=0 && since>=PAUSE);
         if (mode==TIME) steady&=rate<STILL;
-        if (due && steady && focused) take();
+        if (due && steady && focused) take(spot);
         String key;
         if (mode==MANUAL) key="hint_manual";
-        else if (!project.table) key=due && !steady?"hint_steady":"hint_orbit";
+        else if (!running) key=project.table?"hint_begin":"hint_target";
+        else if (!project.table) key=guide.left()==0?"hint_all":spot>=0 && !steady?"hint_steady":"hint_orbit";
         else if (mode==TIME) key=rate<STILL?"hint_table":"hint_moved";
-        else key=!spinning?"hint_spin":!visible?"hint_unseen":turned360?"hint_ring":due && !steady?"hint_slower":"hint_turning";
+        else key=!spinning?"hint_spin":!visible?"hint_unseen":turned360?"hint_ring":spot>=0 && !steady?"hint_slower":"hint_turning";
         String title=Text.get(this,"phone_photos",count);
-        if (project.table && spinning && mode==AUTO) title+="   ·   "+Math.round(guide.degrees())+"°";
+        if (project.table && running && spinning && mode==AUTO) title+="   ·   "+Math.round(guide.degrees())+"°";
         hint.setText(title+"\n"+Text.get(this,key));
     }
 
     private void show() {
         automatic.setText(Text.get(this,mode==MANUAL?"manual":mode==TIME?"by_time":project.table?"by_angle":"pairs_auto"));
         automatic.setBackground(Ui.plate(this,mode==MANUAL?Ui.CARD:Ui.PRIMARY,8));
-        hint.setText(Text.get(this,"phone_photos",count));
+        // A red square stops the series.
+        shutter.setBackground(Ui.plate(this,running?0xffe0503c:0xffffffff,running?14:36));
+        guide.show(mode!=AUTO?GuideView.NONE:project.table?GuideView.RING:GuideView.GLOBE);
+        decide();
     }
 
-    private void take() {
+    /** place: of the guide, -1 without one. */
+    private void take(int place) {
         if (session==null || saving || reader==null) return;
         try {
             CaptureRequest.Builder still=device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
@@ -601,8 +640,8 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             },background);
             saving=true;
             last=System.currentTimeMillis();
-            Log.i("UowRum","Shot, mode "+mode+", new side "+Math.round(project.table?guide.freshTurn():guide.fresh())+", speed "+speed+", rate "+rate);
-            if (project.table) guide.shotTurn();else guide.shot();
+            Log.i("UowRum","Shot, mode "+mode+", place "+place+", speed "+speed+", rate "+rate);
+            guide.shot(place);
             guide.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         } catch (CameraAccessException|IllegalStateException e) {
             fail(e.getMessage());
