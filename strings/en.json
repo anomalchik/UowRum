@@ -372,5 +372,5 @@
   "err_copy": "Cannot copy a photo: {0}",
   "hint_target": "Point the circle at the object and press the white button",
   "hint_tracking": "Slowly move the phone from side to side",
-  "no_ar": "ARCore does not work ({0}). Guidance by the gyroscope"
+  "hint_lost": "The object is lost. Point the camera at a side already photographed"
 }

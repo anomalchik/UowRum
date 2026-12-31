@@ -28,5 +28,15 @@ final class Core {
     static native int kind(long model);
     static native void free(long model);
 
+    /** Follows an object in the camera picture; one thread at a time. */
+    static native long tracker();
+    static native void forget(long tracker);
+    /**
+     * luma, w, h, stride: brightness as the sensor gives it; turn: degrees to make it upright; focal: in w;
+     * rotation: of the phone; aim: the object is in the centre now. Returns whether an object is chosen
+     * and visible, positions of the camera and of the object, then the matrix from the world to the screen.
+     */
+    static native float[] track(long tracker,ByteBuffer luma,int w,int h,int stride,int turn,float focal,float[] rotation,boolean aim);
+
     static boolean busy() { return stage()>IDLE && stage()<READY; }
 }

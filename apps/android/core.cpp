@@ -6,6 +6,7 @@
 #include <uowrum/pair_report.hpp>
 #include <uowrum/preview.hpp>
 #include <uowrum/sfm.hpp>
+#include <uowrum/tracker.hpp>
 #include <meshoptimizer.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -266,4 +267,45 @@ JNIEXPORT jfloatArray JNICALL Java_org_uowrum_app_Core_frame(JNIEnv* env,jclass,
 }
 JNIEXPORT jint JNICALL Java_org_uowrum_app_Core_kind(JNIEnv*,jclass,jlong m) { return model(m).kind; }
 JNIEXPORT void JNICALL Java_org_uowrum_app_Core_free(JNIEnv*,jclass,jlong m) { delete &model(m); }
+
+JNIEXPORT jlong JNICALL Java_org_uowrum_app_Core_tracker(JNIEnv*,jclass) { return reinterpret_cast<jlong>(new Tracker); }
+JNIEXPORT void JNICALL Java_org_uowrum_app_Core_forget(JNIEnv*,jclass,jlong t) { delete reinterpret_cast<Tracker*>(t); }
+JNIEXPORT jfloatArray JNICALL Java_org_uowrum_app_Core_track(JNIEnv* env,jclass,jlong t,jobject luma,jint w,jint h,jint stride,jint turn,
+                                                              jfloat focal,jfloatArray rotation,jboolean aim) {
+    const auto* source=static_cast<const uint8_t*>(env->GetDirectBufferAddress(luma));
+    const bool side=turn==90 || turn==270;
+    const int width=side?h:w,height=side?w:h;
+    std::vector<uint8_t> upright(size_t(width)*size_t(height));
+    for (int v=0;v<height;++v) for (int u=0;u<width;++u) {
+        const int row=turn==90?h-1-u:turn==270?u:turn==180?h-1-v:v,column=turn==90?v:turn==270?w-1-v:turn==180?w-1-u:u;
+        upright[size_t(v)*size_t(width)+size_t(u)]=source[size_t(row)*size_t(stride)+size_t(column)];
+    }
+    float r[9];
+    env->GetFloatArrayRegion(rotation,0,9,r);
+    std::array<double,9> phone;
+    std::copy(r,r+9,phone.begin());
+    // The focal length arrives in widths of the picture of the sensor.
+    const double f=double(focal)*w/width;
+    TrackState s;
+    try {
+        s=reinterpret_cast<Tracker*>(t)->frame(upright.data(),width,height,f,phone,aim);
+    } catch (const std::exception& e) {
+        report(e.what());
+    }
+    // As in ARCore: Y is up, the matrix goes by columns.
+    std::array<float,24> out{float(s.aimed),float(s.tracking),float(s.camera[0]),float(s.camera[2]),float(-s.camera[1]),
+                             float(s.target[0]),float(s.target[2]),float(-s.target[1])};
+    const double scale[3]{2*f,-2*f*width/height,1};
+    for (size_t k=0;k<3;++k) {
+        const size_t row=k==2?3:k;
+        const double x=s.rotation[k],y=s.rotation[3+k],z=s.rotation[6+k];
+        out[8+row]=float(scale[k]*x);
+        out[12+row]=float(scale[k]*z);
+        out[16+row]=float(-scale[k]*y);
+        out[20+row]=float(-scale[k]*(x*s.camera[0]+y*s.camera[1]+z*s.camera[2]));
+    }
+    const auto array=env->NewFloatArray(24);
+    env->SetFloatArrayRegion(array,0,24,out.data());
+    return array;
+}
 }

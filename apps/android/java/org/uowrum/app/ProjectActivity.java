@@ -176,7 +176,7 @@ public final class ProjectActivity extends Activity {
             if (target.length()==size) return;
             target=new File(project.photos(),name.substring(0,dot)+"-"+k+name.substring(dot));
         }
-        File fresh=new File(getCacheDir(),"import.tmp");
+        File fresh=new File(project.photos(),"import.tmp");
         try (InputStream in=getContentResolver().openInputStream(source)) {
             if (in==null) throw new IOException(name);
             Files.copy(in,fresh.toPath(),StandardCopyOption.REPLACE_EXISTING);

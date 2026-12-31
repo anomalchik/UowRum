@@ -31,6 +31,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.util.Size;
 import android.util.SizeF;
@@ -55,6 +56,7 @@ import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.EnumSet;
 import java.util.List;
@@ -65,12 +67,11 @@ import java.util.Locale;
  * steady, with a turntable at equal intervals while the phone stands still.
  */
 public final class CaptureActivity extends Activity implements SensorEventListener,TextureView.SurfaceTextureListener,ArView.Listener {
-    private static final double STEP=9; // degrees between photographs
+    private static final double STEP=7; // degrees between photographs
     private static final long PAUSE=700,INTERVAL=2000; // milliseconds
     private static final double BLUR=3,STILL=.06; // pixels; radians per second
 
     private final Handler main=new Handler(Looper.getMainLooper());
-    private final float[] rotation=new float[9];
     private Project project;
     private FrameLayout root;
     private FrameLayout.LayoutParams frame;
@@ -80,6 +81,14 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private int texture;
     private boolean asked,aimed;
     private ArView.State before;
+    // Without ARCore the core follows the object itself.
+    private ImageReader eyes;
+    private HandlerThread follower;
+    private long tracker;
+    private volatile boolean aim;
+    private final float[][] turns=new float[64][];
+    private final long[] moments=new long[64];
+    private int turned;
     private double speed; // of the camera around the object, radians per second
     private GuideView guide;
     private TextView hint,automatic;
@@ -128,7 +137,8 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         View shutter=new View(this);
         shutter.setBackground(Ui.plate(this,0xffffffff,36));
         shutter.setContentDescription(Text.get(this,"shoot"));
-        shutter.setOnClickListener(v -> { if (view!=null && !aimed) view.choose();else take(); });
+        shutter.setOnClickListener(v -> { if (!project.table && !aimed) choose();else take(); });
+        guide.setOnLongClickListener(v -> { choose();return true; });
         place(root,shutter,Ui.px(this,72),Ui.px(this,72),Gravity.CENTER_HORIZONTAL);
         automatic=Ui.button(this,Text.get(this,"pairs_auto"),Ui.CARD,() -> { auto=!auto;last=System.currentTimeMillis();show(); });
         place(root,automatic,-2,-2,Gravity.START);
@@ -138,6 +148,8 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         if (checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.CAMERA},1);
     }
+
+    private void choose() { if (view!=null) view.choose();else aim=true; }
 
     private void place(FrameLayout root,View v,int w,int h,int side) {
         FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(w,h,Gravity.BOTTOM|side);
@@ -160,7 +172,15 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         background=new Handler(thread.getLooper());
         Sensor turn=sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
         if (turn==null) turn=sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
-        if (turn!=null && view==null) sensors.registerListener(this,turn,SensorManager.SENSOR_DELAY_GAME);
+        if (project.table) { if (turn!=null) sensors.registerListener(this,turn,SensorManager.SENSOR_DELAY_GAME); }
+        else if (view==null) {
+            if (turn!=null) sensors.registerListener(history,turn,5000,background);
+            follower=new HandlerThread("follower");
+            follower.start();
+            tracker=Core.tracker();
+            aimed=aim=false;
+            guide.reset();
+        }
         Sensor gyroscope=sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
         if (gyroscope!=null) sensors.registerListener(this,gyroscope,SensorManager.SENSOR_DELAY_GAME);
         if (view!=null) {
@@ -172,7 +192,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
 
     @Override protected void onPause() { pauseCamera();super.onPause(); }
     private void pauseCamera() {
-        if (sensors!=null) sensors.unregisterListener(this);
+        if (sensors!=null) { sensors.unregisterListener(this);sensors.unregisterListener(history); }
         session=null;
         before=null;
         if (view!=null && thread!=null) {
@@ -187,6 +207,13 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             try { thread.join(3000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             thread=null;
         }
+        if (follower!=null) {
+            follower.quit();
+            try { follower.join(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            follower=null;
+            Core.forget(tracker);
+        }
+        if (eyes!=null) { eyes.close();eyes=null; }
         if (reader!=null) { reader.close();reader=null; }
         saving=false;
     }
@@ -226,10 +253,9 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         return ArCoreApk.getInstance().requestInstall(this,first)==ArCoreApk.InstallStatus.INSTALL_REQUESTED;
     }
 
-    /** Continue with the gyroscope. */
+    /** Continue without ARCore. */
     private void forget(Throwable reason) {
         Log.w("UowRum","ARCore",reason);
-        say(Text.get(this,"no_ar",reason.getClass().getSimpleName()));
         root.removeView(view);
         view=null;
         if (ar!=null) { ar.close();ar=null; }
@@ -247,7 +273,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
 
     @Override public void ready(int id) { texture=id;if (view!=null && thread!=null && device==null && reader==null) open(); }
     @Override public void frame(ArView.State state) {
-        if (view==null || thread==null) return;
+        if (thread==null) return;
         guide.place(state);
         aimed=state.target!=null;
         double distance=guide.distance();
@@ -256,10 +282,86 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             speed=Math.max(Math.sqrt(x*x+y*y+z*z)/distance/((state.time-before.time)/1e9),speed*.7);
         }
         before=state;
-        if (!state.tracking) hint.setText(Text.get(this,"hint_tracking"));
+        if (view==null && !aimed) hint.setText(Text.get(this,"hint_target"));
+        else if (!state.tracking) hint.setText(Text.get(this,view==null?"hint_lost":"hint_tracking"));
         else if (!aimed) hint.setText(Text.get(this,"hint_target"));
         else decide();
     }
+
+    private final SensorEventListener history=new SensorEventListener() {
+        @Override public void onAccuracyChanged(Sensor sensor,int accuracy) {}
+        @Override public void onSensorChanged(SensorEvent e) {
+            float[] q=new float[4];
+            SensorManager.getQuaternionFromVector(q,e.values);
+            synchronized (turns) {
+                turns[turned%turns.length]=q;
+                moments[turned++%turns.length]=e.timestamp;
+            }
+        }
+    };
+
+    /** Rotation of the phone at a moment, null before the first event. */
+    private float[] rotationAt(long time) {
+        float[] a=null,b=null;
+        double part=0;
+        synchronized (turns) {
+            for (int k=turned-1;k>=Math.max(0,turned-turns.length);--k) {
+                a=turns[k%turns.length];
+                long at=moments[k%turns.length];
+                if (at<=time || b==null && k==Math.max(0,turned-turns.length)) {
+                    if (b!=null) part=(double)(time-at)/Math.max(1,moments[(k+1)%turns.length]-at);
+                    break;
+                }
+                b=a;
+            }
+        }
+        if (a==null) return null;
+        float[] q=a.clone(),r=new float[9];
+        if (b!=null) {
+            double sign=a[0]*b[0]+a[1]*b[1]+a[2]*b[2]+a[3]*b[3]<0?-1:1,p=Math.max(0,Math.min(1,part)),length=0;
+            for (int k=0;k<4;++k) { q[k]=(float)(a[k]*(1-p)+sign*b[k]*p);length+=q[k]*q[k]; }
+            for (int k=0;k<4;++k) q[k]/=(float)Math.sqrt(length);
+        }
+        SensorManager.getRotationMatrixFromVector(r,new float[]{q[1],q[2],q[3],q[0]});
+        return r;
+    }
+
+    // Follower thread.
+    private void look(ImageReader source) {
+        try (Image image=source.acquireLatestImage()) {
+            if (image==null) return;
+            long time=image.getTimestamp();
+            Integer clock=camera.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE);
+            if (clock==null || clock!=CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME) time+=SystemClock.elapsedRealtimeNanos()-System.nanoTime();
+            // The middle of the picture: half of the exposure and of the reading of the sensor later.
+            float[] rotation=rotationAt(time+(long)(exposure*5e8)+8000000);
+            if (rotation==null) return;
+            float[] lenses=camera.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+            SizeF size=camera.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
+            Integer turn=camera.get(CameraCharacteristics.SENSOR_ORIENTATION);
+            float focal=lenses==null || lenses.length==0 || size==null || size.getWidth()<=0?.75f:lenses[0]/size.getWidth();
+            boolean now=aim;
+            if (now) aim=false;
+            Image.Plane plane=image.getPlanes()[0];
+            long began=System.nanoTime();
+            float[] s=Core.track(tracker,plane.getBuffer(),image.getWidth(),image.getHeight(),plane.getRowStride(),turn==null?90:turn,focal,rotation,now);
+            long spent=(System.nanoTime()-began)/1000000;
+            ArView.State state=new ArView.State();
+            state.time=time;
+            state.tracking=s[1]>0;
+            state.camera=Arrays.copyOfRange(s,2,5);
+            if (s[0]>0) state.target=Arrays.copyOfRange(s,5,8);
+            System.arraycopy(s,8,state.screen,0,16);
+            if (++looked%30==0 || state.tracking!=visible) Log.i("UowRum","Follow "+state.tracking+" "+spent+" ms, focal "+focal+
+                ", camera "+Arrays.toString(state.camera)+", object "+Arrays.toString(state.target));
+            visible=state.tracking;
+            main.post(() -> frame(state));
+        } catch (IllegalStateException e) {
+            // The screen is being closed.
+        }
+    }
+    private int looked;
+    private boolean visible;
 
     @Override public void onSurfaceTextureAvailable(SurfaceTexture t,int w,int h) { if (thread!=null) open(); }
     @Override public void onSurfaceTextureSizeChanged(SurfaceTexture t,int w,int h) {}
@@ -305,6 +407,11 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             }
             Size screen=largest(map.getOutputSizes(SurfaceTexture.class),1600000);
             preview.getSurfaceTexture().setDefaultBufferSize(screen.getWidth(),screen.getHeight());
+            if (!project.table) {
+                Size small=largest(map.getOutputSizes(ImageFormat.YUV_420_888),400000);
+                eyes=ImageReader.newInstance(small.getWidth(),small.getHeight(),ImageFormat.YUV_420_888,2);
+                eyes.setOnImageAvailableListener(this::look,new Handler(follower.getLooper()));
+            }
             Surface surface=new Surface(preview.getSurfaceTexture());
             cameras.openCamera(id,new CameraDevice.StateCallback() {
                 @Override public void onOpened(CameraDevice d) { main.post(() -> connect(d,surface)); }
@@ -361,9 +468,13 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         try {
             CaptureRequest.Builder stream=opened.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
             stream.addTarget(surface);
+            List<OutputConfiguration> outputs=new ArrayList<>(List.of(new OutputConfiguration(surface),new OutputConfiguration(reader.getSurface())));
+            if (eyes!=null) { stream.addTarget(eyes.getSurface());outputs.add(new OutputConfiguration(eyes.getSurface())); }
+            // Stabilized pictures would not agree with the sensors.
+            stream.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
             stream.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
             opened.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
-                List.of(new OutputConfiguration(surface),new OutputConfiguration(reader.getSurface())),background::post,
+                outputs,background::post,
                 new CameraCaptureSession.StateCallback() {
                     @Override public void onConfigured(CameraCaptureSession s) {
                         try {
@@ -398,16 +509,13 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             rate=Math.max(now,rate*.85);
             return;
         }
-        SensorManager.getRotationMatrixFromVector(rotation,e.values);
-        if (view!=null) return;
-        guide.turn(rotation);
         decide();
     }
 
     private void decide() {
         long since=System.currentTimeMillis()-last;
         // The focal length of a phone camera is about 0.75 of the width of its photograph.
-        boolean steady=project.table?rate<STILL:reader!=null && (rate+(view==null?0:speed))*exposure*.75*reader.getWidth()<BLUR;
+        boolean steady=project.table?rate<STILL:reader!=null && (rate+speed)*exposure*.75*reader.getWidth()<BLUR;
         boolean due=project.table?since>=INTERVAL:since>=PAUSE && (count==0 || guide.fresh()>=STEP);
         if (auto && due && steady && focused) take();
         String key=project.table?(steady?"hint_table":"hint_moved"):auto && due && !steady?"hint_steady":"hint_orbit";
@@ -443,7 +551,8 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     // Camera thread.
     private void store(ImageReader source) {
         File target=new File(project.photos(),"IMG_"+new SimpleDateFormat("yyyyMMdd_HHmmss_SSS",Locale.ROOT).format(new Date())+".jpg");
-        File fresh=new File(getCacheDir(),"shot.jpg");
+        // Files from another folder would keep its permissions and stay invisible for the computer.
+        File fresh=new File(project.photos(),"shot.tmp");
         try (Image image=source.acquireNextImage()) {
             if (image==null) return;
             ByteBuffer data=image.getPlanes()[0].getBuffer();
