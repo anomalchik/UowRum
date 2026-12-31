@@ -77,7 +77,7 @@ public final class MainActivity extends Activity {
 
     private void refresh() {
         int[] seconds=Core.seconds(WorkService.work(this).getPath());
-        String[] files=WorkService.photos(this).list();
+        String[] files=WorkService.photos(this).list((folder,name) -> !name.toLowerCase(java.util.Locale.ROOT).endsWith("_msk.png"));
         int photos=files==null?0:files.length,done=finished();
         StringBuilder list=new StringBuilder(photos>0?Text.get(this,"phone_photos",photos):
             Text.get(this,"phone_empty",WorkService.photos(this)));

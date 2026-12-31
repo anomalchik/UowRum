@@ -40,14 +40,17 @@ int completed(const fs::path& run) {
 }
 std::vector<std::string> names(const Project& p) {
     std::vector<std::string> list;
-    for (const auto& v:p.views) list.push_back(v.photo.filename().string());
+    for (const auto& v:p.views) list.push_back(v.photo.filename().string()+(v.mask?"|"+v.mask->filename().string():""));
     return list;
 }
 
 void reconstruct(const fs::path& photos,const fs::path& run,bool fresh) {
     ScanOptions scan;
     scan.photos=photos;
-    const auto project=selectPhotos(scanDirectory(scan),Mode::object,false);
+    const auto found=scanDirectory(scan);
+    // Masks lie next to the photos as NAME_msk.png. An incomplete set is reported as an error.
+    const bool masks=found.matched>0;
+    const auto project=selectPhotos(found,Mode::object,masks);
     if (project.views.size()<2) throw std::runtime_error("Need at least two photographs");
     int done=fresh?0:completed(run);
     if (done && names(loadProject(run/"input"))!=names(project)) done=0;
@@ -70,6 +73,7 @@ void reconstruct(const fs::path& photos,const fs::path& run,bool fresh) {
         if (!file) throw std::runtime_error("Cannot write the result, storage may be full");
     };
     step(1,{"pairs","poses"},[&](const Progress& progress) {
+        // The surroundings help to find the cameras, so masks are not used here.
         // Long series compare neighbours only, as on the desktop.
         PairOptions pairs;
         if (project.views.size()<=100) pairs.window.reset();
@@ -83,7 +87,7 @@ void reconstruct(const fs::path& photos,const fs::path& run,bool fresh) {
     StereoOptions stereo;
     stereo.side=1600;
     auto dense=[&](DensePass pass,const Progress& progress) {
-        reconstructDense(project,run/"poses",run/"dense",false,true,false,false,false,false,pass,progress,0,stereo);
+        reconstructDense(project,run/"poses",run/"dense",masks,true,false,false,false,false,pass,progress,0,stereo);
     };
     step(3,{"dense"},[&](const Progress& progress) { dense(DensePass::maps,progress); });
     step(4,{"dense/dense.ply","dense/dense.json"},[&](const Progress& progress) { dense(DensePass::fusion,progress); });
