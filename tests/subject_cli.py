@@ -12,16 +12,16 @@ W, H, F = 320, 240, 300.
 NEAR, FAR = 4., 12.
 
 
-def scene(root, aimed):
+def scene(root, aimed, close=0):
     """A square board in front of a remote wall, seen by five cameras."""
     root.mkdir()
     v, u = np.indices((H, W))
     views, cams, points = [], [], []
-    for i, a in enumerate([-.5, -.25, 0, .25, .5]):
+    for i, (a, far) in enumerate([(a, NEAR) for a in (-.5, -.25, 0, .25, .5)]+[(a, 1.5) for a in np.linspace(-.4, .4, close)]):
         # Aimed: a walk around the board. Otherwise: a straight walk along it.
         c, s = (np.cos(a), np.sin(a)) if aimed else (1., 0.)
         R = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
-        centre = np.array([0, 0, NEAR])-R[2]*NEAR if aimed else np.array([a, 0, 0])
+        centre = np.array([0, 0, NEAR])-R[2]*far if aimed else np.array([a, 0, 0])
         rays = np.stack([(u-(W-1)/2)/F, (v-(H-1)/2)/F, np.ones((H, W))], -1) @ R
         near, far = (NEAR-centre[2])/rays[..., 2], (FAR-centre[2])/rays[..., 2]
         hit = centre+rays*near[..., None]
@@ -43,7 +43,7 @@ def scene(root, aimed):
     p = np.concatenate(points)
     (root/"project.json").write_text(json.dumps(dict(schema=2, mode="object", views=views)))
     (root/"cameras.json").write_text(json.dumps(dict(schema=1, cameras=cams)))
-    (root/"dense.json").write_text(json.dumps(dict(schema=1, maps=5, points=len(p), detail=False, use_masks=False)))
+    (root/"dense.json").write_text(json.dumps(dict(schema=1, maps=len(cams), points=len(p), detail=False, use_masks=False)))
     (root/"dense.ply").write_text(f"ply\nformat ascii 1.0\nelement vertex {len(p)}\n"
         "property double x\nproperty double y\nproperty double z\n"
         "property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n"
@@ -61,9 +61,10 @@ def mesh(root, name, *flags):
 
 
 with tempfile.TemporaryDirectory() as tmp:
-    around, along = Path(tmp)/"around", Path(tmp)/"along"
+    around, along, closer = Path(tmp)/"around", Path(tmp)/"along", Path(tmp)/"closer"
     scene(around, True)
     scene(along, False)
+    scene(closer, True, 5)
     _, p = mesh(around, "all")
     assert p[:, 2].max() > FAR-.5
     report, p = mesh(around, "cut", "--subject")
@@ -73,3 +74,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert min(-p[:, :2].min(0).max(), p[:, :2].max(0).min()) > .93
     report, p = mesh(along, "cut", "--subject")
     assert not report["subject"] and report["excluded"] == 0 and p[:, 2].max() > FAR-.5
+    report, p = mesh(closer, "cut", "--subject")
+    print("with close-ups", p.min(0).round(2), p.max(0).round(2))
+    assert report["subject"] and p[:, 2].max() < NEAR+.5
+    assert min(-p[:, :2].min(0).max(), p[:, :2].max(0).min()) > .93

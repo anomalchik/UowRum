@@ -87,6 +87,9 @@ final class GuideView extends View {
     void forget() { pick=0;place=null;drawn=null;edge.clear();invalidate(); }
     void begin() {
         active=true;angle=0;
+        // The border is right only from the side where it was drawn.
+        border=null;
+        edge.clear();
         if (kind==RING) done=new boolean[SLOTS];
         invalidate();
     }

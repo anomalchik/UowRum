@@ -23,6 +23,7 @@ import android.hardware.camera2.CaptureFailure;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.TotalCaptureResult;
+import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.StreamConfigurationMap;
@@ -61,7 +62,7 @@ import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * The white button starts a series and ends it. The series is taken from the places shown around the
+ * The white button starts a series and pauses it: then the object may be chosen again, for example closer. The series is taken from the places shown around the
  * object, one photograph from each; with a turntable at equal angles or intervals. Or every photograph
  * is taken by hand.
  */
@@ -114,6 +115,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private int count;
     private int mode;
     private volatile boolean running;
+    private boolean paused;
     private View shutter;
     private boolean closing;
     private boolean saving;
@@ -174,8 +176,9 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private void press() {
         if (closing) return;
         if (mode==MANUAL) { take(-1);return; }
-        if (running) { review();return; }
+        if (running) { running=false;paused=true;show();return; }
         running=true;
+        paused=false;
         last=0;
         restart=true;
         // Without a choice the object is in the middle.
@@ -210,6 +213,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             top=Math.min(top,path[i+1]);bottom=Math.max(bottom,path[i+1]);
         }
         x=(left+right)/2;y=(top+bottom)/2;
+        paused=false;
         choose(x,y,true);
         int number=picked;
         Bitmap picture=Bitmap.createBitmap(240,320,Bitmap.Config.ARGB_8888);
@@ -539,6 +543,14 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             // Stabilized pictures would not agree with the sensors.
             stream.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
             stream.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+            // The object is in the middle; a window or a monitor behind it must not make it dark.
+            Rect whole=camera.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+            if (whole!=null) {
+                MeteringRectangle[] middle={new MeteringRectangle(whole.width()*3/10,whole.height()*3/10,whole.width()*4/10,whole.height()*4/10,MeteringRectangle.METERING_WEIGHT_MAX)};
+                Integer light=camera.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE),focus=camera.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
+                if (light!=null && light>0) stream.set(CaptureRequest.CONTROL_AE_REGIONS,middle);
+                if (focus!=null && focus>0) stream.set(CaptureRequest.CONTROL_AF_REGIONS,middle);
+            }
             opened.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
                 outputs,background::post,
                 new CameraCaptureSession.StateCallback() {
@@ -617,7 +629,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         if (due && steady && focused) take(spot);
         String key;
         if (mode==MANUAL) key="hint_manual";
-        else if (!running) key=project.table?"hint_begin":picked!=0?"hint_chosen":"hint_target";
+        else if (!running) key=project.table?"hint_begin":paused?"hint_paused":picked!=0?"hint_chosen":"hint_target";
         else if (!project.table) key=guide.left()==0?"hint_all":spot>=0 && !steady?"hint_steady":"hint_orbit";
         else if (mode==TIME) key=rate<STILL?"hint_table":"hint_moved";
         else key=!spinning?"hint_spin":!visible?"hint_unseen":turned360?"hint_ring":spot>=0 && !steady?"hint_slower":"hint_turning";

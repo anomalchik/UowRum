@@ -1116,7 +1116,9 @@ static std::optional<Ball> subjectOf(const std::vector<Camera>& cams,const std::
         return v[v.size()/2];
     };
     if (median(misses)>.2 || turn>.9) return {};
-    ball.radius=median(sizes);
+    // Close-ups of parts must not cut the rest: the more distant photographs tell the size.
+    std::nth_element(sizes.begin(),sizes.begin()+sizes.size()*3/4,sizes.end());
+    ball.radius=sizes[sizes.size()*3/4];
     return ball;
 }
 

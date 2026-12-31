@@ -371,6 +371,7 @@
   "err_camera": "The camera is not available: {0}",
   "err_copy": "Cannot copy a photo: {0}",
   "hint_target": "Circle the object with a finger or touch it",
+  "hint_paused": "Paused. The white button continues. The object can be chosen again, for example closer",
   "hint_chosen": "The object is chosen. Press the white button or circle it again",
   "hint_lost": "The object is lost. Point the camera at a side already photographed",
   "by_angle": "By angle",
@@ -387,5 +388,5 @@
   "delete_photo": "Delete this photo?",
   "hint_begin": "Fix the phone, point it at the object and press the white button",
   "hint_search": "Looking for details on the object, move the phone slowly",
-  "hint_all": "All places are done. Press the red button"
+  "hint_all": "All points are done. Stop with the red button and press Done"
 }
