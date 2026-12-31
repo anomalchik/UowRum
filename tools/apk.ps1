@@ -51,8 +51,8 @@ $readelf=(Get-ChildItem $tools -Recurse -Filter llvm-readelf.exe | Select-Object
 $system='libc.so','libm.so','libdl.so','liblog.so','libandroid.so','libvulkan.so','libz.so'
 $packed=Get-ChildItem "$out\pack\lib\arm64-v8a\*.so"
 foreach ($line in & $readelf -d $packed.FullName | Select-String 'NEEDED.*\[(.+)\]') {
-    $name=$line.Matches[0].Groups[1].Value
-    if ($name -notin $system -and $name -notin $packed.Name) { throw "The package lacks $name" }
+    $library=$line.Matches[0].Groups[1].Value
+    if ($library -notin $system -and $library -notin $packed.Name) { throw "The package lacks $library" }
 }
 # The library is stored without compression, so Android maps it straight from the APK.
 jar --update --no-manifest --no-compress --file "$out\base.apk" -C "$out\pack" .
