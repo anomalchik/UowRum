@@ -278,7 +278,12 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             boolean installed=true;
             try { getPackageManager().getPackageInfo("com.google.ar.core",0); }
             catch (PackageManager.NameNotFoundException e) { installed=false; }
-            if (!installed && install()) return false;
+            if (!installed) {
+                // Offer to install it only where Google says that it works.
+                if (ArCoreApk.getInstance().checkAvailability(this)!=ArCoreApk.Availability.SUPPORTED_NOT_INSTALLED)
+                    throw new IllegalStateException("ARCore is not available");
+                if (install()) return false;
+            }
             try { ar=new Session(this,EnumSet.of(Session.Feature.SHARED_CAMERA)); }
             catch (UnavailableApkTooOldException e) {
                 if (install()) return false;
