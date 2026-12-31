@@ -33,10 +33,13 @@ final class Core {
     static native void forget(long tracker);
     /**
      * luma, w, h, stride: brightness as the sensor gives it; turn: degrees to make it upright; focal: in w;
-     * rotation: of the phone; aim: the object is in the centre now. Returns whether an object is chosen
+     * rotation: of the phone; aim: the object is at x, y now, shares of the upright picture. Returns whether an object is chosen
      * and visible, positions of the camera and of the object, then the matrix from the world to the screen.
      */
-    static native float[] track(long tracker,ByteBuffer luma,int w,int h,int stride,int turn,float focal,float[] rotation,boolean aim);
+    static native float[] track(long tracker,ByteBuffer luma,int w,int h,int stride,int turn,float focal,float[] rotation,boolean aim,float x,float y);
+
+    /** Border of the object circled or touched by path; pairs of x, y as shares of the picture. Empty without one. */
+    static native float[] outline(int[] argb,int w,int h,float[] path);
 
     /** Measures the turn of an object on a table, the arguments are the same. The phone must not move. */
     static native long spinner();

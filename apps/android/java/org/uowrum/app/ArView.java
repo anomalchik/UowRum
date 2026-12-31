@@ -12,6 +12,7 @@ import com.google.ar.core.Coordinates2d;
 import com.google.ar.core.Frame;
 import com.google.ar.core.HitResult;
 import com.google.ar.core.Plane;
+import com.google.ar.core.PointCloud;
 import com.google.ar.core.Pose;
 import com.google.ar.core.Session;
 import com.google.ar.core.TrackingState;
@@ -19,6 +20,7 @@ import com.google.ar.core.exceptions.CameraNotAvailableException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.util.Arrays;
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 
@@ -26,8 +28,9 @@ import javax.microedition.khronos.opengles.GL10;
 final class ArView extends GLSurfaceView implements GLSurfaceView.Renderer {
     /** What one frame tells about the phone; coordinates are metres, Y is up. */
     static final class State {
-        boolean tracking;
+        boolean tracking,metric; // metric: of ARCore
         long time;
+        int pick; // number of the choice that target belongs to
         float[] camera,target; // target is null until the object is chosen
         final float[] screen=new float[16]; // world to clip space
     }
@@ -55,9 +58,15 @@ final class ArView extends GLSurfaceView implements GLSurfaceView.Renderer {
     private final Listener listener;
     private final FloatBuffer corners=buffer(-1,-1,1,-1,-1,1,1,1),uv=buffer(0,0,0,0,0,0,0,0);
     private volatile Session session; // set only while it runs
-    private volatile boolean choose;
+    private volatile float[] choose; // x, y, number of the choice
     // Below: rendering thread only.
     private Anchor anchor;
+    private int pick;
+    private float[] spot; // the choice in work
+    private final float[] seen=new float[16]; // the picture in which it was made
+    private float far; // depth of the spot in it, zero if unknown
+    private volatile boolean fixed;
+    private int looked;
     private int program,texture,width,height;
     private boolean resized,placed;
 
@@ -78,8 +87,10 @@ final class ArView extends GLSurfaceView implements GLSurfaceView.Renderer {
     void run(Session running) { queueEvent(() -> resized=true);session=running; }
     /** After onPause no frame is being drawn, so the session may be paused. */
     void halt() { session=null; }
-    /** The object is where the centre of the picture points now. */
-    void choose() { choose=true; }
+    /** The object is seen at x, y now, shares of the picture. */
+    void choose(float x,float y,int pick) { fixed=false;choose=new float[]{x,y,pick}; }
+    /** The series begins: the object stays where it is. */
+    void fix() { fixed=true; }
 
     @Override public void onSurfaceCreated(GL10 gl,EGLConfig config) {
         program=ModelView.program(VERTEX,FRAGMENT);
@@ -117,12 +128,14 @@ final class ArView extends GLSurfaceView implements GLSurfaceView.Renderer {
             state.tracking=camera.getTrackingState()==TrackingState.TRACKING;
             if (state.tracking) {
                 state.camera=camera.getPose().getTranslation();
-                if (choose) aim(frame);
                 float[] view=new float[16],projection=new float[16];
                 camera.getViewMatrix(view,0);
                 camera.getProjectionMatrix(projection,0,.02f,100);
                 Matrix.multiplyMM(state.screen,0,projection,0,view,0);
+                aim(frame,state);
             }
+            state.pick=pick;
+            state.metric=true;
             if (anchor!=null) state.target=anchor.getPose().getTranslation();
             post(() -> listener.frame(state));
         } catch (CameraNotAvailableException|RuntimeException e) {
@@ -131,21 +144,53 @@ final class ArView extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
     }
 
-    private void aim(Frame frame) {
-        HitResult hit=null;
-        for (HitResult h:frame.hitTest(width*.5f,height*.5f)) {
+    private void aim(Frame frame,State state) {
+        float[] next=choose;
+        if (next!=null) {
+            if (choose==next) choose=null;
+            if (anchor!=null) { anchor.detach();anchor=null; }
+            spot=next;
+            pick=(int)next[2];
+            far=0;
+            System.arraycopy(state.screen,0,seen,0,16);
+        }
+        if (spot==null || fixed && anchor!=null) return;
+        // One measured point may belong to the floor behind the object: many of them are asked. Their
+        // positions become better while the phone moves.
+        float depth=0;
+        int count=0;
+        float x=2*spot[0]-1,y=1-2*spot[1];
+        try (PointCloud cloud=frame.acquirePointCloud()) {
+            FloatBuffer p=cloud.getPoints();
+            float[] depths=new float[p.remaining()/4];
+            for (int i=0;i<depths.length;++i) {
+                float a=p.get(4*i),b=p.get(4*i+1),c=p.get(4*i+2),w=seen[3]*a+seen[7]*b+seen[11]*c+seen[15];
+                if (w<.05f || p.get(4*i+3)<.05f) continue;
+                float dx=(seen[0]*a+seen[4]*b+seen[8]*c+seen[12])/w-x,dy=(seen[1]*a+seen[5]*b+seen[9]*c+seen[13])/w-y;
+                if (dx*dx+dy*dy*16/9<.09f) depths[count++]=w;
+            }
+            Arrays.sort(depths,0,count);
+            if (count>=8) depth=depths[count/2];
+        }
+        float hit=0;
+        String kind="none";
+        if (far==0 && depth==0) for (HitResult h:frame.hitTest(width*spot[0],height*spot[1])) {
             // Planes are endless: beyond its measured part a floor would win over the object above it.
             if (h.getTrackable() instanceof Plane p && !p.isPoseInPolygon(h.getHitPose())) continue;
             if (h.getDistance()<.05f) continue;
-            hit=h;
+            float[] p=h.getHitPose().getTranslation();
+            hit=seen[3]*p[0]+seen[7]*p[1]+seen[11]*p[2]+seen[15];
+            kind=h.getTrackable().getClass().getSimpleName();
             break;
         }
-        if (hit==null) return; // Keeps trying: the room is not measured yet.
-        android.util.Log.i("UowRum","Aimed at "+hit.getTrackable().getClass().getSimpleName()+", "+hit.getDistance()+" m");
-        choose=false;
+        if (++looked%30==0 || next!=null) android.util.Log.i("UowRum","Aim: "+count+" points, depth "+depth+", hit "+hit+" "+kind+", used "+far);
+        if (depth==0) depth=hit;
+        if (depth<=0 || far>0 && Math.abs(depth/far-1)<.03f) return;
+        float[] at=GuideView.at(seen,x,y,depth);
+        if (at==null || session==null) return;
+        far=depth;
         if (anchor!=null) anchor.detach();
-        Pose at=hit.getHitPose();
-        anchor=session==null?null:session.createAnchor(Pose.makeTranslation(at.getTranslation()));
+        anchor=session.createAnchor(Pose.makeTranslation(at));
     }
 
     private void background(Frame frame) {

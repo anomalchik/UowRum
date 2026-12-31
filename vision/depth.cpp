@@ -1085,6 +1085,41 @@ TextureReport textureMesh(const Project& original,const fs::path& alignment,cons
     },meta.value("use_masks",false),mesh,out,uint32_t(resolution),reduceGlare,progress);
 }
 
+struct Ball { V center; double radius; };
+// The place all photographs are aimed at. Nothing if they look in different directions, as inside a room.
+static std::optional<Ball> subjectOf(const std::vector<Camera>& cams,const std::vector<size_t>& maps) {
+    M normal=M::zeros();
+    V right{};
+    auto axis=[](const Camera& c) { return V(c.r(2,0),c.r(2,1),c.r(2,2)); };
+    for (auto i:maps) {
+        const V a=axis(cams[i]);
+        const M across=M::eye()-a*a.t();
+        normal+=across;
+        right+=across*cams[i].center();
+    }
+    Ball ball;
+    if (maps.size()<3 || !cv::solve(normal,right,ball.center,cv::DECOMP_CHOLESKY)) return {};
+    std::vector<double> misses,sizes;
+    double turn=1;
+    for (auto i:maps) {
+        const auto& c=cams[i];
+        const V way=ball.center-c.center();
+        const double distance=cv::norm(way),depth=way.dot(axis(c));
+        if (!(distance>0) || !std::isfinite(distance)) return {};
+        misses.push_back(depth>0?cv::norm(way-axis(c)*depth)/distance:1);
+        // The longer side: a long subject must not lose its ends.
+        sizes.push_back(distance*std::max(c.k.size.width/c.k.fx,c.k.size.height/c.k.fy)/2);
+        for (auto j:maps) turn=std::min(turn,axis(c).dot(axis(cams[j])));
+    }
+    auto median=[](std::vector<double>& v) {
+        std::nth_element(v.begin(),v.begin()+v.size()/2,v.end());
+        return v[v.size()/2];
+    };
+    if (median(misses)>.2 || turn>.9) return {};
+    ball.radius=median(sizes);
+    return ball;
+}
+
 MeshReport reconstructMesh(const Project& original,const fs::path& alignment,const fs::path& dense,
                            const fs::path& out,const MeshOptions& options) {
     const auto project=withLenses(original,alignment);
@@ -1109,7 +1144,10 @@ MeshReport reconstructMesh(const Project& original,const fs::path& alignment,con
     } else if (meta.at("points")!=count) throw std::runtime_error("Dense point count mismatch");
     if (!options.excluded.empty() && (options.excluded.size()!=count || options.tsdf))
         throw std::invalid_argument("Cloud edits require matching vertices and local plane reconstruction");
-    const auto removed=std::count(options.excluded.begin(),options.excluded.end(),true);
+    if (options.subject && !options.poisson) throw std::invalid_argument("--subject requires --poisson");
+    const auto subject=options.subject?subjectOf(cams,maps):std::nullopt;
+    auto outside=[&](V p) { return subject && cv::norm(p-subject->center)>subject->radius; };
+    size_t removed=std::count(options.excluded.begin(),options.excluded.end(),true);
     if (size_t(removed)>=count) throw std::invalid_argument("Empty edited cloud");
     auto depths=[&](size_t i) {
         auto z=readDepth(dense/("frame-"+std::to_string(i+1))/"depth.pfm",cams[i].k.size);
@@ -1167,7 +1205,16 @@ MeshReport reconstructMesh(const Project& original,const fs::path& alignment,con
         input.clear();input.seekg(begin);
         pixel.resize(count);
         surface::parallel(count,[&](size_t i){pixel[i]=float(footprint(points[i]));});
-        auto sorted=pixel;
+        std::vector<float> sorted;
+        size_t kept=0;
+        for (size_t i=0;i<count;++i) {
+            const bool cut=!options.excluded.empty() && options.excluded[i];
+            if (outside(points[i])) { removed+=!cut;continue; }
+            sorted.push_back(pixel[i]);
+            points[kept++]=points[i];
+        }
+        if (removed>=count) throw std::runtime_error("No points on the subject");
+        points.resize(kept);
         const auto low=sorted.begin()+sorted.size()/10;
         std::nth_element(sorted.begin(),low,sorted.end());
         close=*low;
@@ -1177,7 +1224,7 @@ MeshReport reconstructMesh(const Project& original,const fs::path& alignment,con
         double extent=0;
         for (int j=0;j<3;++j) {
             std::vector<float> line;
-            for (size_t i=0;i<count;i+=1+count/1000000) line.push_back(points[i][j]);
+            for (size_t i=0;i<points.size();i+=1+points.size()/1000000) line.push_back(points[i][j]);
             std::sort(line.begin(),line.end());
             const double lo=line[line.size()/100],hi=line[line.size()-1-line.size()/100];
             middle[j]=(lo+hi)/2;
@@ -1203,7 +1250,7 @@ MeshReport reconstructMesh(const Project& original,const fs::path& alignment,con
             if (i%8192==0) progress(.05+.15*i/count);
             V rgb;
             const auto p=readVertex(input,row,&rgb);
-            if (!options.excluded.empty() && options.excluded[i]) {
+            if ((!options.excluded.empty() && options.excluded[i]) || outside(p)) {
                 if (options.poisson) { cleared.emplace_back().point=p/step; }
                 continue;
             }
@@ -1414,7 +1461,7 @@ MeshReport reconstructMesh(const Project& original,const fs::path& alignment,con
         {"verified_poses",verified},{"voxel",step},{"min_faces",options.minFaces},
         {"vertices",result.vertices},{"faces",result.faces},{"components",result.components},
         {"photo_colors",options.photoColors},{"recolored",result.recolored},
-        {"relief",options.relief},{"refine",options.refine},{"poisson",options.poisson},{"holes",options.holes},{"max_faces",options.maxFaces},
+        {"relief",options.relief},{"refine",options.refine},{"poisson",options.poisson},{"holes",options.holes},{"subject",subject.has_value()},{"max_faces",options.maxFaces},
         {"multiscale",options.multiscale},
         {"tsdf",options.tsdf},{"batches",result.batches},{"reused_batches",result.reused},
         {"refined",bool(options.refined)},{"adaptive",options.adaptive},{"denoise",options.denoise}}.dump(2)<<'\n';

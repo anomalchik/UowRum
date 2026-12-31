@@ -1,9 +1,12 @@
 package org.uowrum.app;
 
+import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.opengl.Matrix;
+import android.view.MotionEvent;
 import android.view.View;
 import java.util.ArrayList;
 import java.util.List;
@@ -28,8 +31,21 @@ final class GuideView extends View {
     private double north,angle; // of the globe; of the turntable, radians
     private long flash;
 
-    GuideView(Context c) {
+    interface Picker { void picked(float[] path); }
+    private final Picker picker;
+    private int pick; // zero: nothing is chosen
+    private float[] drawn; // by the finger; pairs of x, y as shares of the picture
+    private int drawnSize;
+    private float[] border; // of the object in the picture basis
+    private float[] stood; // the followed spot when the globe was built
+    private boolean pending; // the border is being looked for
+    private ArView.State basis;
+    private final List<float[]> edge=new ArrayList<>(); // the border in the room
+    private final float[] shift=new float[3]; // from the followed spot to the middle of the object
+
+    GuideView(Context c,Picker picker) {
         super(c);
+        this.picker=picker;
         int[] heights={8,24,40,56,72},counts={36,34,28,20,10};
         for (int r=0;r<heights.length;++r) for (int i=0;i<counts[r];++i) {
             double up=Math.toRadians(heights[r]),around=2*Math.PI*i/counts[r];
@@ -39,16 +55,46 @@ final class GuideView extends View {
     }
 
     /** What to show; nothing is photographed until begin. */
-    void show(int what) { kind=what;active=false;place=null;invalidate(); }
-    void begin() {
-        active=true;place=null;radius=0;angle=0;
+    void show(int what) {
+        if (what!=kind) forget();
+        kind=what;active=false;
+        invalidate();
+    }
+    /**
+     * The object is chosen, the globe stands around it already before the series. seen: the picture in
+     * which it was chosen, null if positions are known only from the choice on.
+     */
+    void choose(int number,ArView.State seen,boolean outlined) {
+        pick=number;basis=seen;border=stood=null;pending=outlined;
+        place=null;radius=0;
+        edge.clear();
+        java.util.Arrays.fill(shift,0);
         taken.clear();
-        done=new boolean[kind==RING?SLOTS:cells.size()];
+        done=new boolean[cells.size()];
+        invalidate();
+    }
+    /** Border found for a choice, empty if there is none. */
+    void outline(int number,float[] found) {
+        if (number!=pick) return;
+        pending=false;drawn=null;
+        border=found.length>=6?found:null;
+        invalidate();
+    }
+    void forget() { pick=0;place=null;drawn=null;edge.clear();invalidate(); }
+    void begin() {
+        active=true;angle=0;
+        if (kind==RING) done=new boolean[SLOTS];
         invalidate();
     }
 
     void place(ArView.State state) {
-        place=active && state.tracking && state.target!=null?state:null;
+        place=kind==GLOBE && pick!=0 && state.pick==pick && state.tracking && state.target!=null?state:null;
+        if (place!=null) {
+            if (basis==null) basis=state;
+            // The distance becomes more exact until the series begins.
+            if (border!=null && (stood==null || !active && apart(stood,state.target)>.01*apart(state.camera,state.target))) stand(state.target.clone());
+            for (int k=0;k<3;++k) state.target[k]+=shift[k];
+        }
         // The size and the direction are chosen once: the globe must not follow the phone.
         if (place!=null && radius==0) {
             radius=(float)distance()*.33f;
@@ -58,6 +104,74 @@ final class GuideView extends View {
         }
         invalidate();
     }
+    /** The border and the size of the object in the room, at the distance of the followed spot. */
+    private static double apart(float[] a,float[] b) { return Math.sqrt((a[0]-b[0])*(a[0]-b[0])+(a[1]-b[1])*(a[1]-b[1])+(a[2]-b[2])*(a[2]-b[2])); }
+    private void stand(float[] target) {
+        stood=target;
+        float[] m=basis.screen;
+        float depth=m[3]*target[0]+m[7]*target[1]+m[11]*target[2]+m[15];
+        if (basis.camera==null || depth<=0) return;
+        float[] middle=new float[3];
+        List<float[]> points=new ArrayList<>();
+        for (int i=0;i+1<border.length;i+=2) {
+            float[] p=at(m,2*border[i]-1,1-2*border[i+1],depth);
+            if (p==null) return;
+            points.add(p);
+            for (int k=0;k<3;++k) middle[k]+=p[k];
+        }
+        float size=0,far=0;
+        for (int k=0;k<3;++k) { middle[k]/=points.size();far+=(middle[k]-basis.camera[k])*(middle[k]-basis.camera[k]); }
+        far=(float)Math.sqrt(far);
+        for (float[] p:points) size=Math.max(size,(float)Math.sqrt((p[0]-middle[0])*(p[0]-middle[0])+(p[1]-middle[1])*(p[1]-middle[1])+(p[2]-middle[2])*(p[2]-middle[2])));
+        radius=Math.max(.12f*far,Math.min(.5f*far,1.1f*size));
+        // ARCore gives a spot on the surface, the own tracker looks for the middle by itself.
+        float inside=basis.metric?.5f*radius/far:0;
+        for (int k=0;k<3;++k) shift[k]=middle[k]-target[k]+inside*(middle[k]-basis.camera[k]);
+        edge.clear();
+        edge.addAll(points);
+        north=0;
+        float[] c=basis.camera;
+        north=Math.atan2(target[2]+shift[2]-c[2],c[0]-target[0]-shift[0]);
+    }
+    /** Point of the room seen at x, y of clip space at a depth. */
+    static float[] at(float[] m,float x,float y,float depth) {
+        // Third row of the matrix is not used: the tracker leaves it empty.
+        double[][] a={{m[0],m[4],m[8],x*depth-m[12]},{m[1],m[5],m[9],y*depth-m[13]},{m[3],m[7],m[11],depth-m[15]}};
+        double d=det(a,0,1,2);
+        if (Math.abs(d)<1e-12) return null;
+        return new float[]{(float)(det(a,3,1,2)/d),(float)(det(a,0,3,2)/d),(float)(det(a,0,1,3)/d)};
+    }
+    private static double det(double[][] a,int i,int j,int k) {
+        return a[0][i]*(a[1][j]*a[2][k]-a[1][k]*a[2][j])-a[0][j]*(a[1][i]*a[2][k]-a[1][k]*a[2][i])+a[0][k]*(a[1][i]*a[2][j]-a[1][j]*a[2][i]);
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    @Override public boolean onTouchEvent(MotionEvent e) {
+        if (kind!=GLOBE || active) return false;
+        if (e.getActionMasked()==MotionEvent.ACTION_DOWN) { drawn=new float[2048];drawnSize=0; }
+        if (drawn==null) return true;
+        for (int i=0;i<e.getHistorySize();++i) add(e.getHistoricalX(i),e.getHistoricalY(i));
+        add(e.getX(),e.getY());
+        if (e.getActionMasked()==MotionEvent.ACTION_CANCEL) drawn=null;
+        if (e.getActionMasked()==MotionEvent.ACTION_UP) {
+            float[] path=java.util.Arrays.copyOf(drawn,drawnSize);
+            float left=1,right=0,top=1,bottom=0;
+            for (int i=0;i<path.length;i+=2) {
+                left=Math.min(left,path[i]);right=Math.max(right,path[i]);
+                top=Math.min(top,path[i+1]);bottom=Math.max(bottom,path[i+1]);
+            }
+            // A finger that hardly moved has touched the object.
+            picker.picked(right-left<.07f && bottom-top<.07f?new float[]{path[0],path[1]}:path);
+        }
+        invalidate();
+        return true;
+    }
+    private void add(float x,float y) {
+        if (drawnSize+2>drawn.length) return;
+        drawn[drawnSize++]=Math.max(0,Math.min(1,x/getWidth()));
+        drawn[drawnSize++]=Math.max(0,Math.min(1,y/getHeight()));
+    }
+
     void turn(double turned) { angle=turned;invalidate(); }
     double degrees() { return Math.abs(Math.toDegrees(angle)); }
 
@@ -79,7 +193,7 @@ final class GuideView extends View {
     }
     /** Closest place, only among those not photographed yet if asked; -1 if nothing is known. */
     private int closest(boolean fresh) {
-        if (!active || kind==GLOBE && place==null) return -1;
+        if (kind==GLOBE?place==null:!active) return -1;
         int best=-1;
         double least=1e9;
         for (int k=0;k<done.length;++k) if (!fresh || !done[k]) {
@@ -127,13 +241,49 @@ final class GuideView extends View {
                 float depth=(float)Math.cos(at);
                 dot(canvas,k,next,width*(.5f+.42f*(float)Math.sin(at)),getHeight()*.82f+width*.1f*depth,width*(.009f+.003f*depth),depth>0?230:110);
             }
-        } else if (place==null) {
+            return;
+        }
+        if (drawn!=null) {
+            Path path=new Path();
+            for (int i=0;i<drawnSize;i+=2) if (i==0) path.moveTo(drawn[0]*width,drawn[1]*getHeight());else path.lineTo(drawn[i]*width,drawn[i+1]*getHeight());
+            line(canvas,path,0xffffffff,width*.008f);
+        }
+        if (pick==0) {
+            if (drawn!=null) return;
             paint.setColor(0xffffffff);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(width*.006f);
             canvas.drawCircle(width/2,middle,width*.06f,paint);
             paint.setStyle(Paint.Style.FILL);
-        } else globe(canvas,width);
+        } else if (place!=null && !pending) {
+            if (!active) border(canvas,width);
+            globe(canvas,width);
+        }
+    }
+
+    private void line(Canvas canvas,Path path,int color,float thick) {
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeJoin(Paint.Join.ROUND);
+        paint.setStrokeWidth(thick);
+        paint.setColor(color);
+        canvas.drawPath(path,paint);
+        paint.setStyle(Paint.Style.FILL);
+    }
+    private void border(Canvas canvas,float width) {
+        Path path=new Path();
+        float[] at=new float[4],clip=new float[4];
+        for (float[] p:edge) {
+            at[0]=p[0];at[1]=p[1];at[2]=p[2];at[3]=1;
+            Matrix.multiplyMV(clip,0,place.screen,0,at,0);
+            if (clip[3]<=0) return;
+            float x=(clip[0]/clip[3]+1)*.5f*width,y=(1-clip[1]/clip[3])*.5f*getHeight();
+            if (path.isEmpty()) path.moveTo(x,y);else path.lineTo(x,y);
+        }
+        path.close();
+        line(canvas,path,0xa0000000,width*.016f);
+        line(canvas,path,NEXT,width*.009f);
+        paint.setColor(NEXT&0xffffff|0x30000000);
+        canvas.drawPath(path,paint);
     }
 
     private void dot(Canvas canvas,int k,int next,float x,float y,float size,int alpha) {

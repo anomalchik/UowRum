@@ -20,8 +20,9 @@ public:
     Tracker();
     ~Tracker();
     // Upright grey picture; focal length in widths of the picture; rotation of the phone (X right,
-    // Y up, Z towards the user) to the world, rows. aim: the object is now in the centre.
-    TrackState frame(const uint8_t* gray,int width,int height,double focal,const std::array<double,9>& rotation,bool aim);
+    // Y up, Z towards the user) to the world, rows. aim: the object is now at x, y, shares of the picture.
+    TrackState frame(const uint8_t* gray,int width,int height,double focal,const std::array<double,9>& rotation,bool aim,
+                     double x=.5,double y=.5);
 private:
     struct Data;
     std::unique_ptr<Data> data;

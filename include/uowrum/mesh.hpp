@@ -15,6 +15,7 @@ struct MeshOptions {
     bool multiscale=false;
     bool tsdf=false;
     bool poisson=false; // one smooth surface through all points
+    bool subject=false; // with poisson: only what the photographs are aimed at, if it is one place
     int holes=1; // with poisson: 0 keep, 1 close small, 2 close all
     size_t maxFaces=0; // zero: no limit
     int refine=0; // photometric refinement: 1 moves vertices, 2 also subdivides faces

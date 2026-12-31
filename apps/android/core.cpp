@@ -3,6 +3,7 @@
 #include <uowrum/depth.hpp>
 #include <uowrum/io.hpp>
 #include <uowrum/mesh.hpp>
+#include <uowrum/outline.hpp>
 #include <uowrum/pair_report.hpp>
 #include <uowrum/preview.hpp>
 #include <uowrum/sfm.hpp>
@@ -99,6 +100,7 @@ void reconstruct(const fs::path& photos,const fs::path& run,bool fresh,bool tabl
         MeshOptions options;
         options.poisson=options.denoise=options.photoColors=true;
         options.refine=1;
+        options.subject=!masks;
         options.maxFaces=2500000;
         options.progress=progress;
         reconstructMesh(project,run/"poses",run/"dense",run/"mesh",options);
@@ -294,13 +296,13 @@ JNIEXPORT void JNICALL Java_org_uowrum_app_Core_free(JNIEnv*,jclass,jlong m) { d
 JNIEXPORT jlong JNICALL Java_org_uowrum_app_Core_tracker(JNIEnv*,jclass) { return reinterpret_cast<jlong>(new Tracker); }
 JNIEXPORT void JNICALL Java_org_uowrum_app_Core_forget(JNIEnv*,jclass,jlong t) { delete reinterpret_cast<Tracker*>(t); }
 JNIEXPORT jfloatArray JNICALL Java_org_uowrum_app_Core_track(JNIEnv* env,jclass,jlong t,jobject luma,jint w,jint h,jint stride,jint turn,
-                                                              jfloat focal,jfloatArray rotation,jboolean aim) {
+                                                              jfloat focal,jfloatArray rotation,jboolean aim,jfloat x,jfloat y) {
     const Eye eye(env,luma,w,h,stride,turn,focal,rotation);
     const int width=eye.width,height=eye.height;
     const double f=eye.focal;
     TrackState s;
     try {
-        s=reinterpret_cast<Tracker*>(t)->frame(eye.upright.data(),width,height,f,eye.phone,aim);
+        s=reinterpret_cast<Tracker*>(t)->frame(eye.upright.data(),width,height,f,eye.phone,aim,x,y);
     } catch (const std::exception& e) {
         report(e.what());
     }
@@ -318,6 +320,23 @@ JNIEXPORT jfloatArray JNICALL Java_org_uowrum_app_Core_track(JNIEnv* env,jclass,
     }
     const auto array=env->NewFloatArray(24);
     env->SetFloatArrayRegion(array,0,24,out.data());
+    return array;
+}
+
+JNIEXPORT jfloatArray JNICALL Java_org_uowrum_app_Core_outline(JNIEnv* env,jclass,jintArray argb,jint w,jint h,jfloatArray path) {
+    std::vector<jint> pixels(size_t(env->GetArrayLength(argb)));
+    env->GetIntArrayRegion(argb,0,jsize(pixels.size()),pixels.data());
+    std::vector<uint8_t> rgb;
+    for (jint p:pixels) for (int shift:{16,8,0}) rgb.push_back(uint8_t(p>>shift));
+    std::vector<Spot> line(size_t(env->GetArrayLength(path)/2)),found;
+    env->GetFloatArrayRegion(path,0,jsize(2*line.size()),reinterpret_cast<jfloat*>(line.data()));
+    try {
+        found=outlineObject(rgb.data(),w,h,line);
+    } catch (const std::exception& e) {
+        report(e.what());
+    }
+    const auto array=env->NewFloatArray(jsize(2*found.size()));
+    env->SetFloatArrayRegion(array,0,jsize(2*found.size()),reinterpret_cast<const jfloat*>(found.data()));
     return array;
 }
 

@@ -5,6 +5,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.ImageFormat;
 import android.graphics.SurfaceTexture;
 import android.hardware.Sensor;
@@ -38,6 +39,7 @@ import android.util.Size;
 import android.util.SizeF;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.PixelCopy;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
@@ -70,8 +72,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * is taken by hand.
  */
 public final class CaptureActivity extends Activity implements SensorEventListener,TextureView.SurfaceTextureListener,ArView.Listener {
+    // ARCore loses close objects: on OnePlus CPH2769 it placed a keyboard on the desk 97 m away.
+    private static final boolean ARCORE=false;
     private static final int AUTO=0,TIME=1,MANUAL=2;
- // degrees between photographs
     private static final long PAUSE=700,INTERVAL=2000; // milliseconds
     private static final double BLUR=8,SHARP=3,STILL=.06; // pixels of the photograph, allowed and wished; radians per second
     private static final double SHORTEST=.008; // seconds of exposure
@@ -96,7 +99,10 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private float turning; // widths of the picture per second
     private boolean turned360,spinning;
     private volatile boolean restart;
-    private volatile boolean aim;
+    private volatile float[] aim; // x, y, number of the choice
+    private int followed; // follower thread: the choice in work
+    private int picks,picked; // number of choices; the current one, zero without
+    private ArView.State newest;
     private final float[][] turns=new float[64][];
     private final long[] moments=new long[64];
     private int turned;
@@ -141,12 +147,12 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         preview=new TextureView(this);
         int width=getResources().getDisplayMetrics().widthPixels;
         frame=new FrameLayout.LayoutParams(width,width*4/3,Gravity.CENTER);
-        if (project.table) root.addView(preview,frame);
+        if (project.table || !ARCORE) root.addView(preview,frame);
         else {
             view=new ArView(this,this);
             root.addView(view,frame);
         }
-        guide=new GuideView(this);
+        guide=new GuideView(this,this::pick);
         root.addView(guide,frame);
         int gap=Ui.px(this,16);
         hint=Ui.text(this,"",17,Ui.TEXT);
@@ -166,6 +172,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         automatic=Ui.button(this,Text.get(this,"pairs_auto"),Ui.CARD,() -> {
             mode=mode==AUTO?project.table?TIME:MANUAL:mode==TIME?MANUAL:AUTO;
             running=false;
+            picked=0;
             show();
         });
         place(root,automatic,-2,-2,Gravity.START);
@@ -182,11 +189,12 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         if (running) { review();return; }
         running=true;
         last=0;
-        aimed=false;
         restart=true;
+        // Without a choice the object is in the middle.
+        if (!project.table && picked==0) choose(.5f,.5f,null,false);
         show();
+        if (view!=null) view.fix();
         guide.begin();
-        if (!project.table) choose();
     }
 
     /** The series is over: look at the photographs. */
@@ -199,7 +207,47 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         finish();
     }
 
-    private void choose() { if (view!=null) view.choose();else aim=true; }
+    private void choose(float x,float y,ArView.State seen,boolean outlined) {
+        picked=++picks;
+        aimed=false;
+        guide.choose(picked,seen,outlined);
+        if (view!=null) view.choose(x,y,picked);
+        else aim=new float[]{x,y,picked};
+    }
+
+    /** The user has circled the object with a finger or touched it. */
+    private void pick(float[] path) {
+        if (thread==null || closing || running) return;
+        float x=0,y=0,left=1,right=0,top=1,bottom=0;
+        for (int i=0;i<path.length;i+=2) {
+            left=Math.min(left,path[i]);right=Math.max(right,path[i]);
+            top=Math.min(top,path[i+1]);bottom=Math.max(bottom,path[i+1]);
+        }
+        x=(left+right)/2;y=(top+bottom)/2;
+        // ARCore knows positions before the choice; the own tracker starts with it.
+        choose(x,y,view!=null && newest!=null && newest.tracking?newest:null,true);
+        int number=picked;
+        Bitmap picture=Bitmap.createBitmap(240,320,Bitmap.Config.ARGB_8888);
+        if (view==null) { preview.getBitmap(picture);outline(picture,path,number); }
+        else PixelCopy.request(view,picture,result -> {
+            if (result==PixelCopy.SUCCESS) outline(picture,path,number);
+            else guide.outline(number,new float[0]);
+        },main);
+    }
+    private void outline(Bitmap picture,float[] path,int number) {
+        new Thread(() -> {
+            int w=picture.getWidth(),h=picture.getHeight();
+            int[] pixels=new int[w*h];
+            picture.getPixels(pixels,0,w,0,0,w,h);
+            long began=System.nanoTime();
+            float[] found=Core.outline(pixels,w,h,path);
+            Log.i("UowRum","Outline of "+found.length/2+" points from "+path.length/2+", "+(System.nanoTime()-began)/1000000+" ms");
+            main.post(() -> {
+                guide.outline(number,found);
+                if (number==picked) guide.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            });
+        },"outline").start();
+    }
 
     private void place(FrameLayout root,View v,int w,int h,int side) {
         FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(w,h,Gravity.BOTTOM|side);
@@ -223,7 +271,10 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         Sensor turn=sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
         if (turn==null) turn=sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
         running=false;
+        picked=0;
+        newest=null;
         show();
+        guide.forget();
         if (view==null) {
             // Its own thread: saving a photograph must not delay the rotation.
             senses=new HandlerThread("senses");
@@ -233,7 +284,8 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             follower.start();
             if (!project.table) tracker=Core.tracker();
             stand=null;
-            aimed=aim=false;
+            aimed=false;
+            aim=null;
         }
         Sensor gyroscope=sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
         if (gyroscope!=null) sensors.registerListener(this,gyroscope,SensorManager.SENSOR_DELAY_GAME);
@@ -302,7 +354,6 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             }
             Config config=ar.getConfig().setFocusMode(Config.FocusMode.AUTO).setUpdateMode(Config.UpdateMode.LATEST_CAMERA_IMAGE)
                 .setLightEstimationMode(Config.LightEstimationMode.DISABLED).setPlaneFindingMode(Config.PlaneFindingMode.HORIZONTAL);
-            if (ar.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) config.setDepthMode(Config.DepthMode.AUTOMATIC);
             ar.configure(config);
         } catch (UnavailableException|RuntimeException|LinkageError e) {
             forget(e);
@@ -336,8 +387,9 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     @Override public void ready(int id) { texture=id;if (view!=null && thread!=null && device==null && reader==null) open(); }
     @Override public void frame(ArView.State state) {
         if (thread==null) return;
+        newest=state;
+        aimed=picked!=0 && state.pick==picked && state.target!=null;
         guide.place(state);
-        aimed=state.target!=null;
         double distance=guide.distance();
         // Over a tenth of a second: between two frames the noise is larger than the motion.
         if (!state.tracking || distance==0) { before=null;speed=0; }
@@ -347,10 +399,10 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             speed=Math.sqrt(x*x+y*y+z*z)/distance/((state.time-before.time)/1e9);
             before=state;
         }
-        if (!running) decide();
+        if (!running && picked==0) decide();
         else if (view==null && !aimed) {
-            // Nothing to hold on to in this picture, try the next one.
-            aim=true;
+            // Nothing to hold on to in this picture, try the next one. The phone has moved: only the middle is known.
+            if (state.pick==picked) choose(.5f,.5f,null,false);
             hint.setText(Text.get(this,"hint_search"));
         } else if (!state.tracking) hint.setText(Text.get(this,view==null?"hint_lost":"hint_tracking"));
         else if (!aimed) hint.setText(Text.get(this,"hint_search"));
@@ -418,13 +470,15 @@ public final class CaptureActivity extends Activity implements SensorEventListen
                 turnTable(image,plane,turn==null?90:turn,focal,rotation,time);
                 return;
             }
-            boolean now=aim && running;
-            if (now) aim=false;
+            float[] spot=aim;
+            boolean now=spot!=null;
+            if (now) { followed=(int)spot[2];if (aim==spot) aim=null; }
             long began=System.nanoTime();
-            float[] s=Core.track(tracker,plane.getBuffer(),image.getWidth(),image.getHeight(),plane.getRowStride(),turn==null?90:turn,focal,rotation,now);
+            float[] s=Core.track(tracker,plane.getBuffer(),image.getWidth(),image.getHeight(),plane.getRowStride(),turn==null?90:turn,focal,rotation,now,now?spot[0]:0,now?spot[1]:0);
             long spent=(System.nanoTime()-began)/1000000;
             ArView.State state=new ArView.State();
             state.time=time;
+            state.pick=followed;
             state.tracking=s[1]>0;
             state.camera=Arrays.copyOfRange(s,2,5);
             if (s[0]>0) state.target=Arrays.copyOfRange(s,5,8);
@@ -613,6 +667,11 @@ public final class CaptureActivity extends Activity implements SensorEventListen
 
     private final CameraCaptureSession.CaptureCallback watcher=new CameraCaptureSession.CaptureCallback() {
         @Override public void onCaptureCompleted(CameraCaptureSession s,CaptureRequest r,TotalCaptureResult result) {
+            Long moment=result.get(CaptureResult.SENSOR_TIMESTAMP);
+            if (moment!=null) {
+                if (streamed!=0 && moment-streamed>120000000L) Log.w("UowRum","Video stopped for "+(moment-streamed)/1000000+" ms, "+(System.currentTimeMillis()-last)+" ms after a shot");
+                streamed=moment;
+            }
             Long time=result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
             if (time!=null) exposure=time/1e9;
             Integer iso=result.get(CaptureResult.SENSOR_SENSITIVITY);
@@ -651,7 +710,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         if (due && steady && focused) take(spot);
         String key;
         if (mode==MANUAL) key="hint_manual";
-        else if (!running) key=project.table?"hint_begin":"hint_target";
+        else if (!running) key=project.table?"hint_begin":picked!=0?"hint_chosen":"hint_target";
         else if (!project.table) key=guide.left()==0?"hint_all":spot>=0 && !steady?"hint_steady":"hint_orbit";
         else if (mode==TIME) key=rate<STILL?"hint_table":"hint_moved";
         else key=!spinning?"hint_spin":!visible?"hint_unseen":turned360?"hint_ring":spot>=0 && !steady?"hint_slower":"hint_turning";
@@ -661,6 +720,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     }
 
     private long told,arrived;
+    private volatile long streamed;
 
     /** Seconds of exposure for a photograph when the picture moves by so many pixels per second. */
     private double shutterTime(double moving) {
@@ -685,11 +745,13 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private void take(int place) {
         if (session==null || saving || reader==null) return;
         try {
-            CaptureRequest.Builder still=device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+            // An ordinary photograph stops the video for 0.7 s, and the object is lost meanwhile.
+            CaptureRequest.Builder still=device.createCaptureRequest(CameraDevice.TEMPLATE_VIDEO_SNAPSHOT);
             still.addTarget(reader.getSurface());
             still.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
             double time=shutterTime(pace);
-            if (manual && sensitivity>0 && time<exposure*.95) {
+            // A change of the exposure mode interrupts the video that ARCore lives on.
+            if (manual && sensitivity>0 && time<exposure*(view!=null?.6:.95)) {
                 still.set(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_OFF);
                 still.set(CaptureRequest.SENSOR_EXPOSURE_TIME,(long)(time*1e9));
                 still.set(CaptureRequest.SENSOR_SENSITIVITY,isoFor(time));

@@ -6,7 +6,8 @@ namespace {
 // skip: a phone does not manage to process every picture.
 // real: the user first stands with a trembling hand, sensors are late, the focal length is not
 // exact, every photograph interrupts the video.
-void walk(const Scene& scene,int skip,bool real) {
+// x, y: where the object is touched, shares of the picture.
+void walk(const Scene& scene,int skip,bool real,double x=.5,double y=.5) {
     cv::RNG rng(3);
     ur::Tracker tracker;
     const int frames=750,blind=430;
@@ -38,14 +39,14 @@ void walk(const Scene& scene,int skip,bool real) {
         const bool dark=i>=blind && i<blind+12;
         if (dark) image.setTo(40); // a finger on the lens
         const auto began=std::chrono::steady_clock::now();
-        const auto s=tracker.frame(image.data,width,height,real?focal*1.04:focal,rotation,i==0);
+        const auto s=tracker.frame(image.data,width,height,real?focal*1.04:focal,rotation,i==0,x,y);
         const double spent=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-began).count();
         milliseconds+=spent;
         longest=std::max(longest,spent);
         check(s.aimed,"The object was forgotten");
         if (i==0) {
-            // The chosen spot: the first surface on the axis.
-            const V d=r*V(0,0,1);
+            // The chosen spot: the first surface on the ray of the finger.
+            const V d=r*cv::normalize(V((x-.5)/focal,(y-.5)*height/width/focal,1));
             double best=1e9;
             for (const auto& f:scene.faces) {
                 const V n=f.a.cross(f.b);
@@ -91,4 +92,5 @@ int main() {
     walk(scene,3,false);
     walk(scene,1,true);
     walk(scene,2,true);
+    walk(scene,1,false,.6,.43);
 }

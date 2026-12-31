@@ -46,7 +46,7 @@ target_include_directories(ur_gpu PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(ur_gpu PRIVATE ur_volk)
 
 find_package(OpenCV 4.8 REQUIRED COMPONENTS core imgproc features2d calib3d)
-ur_library(ur_vision vision/matching.cpp vision/sfm.cpp vision/bundle.cpp vision/lens.cpp vision/turntable.cpp vision/tracker.cpp vision/spinner.cpp)
+ur_library(ur_vision vision/matching.cpp vision/sfm.cpp vision/bundle.cpp vision/lens.cpp vision/turntable.cpp vision/tracker.cpp vision/spinner.cpp vision/outline.cpp)
 target_link_libraries(ur_vision PUBLIC ur_core PRIVATE ${OpenCV_LIBS})
 ur_library(ur_pipeline vision/pair_report.cpp vision/align.cpp vision/background.cpp vision/calibrate.cpp vision/agree.cpp vision/depth.cpp vision/surface.cpp vision/refine.cpp vision/poisson.cpp vision/texture.cpp)
 target_include_directories(ur_pipeline SYSTEM PRIVATE "${CMAKE_BINARY_DIR}/poisson" "${poisson_SOURCE_DIR}/Src" $<$<BOOL:${MINGW}>:${CMAKE_CURRENT_SOURCE_DIR}/cmake/mingw> $<$<BOOL:${ANDROID}>:${CMAKE_CURRENT_SOURCE_DIR}/cmake/android>)
@@ -115,11 +115,11 @@ else()
     target_compile_options(uowrum PRIVATE /utf-8)
   endif()
   if(BUILD_TESTING)
-    foreach(test IN ITEMS project camera blocks depth_blocks pairs knn matching sfm agree threads tracker spinner)
+    foreach(test IN ITEMS project camera blocks depth_blocks pairs knn matching sfm agree threads tracker spinner outline)
       add_executable(ur_${test}_tests tests/${test}.cpp)
       if(test STREQUAL "blocks" OR test STREQUAL "knn" OR test STREQUAL "depth_blocks")
         target_link_libraries(ur_${test}_tests PRIVATE ur_gpu)
-      elseif(test STREQUAL "agree" OR test STREQUAL "tracker" OR test STREQUAL "spinner")
+      elseif(test STREQUAL "agree" OR test STREQUAL "tracker" OR test STREQUAL "spinner" OR test STREQUAL "outline")
         target_link_libraries(ur_${test}_tests PRIVATE ur_pipeline ${OpenCV_LIBS})
       elseif(test STREQUAL "matching" OR test STREQUAL "sfm")
         target_link_libraries(ur_${test}_tests PRIVATE ur_vision)
@@ -183,7 +183,9 @@ else()
                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/scale_cli.py" "$<TARGET_FILE:uowrum>")
           add_test(NAME openings_cli COMMAND "${Python3_EXECUTABLE}"
                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/openings_cli.py" "$<TARGET_FILE:uowrum>")
-          add_test(NAME relief_cli COMMAND "${Python3_EXECUTABLE}"
+          add_test(NAME subject_cli COMMAND "${Python3_EXECUTABLE}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/subject_cli.py" "$<TARGET_FILE:uowrum>")
+        add_test(NAME relief_cli COMMAND "${Python3_EXECUTABLE}"
                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/relief_cli.py" "$<TARGET_FILE:uowrum>")
           add_test(NAME table_solver COMMAND "${Python3_EXECUTABLE}"
                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/table_solver.py" "$<TARGET_FILE:uowrum>")

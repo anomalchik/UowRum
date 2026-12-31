@@ -38,7 +38,7 @@ struct Tracker::Data {
     std::vector<Track> tracks;
     Pyramid last;
     M r=M::eye(),fix=M::eye(); // fix: correction of the slowly drifting sensor
-    V c,target;
+    V c,target,gaze; // gaze: direction from the first camera to the chosen spot
     bool aimed{},lost{},measured{};
     size_t turnstile{};
 
@@ -207,11 +207,10 @@ struct Tracker::Data {
     // The object is one unit in front of the first camera: this gives the map its size.
     void settle() {
         const auto& first=keys[0];
-        const V axis=first.r*V(0,0,1);
         std::vector<std::pair<double,double>> near;
         for (const auto& p:points) if (p.good && p.seen.front().key==0) {
             const V y=p.x-first.c;
-            if (y.dot(axis)>0) near.push_back({angle(y,axis),y.dot(axis)});
+            if (y.dot(gaze)>0) near.push_back({angle(y,gaze),y.dot(gaze)});
         }
         if (near.size()<8) return;
         std::ranges::sort(near);
@@ -225,17 +224,16 @@ struct Tracker::Data {
         for (auto& k:keys) k.c=base+(k.c-base)*scale;
         measured=true;
         // The chosen spot is on the surface. Walking around, people keep the middle of the object in
-        // the middle of the picture: the axes of the cameras meet there.
-        M h=M::eye()*2.;
-        V sum;
+        // the middle of the picture: the axes of the cameras tell how deep it is behind the spot.
+        double h=2,sum=0;
         for (const auto& k:keys) {
             const V d=k.r*V(0,0,1);
             const double miss=cv::norm(d*d.dot(k.c)-k.c);
             if (miss>.35) continue;
-            h+=M::eye()-M(d*d.t());
-            sum+=k.c-d*d.dot(k.c);
+            h+=1-gaze.dot(d)*gaze.dot(d);
+            sum+=gaze.dot(k.c-d*d.dot(k.c));
         }
-        target=h.inv()*sum;
+        target=gaze*std::clamp(sum/h,0.,.6);
     }
 
     void remember(const Pyramid& image) {
@@ -278,11 +276,12 @@ struct Tracker::Data {
         return shift.size()<20?1e9:median(shift);
     }
 
-    void start(const Pyramid& image,const M& sensor) {
+    void start(const Pyramid& image,const M& sensor,P spot) {
         points.clear();keys.clear();tracks.clear();
         fix=M::eye();
         r=sensor;
-        c=r*V(0,0,-1);
+        gaze=r*ray(spot);
+        c=-gaze;
         target={};
         lost=measured=false;
         aimed=true;
@@ -352,14 +351,14 @@ struct Tracker::Data {
 Tracker::Tracker():data(std::make_unique<Data>()) {}
 Tracker::~Tracker()=default;
 
-TrackState Tracker::frame(const uint8_t* gray,int width,int height,double focal,const std::array<double,9>& rotation,bool aim) {
+TrackState Tracker::frame(const uint8_t* gray,int width,int height,double focal,const std::array<double,9>& rotation,bool aim,double x,double y) {
     auto& d=*data;
     d.f=focal*width;
     d.middle={float(width-1)/2,float(height-1)/2};
     const auto image=pyramid(cv::Mat(height,width,CV_8U,const_cast<uint8_t*>(gray)).clone());
     // The camera looks along Z with Y down, the phone has Y up and Z towards the user.
     const M sensor=M(rotation.data())*M(1,0,0,0,-1,0,0,0,-1);
-    if (aim) d.start(image,sensor);
+    if (aim) d.start(image,sensor,P(float(x*width-.5),float(y*height-.5)));
     else if (d.aimed) d.next(image,sensor);
     d.last=image;
     TrackState out;

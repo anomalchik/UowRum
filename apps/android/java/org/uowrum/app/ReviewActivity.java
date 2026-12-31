@@ -44,7 +44,8 @@ public final class ReviewActivity extends Activity {
             if (old==null) {
                 v.setScaleType(ImageView.ScaleType.CENTER_CROP);
                 v.setBackgroundColor(Ui.CARD);
-                v.setLayoutParams(new GridView.LayoutParams(-1,parent.getWidth()*4/9));
+                // The grid measures the first cell before it knows its own width.
+                v.setLayoutParams(new GridView.LayoutParams(-1,getResources().getDisplayMetrics().widthPixels*4/9));
             }
             load(photos.get(i),v,300);
             return v;
