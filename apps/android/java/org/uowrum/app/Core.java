@@ -38,5 +38,11 @@ final class Core {
      */
     static native float[] track(long tracker,ByteBuffer luma,int w,int h,int stride,int turn,float focal,float[] rotation,boolean aim);
 
+    /** Measures the turn of an object on a table, the arguments are the same. The phone must not move. */
+    static native long spinner();
+    static native void halt(long spinner);
+    /** Returns whether the turn has begun, is visible, is complete; the angle; the shift in widths of the picture. */
+    static native float[] spin(long spinner,ByteBuffer luma,int w,int h,int stride,int turn,float focal,float[] rotation);
+
     static boolean busy() { return stage()>IDLE && stage()<READY; }
 }

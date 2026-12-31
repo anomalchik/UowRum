@@ -17,6 +17,8 @@ final class GuideView extends View {
     private ArView.State place;
     private boolean aiming=true;
     private float radius;
+    private boolean ring;
+    private double angle; // of the turntable, radians
     private long flash;
 
     GuideView(Context c) {
@@ -38,7 +40,19 @@ final class GuideView extends View {
         invalidate();
     }
     /** Sides photographed before have other axes. */
-    void reset() { place=null;aiming=true;radius=0;shots.clear();invalidate(); }
+    void reset() { place=null;aiming=true;radius=0;angle=0;shots.clear();invalidate(); }
+
+    /** A ring of sides around an object that turns. */
+    void ring(double turned) { ring=true;angle=turned;invalidate(); }
+    /** Degrees from the side in front of the camera to the closest one photographed. */
+    double degrees() { return Math.abs(Math.toDegrees(angle)); }
+    double freshTurn() { return away(-angle); }
+    void shotTurn() { shots.add(new float[]{(float)-angle});shot(); }
+    private double away(double side) {
+        double best=180;
+        for (float[] s:shots) best=Math.min(best,Math.abs(Math.toDegrees(Math.IEEEremainder(s[0]-side,2*Math.PI))));
+        return best;
+    }
 
     /** Side from which the camera sees the object. */
     private float[] side() {
@@ -70,6 +84,16 @@ final class GuideView extends View {
         float width=getWidth(),middle=getHeight()*.5f;
         long since=System.currentTimeMillis()-flash;
         if (since<180) { canvas.drawColor((int)(160*(1-since/180f))<<24|0xffffff);postInvalidateOnAnimation(); }
+        if (ring) {
+            for (int k=0;k<60;++k) {
+                double side=Math.toRadians(6*k),at=side+angle;
+                float depth=(float)Math.cos(at);
+                paint.setColor(away(side)<3.1?Ui.GREEN:0xffffffff);
+                paint.setAlpha(depth>0?230:110);
+                canvas.drawCircle(width*(.5f+.42f*(float)Math.sin(at)),getHeight()*.82f+width*.1f*depth,width*(.009f+.003f*depth),paint);
+            }
+            return;
+        }
         if (aiming) {
             paint.setColor(0xffffffff);
             paint.setStyle(Paint.Style.STROKE);

@@ -6,6 +6,7 @@
 #include <uowrum/pair_report.hpp>
 #include <uowrum/preview.hpp>
 #include <uowrum/sfm.hpp>
+#include <uowrum/spinner.hpp>
 #include <uowrum/tracker.hpp>
 #include <meshoptimizer.h>
 #include <nlohmann/json.hpp>
@@ -202,6 +203,28 @@ bool current(const std::string& run) {
 }
 jobject buffer(JNIEnv* env,std::vector<uint8_t>& data) { return env->NewDirectByteBuffer(data.data(),jlong(data.size())); }
 Model& model(jlong handle) { return *reinterpret_cast<Model*>(handle); }
+
+// One picture of the camera with the position of the phone.
+struct Eye {
+    int width,height;
+    double focal; // in widths of the upright picture; it arrives in widths of the sensor
+    std::vector<uint8_t> upright;
+    std::array<double,9> phone;
+    Eye(JNIEnv* env,jobject luma,int w,int h,int stride,int turn,float f,jfloatArray rotation) {
+        const auto* source=static_cast<const uint8_t*>(env->GetDirectBufferAddress(luma));
+        const bool side=turn==90 || turn==270;
+        width=side?h:w;height=side?w:h;
+        focal=double(f)*w/width;
+        upright.resize(size_t(width)*size_t(height));
+        for (int v=0;v<height;++v) for (int u=0;u<width;++u) {
+            const int row=turn==90?h-1-u:turn==270?u:turn==180?h-1-v:v,column=turn==90?v:turn==270?w-1-v:turn==180?w-1-u:u;
+            upright[size_t(v)*size_t(width)+size_t(u)]=source[size_t(row)*size_t(stride)+size_t(column)];
+        }
+        float r[9];
+        env->GetFloatArrayRegion(rotation,0,9,r);
+        std::copy(r,r+9,phone.begin());
+    }
+};
 }
 
 extern "C" {
@@ -272,23 +295,12 @@ JNIEXPORT jlong JNICALL Java_org_uowrum_app_Core_tracker(JNIEnv*,jclass) { retur
 JNIEXPORT void JNICALL Java_org_uowrum_app_Core_forget(JNIEnv*,jclass,jlong t) { delete reinterpret_cast<Tracker*>(t); }
 JNIEXPORT jfloatArray JNICALL Java_org_uowrum_app_Core_track(JNIEnv* env,jclass,jlong t,jobject luma,jint w,jint h,jint stride,jint turn,
                                                               jfloat focal,jfloatArray rotation,jboolean aim) {
-    const auto* source=static_cast<const uint8_t*>(env->GetDirectBufferAddress(luma));
-    const bool side=turn==90 || turn==270;
-    const int width=side?h:w,height=side?w:h;
-    std::vector<uint8_t> upright(size_t(width)*size_t(height));
-    for (int v=0;v<height;++v) for (int u=0;u<width;++u) {
-        const int row=turn==90?h-1-u:turn==270?u:turn==180?h-1-v:v,column=turn==90?v:turn==270?w-1-v:turn==180?w-1-u:u;
-        upright[size_t(v)*size_t(width)+size_t(u)]=source[size_t(row)*size_t(stride)+size_t(column)];
-    }
-    float r[9];
-    env->GetFloatArrayRegion(rotation,0,9,r);
-    std::array<double,9> phone;
-    std::copy(r,r+9,phone.begin());
-    // The focal length arrives in widths of the picture of the sensor.
-    const double f=double(focal)*w/width;
+    const Eye eye(env,luma,w,h,stride,turn,focal,rotation);
+    const int width=eye.width,height=eye.height;
+    const double f=eye.focal;
     TrackState s;
     try {
-        s=reinterpret_cast<Tracker*>(t)->frame(upright.data(),width,height,f,phone,aim);
+        s=reinterpret_cast<Tracker*>(t)->frame(eye.upright.data(),width,height,f,eye.phone,aim);
     } catch (const std::exception& e) {
         report(e.what());
     }
@@ -306,6 +318,23 @@ JNIEXPORT jfloatArray JNICALL Java_org_uowrum_app_Core_track(JNIEnv* env,jclass,
     }
     const auto array=env->NewFloatArray(24);
     env->SetFloatArrayRegion(array,0,24,out.data());
+    return array;
+}
+
+JNIEXPORT jlong JNICALL Java_org_uowrum_app_Core_spinner(JNIEnv*,jclass) { return reinterpret_cast<jlong>(new Spinner); }
+JNIEXPORT void JNICALL Java_org_uowrum_app_Core_halt(JNIEnv*,jclass,jlong s) { delete reinterpret_cast<Spinner*>(s); }
+JNIEXPORT jfloatArray JNICALL Java_org_uowrum_app_Core_spin(JNIEnv* env,jclass,jlong handle,jobject luma,jint w,jint h,jint stride,jint turn,
+                                                             jfloat focal,jfloatArray rotation) {
+    const Eye eye(env,luma,w,h,stride,turn,focal,rotation);
+    SpinState s;
+    try {
+        s=reinterpret_cast<Spinner*>(handle)->frame(eye.upright.data(),eye.width,eye.height,eye.focal,eye.phone);
+    } catch (const std::exception& e) {
+        report(e.what());
+    }
+    const float out[5]{float(s.started),float(s.tracking),float(s.full),float(s.angle),float(s.shift)};
+    const auto array=env->NewFloatArray(5);
+    env->SetFloatArrayRegion(array,0,5,out);
     return array;
 }
 }
