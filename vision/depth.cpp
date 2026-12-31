@@ -2,6 +2,7 @@
 #include <uowrum/io.hpp>
 #include "scene.hpp"
 #include "refine.hpp"
+#include "agree.hpp"
 #include "surface.hpp"
 #include "texture.hpp"
 #include <opencv2/imgproc.hpp>
@@ -578,6 +579,18 @@ template<class T> std::vector<T> loadRaw(const fs::path& path,size_t count) {
     f.read(reinterpret_cast<char*>(values.data()),std::streamsize(count*sizeof(T)));
     return values;
 }
+// Whether a photograph can see a point at all: inside the frame, in front of the surface, not hidden.
+bool witness(const Camera& cam,V point,V normal,const std::vector<float>& depth) {
+    if (depth.empty()) return false;
+    const V p=cam.r*point+cam.t;
+    if (!(p[2]>0)) return false;
+    const auto [w,h]=cam.k.size;
+    const double x=cam.k.fx*p[0]/p[2]+cam.k.cx+.5,y=cam.k.fy*p[1]/p[2]+cam.k.cy+.5;
+    if (!(x>=0 && y>=0 && x<w && y<h)) return false;
+    if (normal.dot(cv::normalize(cam.center()-point))<.15) return false;
+    const float z=depth[size_t(y)*w+size_t(x)];
+    return !(z>0 && z<.97*p[2]);
+}
 // All photographs are matched twice: by appearance from coarse to fine, then with
 // the depth maps of their neighbours pulling uncertain areas onto a common surface.
 std::vector<DepthReport> stereoMaps(const Project& project,const std::vector<Camera>& cams,std::vector<Support>& support,
@@ -711,16 +724,20 @@ std::vector<DepthReport> stereoMaps(const Project& project,const std::vector<Cam
             const auto& p=planes[u];
             if (!(p[0]>0 && p[3]<.8f)) return;
             const V point=world(a,u,1./p[0]);
-            int agree=0;
-            for (size_t j=0;j<r.sources.size();++j)
-                agree+=confirm(a,cams[r.sources[j]],point,{double(u%w),double(u/w)},depths[j]).has_value();
-            if (agree<(r.sources.size()>2?2:1)) return;
-            z[u]=1/p[0];
-            confidence[u]=std::clamp(1-p[3],.01f,1.f);
             V n(p[1]*a.k.fx,p[2]*a.k.fy,0);
             n[2]=p[0]-n[0]*(double(u%w)-a.k.cx)/a.k.fx-n[1]*(double(u/w)-a.k.cy)/a.k.fy;
-            n=a.r.t()*cv::normalize(n)*-127.;
-            for (int l=0;l<3;++l) normals[u][l]=int8_t(std::lround(n[l]));
+            n=-(a.r.t()*cv::normalize(n));
+            int agree=0,able=0;
+            for (size_t j=0;j<r.sources.size();++j) {
+                agree+=confirm(a,cams[r.sources[j]],point,{double(u%w),double(u/w)},depths[j]).has_value();
+                able+=witness(cams[r.sources[j]],point,n,depths[j]);
+            }
+            // Photographs from the other side of the object cannot confirm anything.
+            // A single confirmation is enough only for a good match.
+            if (agree<(r.sources.size()>2?2:1) && !(agree==1 && able<=2 && p[3]<.5f)) return;
+            z[u]=1/p[0];
+            confidence[u]=std::clamp(1-p[3],.01f,1.f);
+            for (int l=0;l<3;++l) normals[u][l]=int8_t(std::lround(n[l]*127.));
         });
         r.valid=size_t(std::ranges::count_if(z,[](float v){return v>0;}));
         if (!r.valid) {
@@ -745,6 +762,15 @@ std::vector<DepthReport> stereoMaps(const Project& project,const std::vector<Cam
         report.close();
     }
     for (auto i:active) for (auto name:{"planes.raw","inverse.raw","final.raw"}) fs::remove(folder(i)/name);
+    std::vector<std::vector<size_t>> neighbours(cams.size());
+    for (auto i:active) if (reports[i].valid)
+        std::ranges::copy_if(reports[i].sources,std::back_inserter(neighbours[i]),[&](size_t j){return reports[j].valid>0;});
+    std::vector<size_t> changed;
+    agree(cams,neighbours,{
+        [&](size_t i){return readDepth(folder(i)/"depth.pfm",reports[i].size);},
+        [&](size_t i,const std::vector<float>& z){pfm(folder(i)/"next.pfm",reports[i].size,z);changed.push_back(i);},
+        [&]{for (auto i:changed) fs::rename(folder(i)/"next.pfm",folder(i)/"depth.pfm");changed.clear();}
+    },6,progress.range(.95,1));
     progress(1);
     return reports;
 }
@@ -843,6 +869,8 @@ DenseReport reconstructDense(const Project& original,const fs::path& alignment,c
         cv::Mat rgb;
         prepare(project.views[i],report.size,false,&rgb);
         const auto w=report.size.width;
+        std::vector<std::array<int8_t,3>> normals;
+        if (stereo && fs::exists(folder(i)/"normals.raw")) normals=loadRaw<std::array<int8_t,3>>(folder(i)/"normals.raw",z.size());
         for (size_t u=0;u<z.size();++u) {
             if (used[i][u] || !(z[u]>0)) continue;
             const V p=world(cams[i],u,z[u]);
@@ -857,7 +885,14 @@ DenseReport reconstructDense(const Project& original,const fs::path& alignment,c
                 sum+=world(cams[k],*v,neighbors[j][*v]);
                 ++count;
             }
-            if (size_t(count)<(stereo?std::min(options.minViews,std::max<size_t>(2,report.sources.size())):2)) continue;
+            size_t needed=stereo?std::min(options.minViews,std::max<size_t>(2,report.sources.size())):2;
+            if (size_t(count)<needed && !normals.empty()) {
+                const V n(normals[u][0]/127.,normals[u][1]/127.,normals[u][2]/127.);
+                size_t able=1;
+                for (size_t j=0;j<report.sources.size();++j) able+=witness(cams[report.sources[j]],p,n,neighbors[j]);
+                needed=std::min(needed,std::max<size_t>(2,able));
+            }
+            if (size_t(count)<needed) continue;
             used[i][u]=true;
             vertex(cloud,sum/double(count),rgb.data+3*u);
             ++result.points;
@@ -1139,6 +1174,8 @@ MeshReport reconstructMesh(const Project& original,const fs::path& alignment,con
     for (auto& s:samples) { s.point/=double(s.count); s.color/=double(s.count); }
     surface::DepthInput inputMaps{cams,maps,depths,std::move(cleared)};
     size_t oriented=0;
+    // Distance from every sample to the surface seen by each map, along its normal.
+    std::vector<std::array<double,2>> offsets(options.poisson?samples.size():0);
     for (auto i:maps) {
         auto z=depths(i);
         const auto& a=cams[i];
@@ -1154,7 +1191,8 @@ MeshReport reconstructMesh(const Project& original,const fs::path& alignment,con
         std::vector<std::array<int8_t,3>> normals;
         const auto file=dense/("frame-"+std::to_string(i+1))/"normals.raw";
         if (options.poisson && fs::exists(file)) normals=loadRaw<std::array<int8_t,3>>(file,z.size());
-        for (auto& s:samples) {
+        for (size_t l=0;l<samples.size();++l) {
+            auto& s=samples[l];
             V p=a.r*s.point+a.t;
             if (!(p[2]>0)) continue;
             double x=k.fx*p[0]/p[2]+k.cx+.5,y=k.fy*p[1]/p[2]+k.cy+.5;
@@ -1167,10 +1205,17 @@ MeshReport reconstructMesh(const Project& original,const fs::path& alignment,con
                 const V n(normals[pixel][0]/127.,normals[pixel][1]/127.,normals[pixel][2]/127.);
                 const double facing=std::max(0.,-(a.r*n).dot(p)/cv::norm(p));
                 s.normal+=n*(facing*facing/p[2]);
+                if (!offsets.empty()) {
+                    const double weight=facing*facing/p[2];
+                    offsets[l][0]+=weight*n.dot(world(a,pixel,z[pixel])-s.point);
+                    offsets[l][1]+=weight;
+                }
             }
         }
         progress(.2+.2*++oriented/maps.size());
     }
+    for (size_t l=0;l<offsets.size();++l) if (offsets[l][1]>0 && samples[l].normal!=V{})
+        samples[l].point+=cv::normalize(samples[l].normal)*std::clamp(offsets[l][0]/offsets[l][1],-step,step);
     std::erase_if(samples,[](const auto& s){return cv::norm(s.direction)<1e-8;});
     for (auto& s:samples) { s.direction=cv::normalize(s.direction); s.point/=step; }
     if (!fs::create_directories(out)) throw std::runtime_error("Mesh directory exists");

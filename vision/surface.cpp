@@ -211,7 +211,7 @@ struct Mesh {
         connect();
     }
     // Slide vertices along the surface towards even triangles; slivers block refinement.
-    void relax(int passes) {
+    void relax(int passes,const std::vector<float>& calm) {
         for (int pass=0;pass<passes;++pass) {
             const auto normal=normals();
             std::vector<V> delta(vertices.size());
@@ -222,20 +222,115 @@ struct Mesh {
                 do { sum+=vertices[uint32_t(links[pos++])].p; ++n; } while (pos<links.size() && links[pos]>>32==i);
                 if (fixed[i]) continue;
                 const V d=sum/double(n)-vertices[i].p;
-                delta[i]=(d-normal[i]*normal[i].dot(d))*.5;
+                delta[i]=(d-normal[i]*normal[i].dot(d))*.5*calm[i];
             }
             displace(delta,true);
         }
     }
+    // One where the surface bends slowly, zero around steps and ribs a few triangles wide.
+    // Noise cancels out in averaged normals, real relief does not.
+    std::vector<float> calmness() const {
+        const size_t count=vertices.size();
+        std::vector<size_t> first(count+1);
+        for (auto e:links) ++first[(e>>32)+1];
+        for (size_t i=0;i<count;++i) first[i+1]+=first[i];
+        auto near=normals(),next=near;
+        auto spread=[&](std::vector<V>& n,int rounds) {
+            for (int round=0;round<rounds;++round) {
+                parallel(count,[&](size_t i) {
+                    V sum=n[i];
+                    for (size_t k=first[i];k<first[i+1];++k) sum+=n[uint32_t(links[k])];
+                    next[i]=cv::normalize(sum);
+                });
+                n.swap(next);
+            }
+        };
+        spread(near,3);
+        auto far=near;
+        spread(far,20);
+        std::vector<float> calm(count),low(count);
+        for (size_t i=0;i<count;++i) calm[i]=float(std::exp(-(1-near[i].dot(far[i]))/.03));
+        for (int round=0;round<4;++round) {
+            parallel(count,[&](size_t i) {
+                low[i]=calm[i];
+                for (size_t k=first[i];k<first[i+1];++k) low[i]=std::min(low[i],calm[uint32_t(links[k])]);
+            });
+            calm.swap(low);
+        }
+        return calm;
+    }
+    // Solve for the whole surface at once: photos hold vertices they are sure about, the others
+    // follow their neighbours. Only bending finer than the surroundings is removed, so broad
+    // curvature stays; creases of the averaged normals separate neighbours.
+    void settle(const std::vector<V>& normal,const std::vector<float>& offset,const std::vector<float>& weight,
+                const std::vector<float>& trust,const std::vector<float>& calm) {
+        const size_t count=vertices.size();
+        std::vector<size_t> first(count+1);
+        for (auto e:links) ++first[(e>>32)+1];
+        for (size_t i=0;i<count;++i) first[i+1]+=first[i];
+        auto wide=normals();
+        for (int round=0;round<6;++round) {
+            auto next=wide;
+            parallel(count,[&](size_t i) {
+                V sum=wide[i];
+                for (size_t k=first[i];k<first[i+1];++k) {
+                    const auto& n=wide[uint32_t(links[k])];
+                    sum+=n*std::exp(-4*(1-n.dot(wide[i])));
+                }
+                next[i]=cv::normalize(sum);
+            });
+            wide.swap(next);
+        }
+        std::vector<float> tie(links.size()),bend(count);
+        parallel(count,[&](size_t i) {
+            double total=1e-6,sum=0;
+            for (size_t k=first[i];k<first[i+1];++k) {
+                const auto j=uint32_t(links[k]);
+                tie[k]=float(std::exp(-12*(1-wide[i].dot(wide[j]))));
+                total+=tie[k];sum+=tie[k]*(vertices[j].p-vertices[i].p).dot(normal[i]);
+            }
+            for (size_t k=first[i];k<first[i+1];++k) tie[k]/=float(total);
+            bend[i]=float(sum/total);
+        });
+        auto average=[&](const std::vector<float>& x,size_t i) {
+            float sum=0;
+            for (size_t k=first[i];k<first[i+1];++k) sum+=tie[k]*x[uint32_t(links[k])];
+            return sum;
+        };
+        auto broad=bend,next=bend;
+        for (int round=0;round<24;++round) {
+            parallel(count,[&](size_t i){next[i]=.5f*broad[i]+.5f*average(broad,i);});
+            broad.swap(next);
+        }
+        std::vector<float> field(count);
+        for (int round=0;round<120;++round) {
+            parallel(count,[&](size_t i) {
+                if (fixed[i]) { next[i]=0; return; }
+                const float free=1-trust[i],pull=calm[i]*(.01f+4*std::pow(free,8.f)),own=5*(1-calm[i])*free*free;
+                const float around=average(field,i);
+                const float data=weight[i]+.3f;
+                next[i]=(data*offset[i]+pull*(around+bend[i]-broad[i]))/(data+pull+.02f+own);
+            });
+            field.swap(next);
+        }
+        std::vector<V> delta(count);
+        for (size_t i=0;i<count;++i) if (!fixed[i]) delta[i]=normal[i]*field[i];
+        displace(delta,true);
+    }
     void sculpt(int level,const Refiner& refine,int smooth) {
         struct Pass { double range; bool fine; };
-        std::vector<Pass> passes{{1.5,false},{1.,true},{.6,true}};
-        if (level>1) passes.push_back({.4,true});
+        // The first pass compares half-size photos: they fix wide errors but would flatten narrow relief.
+        const std::vector<Pass> passes{{1.5,false},{1.,true},{.6,true},{.4,true}};
         std::vector<float> offset,trust;
         connect();
-        relax(5);
+        auto calm=calmness();
+        relax(5,calm);
         for (size_t pass=0;pass<passes.size();++pass) {
-            if (level>1 && pass==2 && vertices.size()+faces.size()*8/5<capacity) { subdivide(); relax(2); }
+            if (level>1 && pass==2 && vertices.size()+faces.size()*8/5<capacity) {
+                subdivide();
+                calm=calmness();
+                relax(2,calm);
+            }
             auto normal=normals();
             // Wider normals keep the search direction stable on noisy geometry.
             for (int i=0;i<2;++i) {
@@ -245,6 +340,7 @@ struct Mesh {
                 normal=std::move(wide);
             }
             refine(vertices,normal,passes[pass].range,passes[pass].fine,double(pass+1)/passes.size(),offset,trust);
+            if (pass==0) for (size_t i=0;i<trust.size();++i) trust[i]*=calm[i];
             // Fit a smooth offset field; a measurement far from its neighbourhood loses its vote.
             std::vector<float> field(vertices.size()),weight=trust;
             const double spread=.25*passes[pass].range;
@@ -266,14 +362,10 @@ struct Mesh {
                     weight[i]=trust[i]*float(std::exp(-.5*d*d));
                 }
             }
-            std::vector<V> delta(vertices.size());
-            for (size_t i=0;i<delta.size();++i) if (!fixed[i]) delta[i]=normal[i]*field[i];
-            displace(delta,true);
-            denoise(1,&weight);
-            relax(1);
+            settle(normal,field,weight,trust,calm);
+            calm=calmness();
+            relax(1,calm);
         }
-        // Surfaces without texture keep the noise of depth maps: smooth only them.
-        denoise(6,&trust);
         if (smooth) denoise(smooth);
     }
     // Remove closed patches that are too far from measurements or cross space seen as empty.
@@ -324,7 +416,7 @@ struct Mesh {
         faces=std::move(result);
         compact();
     }
-    void denoise(int passes,const std::vector<float>* keep=nullptr) {
+    void denoise(int passes) {
         std::vector<V> delta(vertices.size());
         for (int pass=0;pass<passes;++pass) {
             const auto normal=normals();
@@ -339,8 +431,7 @@ struct Mesh {
                     weight+=w;
                     sum+=w*h;
                 } while (pos<links.size() && links[pos]>>32==i);
-                const double strength=edge*(keep?1-.9*(*keep)[i]:1.);
-                delta[i]=fixed[i]?V{}:normal[i]*strength*std::clamp(.75*sum/(weight+.5),-.08,.08);
+                delta[i]=fixed[i]?V{}:normal[i]*edge*std::clamp(.75*sum/(weight+.5),-.08,.08);
             }
             displace(delta);
         }

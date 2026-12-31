@@ -167,7 +167,7 @@ Refiner makeRefiner(const Project& project,const std::vector<Camera>& cams,const
             const float quality=b/weight,sharp=(b-mean)/weight;
             offset[j]=float(range*(peak+shift-planes/2)/(planes/2));
             trust[j]=std::clamp((quality-.25f)/.45f,0.f,1.f)*std::clamp((sharp-.001f)/.03f,0.f,1.f)*
-                     std::clamp((contrast-1.f)/3.f,0.f,1.f)*std::min(1.f,weight/.8f);
+                     std::clamp((contrast-6.f)/8.f,0.f,1.f)*std::min(1.f,weight/.8f);
         });
         progress(.3+.7*fraction);
     };
