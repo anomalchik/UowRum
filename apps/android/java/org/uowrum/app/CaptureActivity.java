@@ -401,7 +401,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private java.io.DataOutputStream tape;
     private long taped;
     private void record(Image.Plane plane,int w,int h,int turn,float focal,float[] rotation,long time,float[] spot) {
-        File folder=new File(getExternalFilesDir(null),"track");
+        File folder=new File(getFilesDir(),"track");
         if (!folder.isDirectory() || taped>1200000000L) return;
         try {
             if (spot!=null) {
