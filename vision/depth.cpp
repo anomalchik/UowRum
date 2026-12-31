@@ -1404,10 +1404,13 @@ MeshReport reconstructMesh(const Project& original,const fs::path& alignment,con
                                                options.refineSide?options.refineSide:options.refine>1?3072:2048,progress.range(.5,.8));
         inner(vertices,normals,range,fine,fraction,offset,trust);
     };
-    const auto result=surface::extract(samples,step,options,out/"mesh.ply",paint,refine,empty,inputMaps);
+    offsets=std::vector<std::array<double,2>>();
+    pixel=std::vector<float>();
+    const auto sampled=samples.size();
+    const auto result=surface::extract(std::move(samples),step,options,out/"mesh.ply",paint,refine,empty,inputMaps);
     progress(1);
     auto report=outputFile(out/"mesh.json");
-    report<<Json{{"schema",1},{"points",count-removed},{"excluded",removed},{"samples",samples.size()},{"maps",maps.size()},
+    report<<Json{{"schema",1},{"points",count-removed},{"excluded",removed},{"samples",sampled},{"maps",maps.size()},
         {"verified_poses",verified},{"voxel",step},{"min_faces",options.minFaces},
         {"vertices",result.vertices},{"faces",result.faces},{"components",result.components},
         {"photo_colors",options.photoColors},{"recolored",result.recolored},

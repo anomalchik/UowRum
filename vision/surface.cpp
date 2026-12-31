@@ -228,13 +228,18 @@ struct Mesh {
             displace(delta,true);
         }
     }
+    // Links of vertex i are at starts()[i]..starts()[i+1].
+    std::vector<size_t> starts() const {
+        std::vector<size_t> first(vertices.size()+1);
+        for (auto e:links) ++first[(e>>32)+1];
+        for (size_t i=0;i<vertices.size();++i) first[i+1]+=first[i];
+        return first;
+    }
     // One where the surface bends slowly, zero around steps and ribs a few triangles wide.
     // Noise cancels out in averaged normals, real relief does not.
     std::vector<float> calmness() const {
         const size_t count=vertices.size();
-        std::vector<size_t> first(count+1);
-        for (auto e:links) ++first[(e>>32)+1];
-        for (size_t i=0;i<count;++i) first[i+1]+=first[i];
+        const auto first=starts();
         auto near=normals(),next=near;
         auto spread=[&](std::vector<V>& n,int rounds) {
             for (int round=0;round<rounds;++round) {
@@ -266,9 +271,7 @@ struct Mesh {
     void settle(const std::vector<V>& normal,const std::vector<float>& offset,const std::vector<float>& weight,
                 const std::vector<float>& trust,const std::vector<float>& calm) {
         const size_t count=vertices.size();
-        std::vector<size_t> first(count+1);
-        for (auto e:links) ++first[(e>>32)+1];
-        for (size_t i=0;i<count;++i) first[i+1]+=first[i];
+        const auto first=starts();
         auto wide=normals();
         for (int round=0;round<6;++round) {
             auto next=wide;
@@ -333,11 +336,14 @@ struct Mesh {
                 relax(2,calm);
             }
             auto normal=normals();
+            const auto first=starts();
             // Wider normals keep the search direction stable on noisy geometry.
             for (int i=0;i<2;++i) {
                 auto wide=normal;
-                for (auto e:links) wide[uint32_t(e>>32)]+=normal[uint32_t(e)]*.5;
-                for (auto& n:wide) n=cv::normalize(n);
+                parallel(wide.size(),[&](size_t i) {
+                    for (size_t k=first[i];k<first[i+1];++k) wide[i]+=normal[uint32_t(links[k])]*.5;
+                    wide[i]=cv::normalize(wide[i]);
+                });
                 normal=std::move(wide);
             }
             refine(vertices,normal,passes[pass].range,passes[pass].fine,double(pass+1)/passes.size(),offset,trust);
@@ -349,13 +355,12 @@ struct Mesh {
             for (int round=0;round<4;++round) {
                 for (int step=0;step<15;++step) {
                     std::vector<float> next(field.size());
-                    for (size_t pos=0;pos<links.size();) {
-                        const auto i=uint32_t(links[pos]>>32);
+                    parallel(field.size(),[&](size_t i) {
+                        if (first[i]==first[i+1]) return;
                         float sum=0;
-                        int n=0;
-                        do { sum+=field[uint32_t(links[pos++])]; ++n; } while (pos<links.size() && links[pos]>>32==i);
-                        next[i]=(weight[i]*offset[i]+tie*sum/n)/(weight[i]+tie+.002f);
-                    }
+                        for (size_t k=first[i];k<first[i+1];++k) sum+=field[uint32_t(links[k])];
+                        next[i]=(weight[i]*offset[i]+tie*sum/int(first[i+1]-first[i]))/(weight[i]+tie+.002f);
+                    });
                     field.swap(next);
                 }
                 for (size_t i=0;i<field.size();++i) {
@@ -739,25 +744,25 @@ MeshReport tsdf(const Blocks& blocks,const std::vector<Sample>& samples,double s
 }
 }
 
-MeshReport extract(const std::vector<Sample>& samples,double voxel,const MeshOptions& options,const fs::path& path,
+MeshReport extract(std::vector<Sample> samples,double voxel,const MeshOptions& options,const fs::path& path,
                    const Painter& paint,const Refiner& refine,const Judge& empty,const DepthInput& input) {
     const bool adaptive=options.adaptive;
     const double radius=options.multiscale?10.:(options.tsdf?2.:(adaptive?7.5:5.));
     if (options.poisson) {
-        std::vector<V> points;
-        points.reserve(samples.size());
-        for (const auto& s:samples) points.push_back(s.point);
-        const auto support=empty(points);
-        std::vector<Sample> kept;
-        for (size_t i=0;i<samples.size();++i) if (support[i]>0) {
-            kept.push_back(samples[i]);
-            kept.back().support=support[i];
+        {
+            std::vector<V> points;
+            points.reserve(samples.size());
+            for (const auto& s:samples) points.push_back(s.point);
+            const auto support=empty(points);
+            for (size_t i=0;i<samples.size();++i) samples[i].support=support[i];
         }
+        std::erase_if(samples,[](const Sample& s){return !(s.support>0);});
         Mesh mesh;
         mesh.capacity=std::max(mesh.capacity,2*options.maxFaces);
-        poisson(kept,mesh.vertices,mesh.faces);
+        poisson(samples,mesh.vertices,mesh.faces);
         if (input.scale) parallel(mesh.vertices.size(),[&](size_t i){mesh.vertices[i].scale=input.scale(mesh.vertices[i].p);});
-        mesh.trim(kept,input.removed,options.holes,empty);
+        mesh.trim(samples,input.removed,options.holes,empty);
+        samples=std::vector<Sample>();
         double length=0;
         size_t edges=0;
         for (size_t i=0;i<mesh.faces.size();i+=16,++edges)

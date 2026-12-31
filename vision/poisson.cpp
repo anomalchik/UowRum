@@ -1,6 +1,9 @@
 #include "surface.hpp"
+#include "threads.hpp"
 #include <algorithm>
 #include <unordered_map>
+// Internal notes of the library, such as points above the deepest cells, are expected here.
+#define MK_WARN(...) ((void)0)
 #include <PreProcessor.h>
 // Fine cells in a wide scene need more than 15 octree levels.
 #define USE_DEEP_TREE_NODES
@@ -30,6 +33,17 @@
 #pragma pop_macro("_WIN64")
 #pragma pop_macro("_WIN32")
 #endif
+namespace PoissonRecon {
+// Called by the patched solver for the point it has just read, see cmake/Dependencies.cmake.
+struct PointDepth {
+    virtual ~PointDepth()=default;
+    virtual int depth(int deepest) const=0;
+};
+template<class Stream> int pointDepth(const Stream& stream,int deepest) {
+    const auto own=dynamic_cast<const PointDepth*>(&stream);
+    return own?own->depth(deepest):deepest;
+}
+}
 #include <Reconstructors.h>
 
 namespace {
@@ -56,18 +70,22 @@ namespace {
 using namespace sfm;
 namespace pr=PoissonRecon;
 using P=pr::Point<float,3>;
-struct Input : pr::Reconstructor::InputOrientedSampleStream<float,3,Tint> {
-    const std::vector<Sample>& samples;
-    const std::vector<V>& normals;
+struct Input : pr::Reconstructor::InputOrientedSampleStream<float,3,Tint>, pr::PointDepth {
+    struct Item { P point,normal; Tint color; float scale; };
+    std::vector<Item> items;
+    bool precise=false; // normals come from depth maps
     size_t next=0;
-    Input(const std::vector<Sample>& s,const std::vector<V>& n):samples(s),normals(n) {}
+    void add(const V& p,const V& n,const Sample& s) {
+        if (n!=V{}) items.push_back({P(float(p[0]),float(p[1]),float(p[2])),P(float(n[0]),float(n[1]),float(n[2])),
+                                     Tint{float(s.color[0]),float(s.color[1]),float(s.color[2])},s.scale});
+    }
     void reset() override { next=0; }
+    // Points of a remote background are far apart: fine cells around each of them only waste memory.
+    int depth(int deepest) const override { return std::max(1,deepest-int(std::log2(items[next-1].scale))); }
     bool read(P& p,P& n,Tint& c) override {
-        while (next<samples.size() && normals[next]==V{}) ++next;
-        if (next==samples.size()) return false;
-        for (int j=0;j<3;++j) { p[j]=float(samples[next].point[j]);n[j]=float(normals[next][j]); }
-        const auto& rgb=samples[next++].color;
-        c={float(rgb[0]),float(rgb[1]),float(rgb[2])};
+        if (next==items.size()) return false;
+        const auto& item=items[next++];
+        p=item.point;n=item.normal;c=item.color;
         return true;
     }
 };
@@ -133,41 +151,47 @@ void Neighbours::visit(V p,float scale,const std::function<bool(uint32_t,double)
     levels[level].visit(p,[&](uint32_t i,double q){return q*unit>radius*radius || fn(i,q*unit);});
 }
 
-void poisson(std::vector<Sample> samples,std::vector<Vertex>& vertices,std::vector<std::array<uint32_t,3>>& faces) {
-    std::vector<V> normals(samples.size());
+namespace {
+// The octree needs several times more memory than the points: keep only what it reads.
+void orient(const std::vector<Sample>& source,Input& result) {
+    std::vector<V> normals(source.size());
     size_t measured=0;
     float largest=1;
-    for (const auto& s:samples) largest=std::max(largest,s.scale);
-    for (const auto& s:samples) measured+=s.normal!=V{};
-    const bool precise=measured*10>=samples.size()*9;
-    if (precise) {
+    for (const auto& s:source) { largest=std::max(largest,s.scale);measured+=s.normal!=V{}; }
+    result.precise=measured*10>=source.size()*9;
+    if (result.precise) {
         // Consistent depth maps already know their slopes: average only close neighbours of the same
         // orientation and move points along the normal, so that relief of a few steps survives.
-        std::erase_if(samples,[](const Sample& s){return s.normal==V{};});
-        normals.assign(samples.size(),V{});
-        for (auto& s:samples) s.normal=cv::normalize(s.normal);
-        const Neighbours index(samples,2.2,largest);
-        std::vector<V> shift(samples.size());
-        parallel(samples.size(),[&](size_t i) {
-            const auto& own=samples[i];
+        const Neighbours index(source,2.2,largest);
+        std::vector<double> shift(source.size());
+        parallel(source.size(),[&](size_t i) {
+            const auto& own=source[i];
+            if (own.normal==V{}) return;
+            const V facing=cv::normalize(own.normal);
             V n{};
             double weight=0,height=0;
             int count=0;
             index.visit(own.point,own.scale,[&](uint32_t j,double q) {
-                const auto& s=samples[j];
-                const double similar=own.normal.dot(s.normal);
+                const auto& s=source[j];
+                if (s.normal==V{}) return true;
+                const V other=cv::normalize(s.normal);
+                const double similar=facing.dot(other);
                 if (similar<.5) return true;
                 const double w=std::min(s.count,8u)*s.support*similar*similar*similar*std::exp(-q/1.8);
-                n+=w*s.normal;weight+=w;height+=w*own.normal.dot(s.point-own.point);
+                n+=w*other;weight+=w;height+=w*facing.dot(s.point-own.point);
                 ++count;
                 return true;
             });
             if (count<3 || !(weight>0)) return;
             normals[i]=cv::normalize(n)*double(own.support);
-            shift[i]=own.normal*(height/weight);
+            shift[i]=height/weight;
         });
-        for (size_t i=0;i<samples.size();++i) samples[i].point+=shift[i];
-    } else {
+        result.items.reserve(measured);
+        for (size_t i=0;i<source.size();++i) if (normals[i]!=V{})
+            result.add(source[i].point+cv::normalize(source[i].normal)*shift[i],normals[i],source[i]);
+        return;
+    }
+    auto samples=source;
     // Depth noise is a few grid steps thick: project points onto local planes twice,
     // then keep the normals of the thinned layer.
     for (int pass=0;pass<3;++pass) {
@@ -209,18 +233,25 @@ void poisson(std::vector<Sample> samples,std::vector<Vertex>& vertices,std::vect
         });
         if (pass<2) for (size_t i=0;i<samples.size();++i) samples[i].point+=shift[i];
     }
-    }
-    if (std::ranges::count_if(normals,[](const V& n){return n!=V{};})<100) throw std::runtime_error("Too few points for a surface");
+    result.items.reserve(samples.size());
+    for (size_t i=0;i<samples.size();++i) result.add(samples[i].point,normals[i],samples[i]);
+}
+}
+
+void poisson(const std::vector<Sample>& samples,std::vector<Vertex>& vertices,std::vector<std::array<uint32_t,3>>& faces) {
+    Input input;
+    orient(samples,input);
+    const bool precise=input.precise;
+    if (input.items.size()<100) throw std::runtime_error("Too few points for a surface");
     using Kind=pr::Reconstructor::Poisson;
     using Sigs=pr::IsotropicUIntPack<3,pr::FEMDegreeAndBType<Kind::DefaultFEMDegree,Kind::DefaultFEMBoundary>::Signature>;
-    pr::ThreadPool::ParallelizationType=pr::ThreadPool::ParallelType::ASYNC;
+    pr::ThreadPool::Crew crew;
     Kind::SolutionParameters<float> options;
     options.width=1;
     options.confidence=true;
     options.samplesPerNode=precise?2.f:4.f;
     options.pointWeight=precise?2.f:.3f;
     pr::Reconstructor::LevelSetExtractionParameters extraction;
-    Input input(samples,normals);
     std::unique_ptr<pr::Reconstructor::Implicit<float,3,Sigs,Tint>> field(
         Kind::Solver<float,3,Sigs,Tint>::Solve(input,options,Tint{}));
     Points points(vertices);

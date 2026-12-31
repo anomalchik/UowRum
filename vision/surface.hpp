@@ -61,7 +61,7 @@ private:
     std::vector<Index> levels;
 };
 // A closed surface over all samples, including places without any data.
-void poisson(std::vector<Sample>,std::vector<Vertex>&,std::vector<std::array<uint32_t,3>>& faces);
+void poisson(const std::vector<Sample>&,std::vector<Vertex>&,std::vector<std::array<uint32_t,3>>& faces);
 struct DepthInput {
     const std::vector<sfm::Camera>& cams;
     const std::vector<size_t>& maps;
@@ -75,6 +75,6 @@ struct DepthInput {
         for (size_t j=0;j<bytes;++j) stamp=(stamp^p[j])*1099511628211ull;
     }
 };
-MeshReport extract(const std::vector<Sample>& samples,double voxel,const MeshOptions& options,const fs::path& path,
+MeshReport extract(std::vector<Sample> samples,double voxel,const MeshOptions& options,const fs::path& path,
                    const Painter& paint,const Refiner& refine,const Judge& empty,const DepthInput& input);
 }
