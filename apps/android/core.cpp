@@ -1,0 +1,232 @@
+// Reconstruction core behind org.uowrum.app.Core.
+#include <jni.h>
+#include <uowrum/depth.hpp>
+#include <uowrum/io.hpp>
+#include <uowrum/mesh.hpp>
+#include <uowrum/pair_report.hpp>
+#include <uowrum/preview.hpp>
+#include <uowrum/sfm.hpp>
+#include <nlohmann/json.hpp>
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <mutex>
+#include <thread>
+
+using namespace ur;
+namespace {
+constexpr int stages=6,ready=7,failed=-1;
+std::atomic<int> stage{0};
+std::atomic<double> fraction{0};
+std::atomic<int64_t> began{0};
+std::mutex guard;
+std::string failure;
+
+int64_t now() {
+    return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+fs::path marker(const fs::path& run,int k) { return run/("done-"+std::to_string(k)); }
+int completed(const fs::path& run) {
+    int k=0;
+    while (k<stages && fs::exists(marker(run,k+1))) ++k;
+    return k;
+}
+std::vector<std::string> names(const Project& p) {
+    std::vector<std::string> list;
+    for (const auto& v:p.views) list.push_back(v.photo.filename().string());
+    return list;
+}
+
+void reconstruct(const fs::path& photos,const fs::path& run,bool fresh) {
+    ScanOptions scan;
+    scan.photos=photos;
+    const auto project=selectPhotos(scanDirectory(scan),Mode::object,false);
+    if (project.views.size()<2) throw std::runtime_error("Need at least two photographs");
+    int done=fresh?0:completed(run);
+    if (done && names(loadProject(run/"input"))!=names(project)) done=0;
+    if (!done) {
+        fs::remove_all(run);
+        fs::create_directories(run);
+        saveProject(project,run/"input");
+    }
+    auto step=[&](int k,std::initializer_list<const char*> unfinished,const auto& work) {
+        if (k<=done) return;
+        // Leftovers of a stage that was interrupted.
+        for (auto name:unfinished) fs::remove_all(run/name);
+        fraction=0;
+        began=now();
+        stage=k;
+        work(Progress{[](double f){fraction=f;}});
+        std::ofstream file(marker(run,k));
+        file<<now()-began<<'\n';
+        file.close();
+        if (!file) throw std::runtime_error("Cannot write the result, storage may be full");
+    };
+    step(1,{"pairs","poses"},[&](const Progress& progress) {
+        // Long series compare neighbours only, as on the desktop.
+        PairOptions pairs;
+        if (project.views.size()<=100) pairs.window.reset();
+        analyzeSeries(project,pairs,false,run/"pairs",MatchProfile::thorough,progress.range(0,.95));
+        AlignOptions options;
+        options.calibrate=options.deferCloud=true;
+        options.progress=progress.range(.95,1);
+        alignProject(project,run/"pairs",run/"poses",options);
+    });
+    step(2,{"poses/sparse.ply"},[&](const Progress& progress) { buildSparseCloud(project,run/"poses",progress); });
+    StereoOptions stereo;
+    stereo.side=1600;
+    auto dense=[&](DensePass pass,const Progress& progress) {
+        reconstructDense(project,run/"poses",run/"dense",false,true,false,false,false,false,pass,progress,0,stereo);
+    };
+    step(3,{"dense"},[&](const Progress& progress) { dense(DensePass::maps,progress); });
+    step(4,{"dense/dense.ply","dense/dense.json"},[&](const Progress& progress) { dense(DensePass::fusion,progress); });
+    step(5,{"mesh"},[&](const Progress& progress) {
+        MeshOptions options;
+        options.poisson=options.denoise=options.photoColors=true;
+        options.refine=1;
+        options.maxFaces=2500000;
+        options.progress=progress;
+        reconstructMesh(project,run/"poses",run/"dense",run/"mesh",options);
+    });
+    step(6,{"export"},[&](const Progress& progress) {
+        textureMesh(project,run/"poses",run/"dense",run/"mesh",run/"export",4096,progress);
+    });
+}
+
+struct Model {
+    std::vector<uint8_t> vertices,indices,image;
+    std::array<float,4> frame{};
+    int kind{};
+};
+template<class T> std::vector<uint8_t> bytes(const std::vector<T>& values) {
+    std::vector<uint8_t> out(values.size()*sizeof(T));
+    if (!out.empty()) std::memcpy(out.data(),values.data(),out.size());
+    return out;
+}
+// Medians keep distant scraps of the background from shrinking the object.
+void centre(Model& m,size_t stride) {
+    const size_t n=m.vertices.size()/stride,skip=std::max<size_t>(1,n/20000);
+    std::vector<std::array<float,3>> points;
+    for (size_t i=0;i<n;i+=skip) std::memcpy(points.emplace_back().data(),m.vertices.data()+i*stride,12);
+    if (points.empty()) throw std::runtime_error("Empty model");
+    std::vector<float> values(points.size());
+    auto quantile=[&](double q) {
+        const auto at=values.begin()+ptrdiff_t(q*double(values.size()-1));
+        std::nth_element(values.begin(),at,values.end());
+        return *at;
+    };
+    for (size_t k=0;k<3;++k) {
+        for (size_t i=0;i<points.size();++i) values[i]=points[i][k];
+        m.frame[k]=quantile(.5);
+    }
+    for (size_t i=0;i<points.size();++i)
+        values[i]=std::hypot(points[i][0]-m.frame[0],points[i][1]-m.frame[1],points[i][2]-m.frame[2]);
+    m.frame[3]=std::max(quantile(.8),1e-9f);
+}
+std::unique_ptr<Model> newest(const fs::path& run) {
+    const int done=completed(run);
+    if (done<2) return {};
+    auto m=std::make_unique<Model>();
+    if (done==stages) {
+        std::ifstream in(run/"export/model.glb",std::ios::binary);
+        in.exceptions(std::ios::failbit|std::ios::badbit);
+        uint32_t head[5];
+        in.read(reinterpret_cast<char*>(head),sizeof(head));
+        std::string text(head[3],'\0');
+        in.read(text.data(),head[3]);
+        const auto parts=nlohmann::json::parse(text).at("bufferViews");
+        std::vector<uint8_t>* targets[]{&m->vertices,&m->indices,&m->image};
+        for (size_t i=0;i<3;++i) {
+            targets[i]->resize(parts.at(i).at("byteLength").get<size_t>());
+            in.seekg(std::streamoff(28+head[3]+parts[i].value("byteOffset",size_t(0))));
+            in.read(reinterpret_cast<char*>(targets[i]->data()),std::streamsize(targets[i]->size()));
+        }
+        m->kind=2;
+    } else {
+        auto preview=loadPreview(done==5?run/"mesh/mesh.ply":done==4?run/"dense/dense.ply":run/"poses/sparse.ply");
+        // The camera looks along Z with Y down, OpenGL the other way.
+        for (auto& v:preview.vertices) { v.y=-v.y;v.z=-v.z; }
+        m->vertices=bytes(preview.vertices);
+        m->indices=bytes(preview.triangles);
+        m->kind=done==5;
+    }
+    centre(*m,m->kind==2?32:16);
+    return m;
+}
+
+std::string text(JNIEnv* env,jstring value) {
+    const char* raw=env->GetStringUTFChars(value,nullptr);
+    std::string out(raw);
+    env->ReleaseStringUTFChars(value,raw);
+    return out;
+}
+void report(const char* message) {
+    std::lock_guard lock(guard);
+    failure=message;
+}
+bool busy() { return stage>0 && stage<ready; }
+jobject buffer(JNIEnv* env,std::vector<uint8_t>& data) { return env->NewDirectByteBuffer(data.data(),jlong(data.size())); }
+Model& model(jlong handle) { return *reinterpret_cast<Model*>(handle); }
+}
+
+extern "C" {
+JNIEXPORT void JNICALL Java_org_uowrum_app_Core_start(JNIEnv* env,jclass,jstring photos,jstring work,jstring temp,jboolean fresh) {
+    if (busy()) return;
+    setenv("TMPDIR",text(env,temp).c_str(),1);
+    fraction=0;
+    began=now();
+    stage=1;
+    std::thread([photos=fs::path(text(env,photos)),run=fs::path(text(env,work)),fresh=bool(fresh)] {
+        try {
+            reconstruct(photos,run,fresh);
+            stage=ready;
+        } catch (const std::exception& e) {
+            report(e.what());
+            stage=failed;
+        }
+    }).detach();
+}
+JNIEXPORT jint JNICALL Java_org_uowrum_app_Core_stage(JNIEnv*,jclass) { return stage; }
+JNIEXPORT jint JNICALL Java_org_uowrum_app_Core_percent(JNIEnv*,jclass) { return jint(100*fraction); }
+JNIEXPORT jstring JNICALL Java_org_uowrum_app_Core_error(JNIEnv* env,jclass) {
+    std::lock_guard lock(guard);
+    return env->NewStringUTF(failure.c_str());
+}
+JNIEXPORT jintArray JNICALL Java_org_uowrum_app_Core_seconds(JNIEnv* env,jclass,jstring work) {
+    const fs::path run(text(env,work));
+    const int current=stage;
+    const bool working=current>0 && current<ready;
+    std::vector<jint> list;
+    for (int k=1,n=working?current-1:completed(run);k<=n;++k) {
+        jint seconds=0;
+        std::ifstream(marker(run,k))>>seconds;
+        list.push_back(seconds);
+    }
+    if (working) list.push_back(jint(now()-began));
+    const auto out=env->NewIntArray(jsize(list.size()));
+    env->SetIntArrayRegion(out,0,jsize(list.size()),list.data());
+    return out;
+}
+JNIEXPORT jlong JNICALL Java_org_uowrum_app_Core_load(JNIEnv* env,jclass,jstring work) {
+    try {
+        return reinterpret_cast<jlong>(newest(text(env,work)).release());
+    } catch (const std::exception& e) {
+        report(e.what());
+        return 0;
+    }
+}
+JNIEXPORT jobject JNICALL Java_org_uowrum_app_Core_vertices(JNIEnv* env,jclass,jlong m) { return buffer(env,model(m).vertices); }
+JNIEXPORT jobject JNICALL Java_org_uowrum_app_Core_indices(JNIEnv* env,jclass,jlong m) { return buffer(env,model(m).indices); }
+JNIEXPORT jobject JNICALL Java_org_uowrum_app_Core_image(JNIEnv* env,jclass,jlong m) { return buffer(env,model(m).image); }
+JNIEXPORT jfloatArray JNICALL Java_org_uowrum_app_Core_frame(JNIEnv* env,jclass,jlong m) {
+    const auto out=env->NewFloatArray(4);
+    env->SetFloatArrayRegion(out,0,4,model(m).frame.data());
+    return out;
+}
+JNIEXPORT jint JNICALL Java_org_uowrum_app_Core_kind(JNIEnv*,jclass,jlong m) { return model(m).kind; }
+JNIEXPORT void JNICALL Java_org_uowrum_app_Core_free(JNIEnv*,jclass,jlong m) { delete &model(m); }
+}

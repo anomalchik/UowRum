@@ -343,5 +343,12 @@
   "err_glb_empty": "Пустая модель",
   "err_glb_index": "Ошибка индекса GLB",
   "err_glb_new_file": "Нужен новый файл GLB",
-  "err_glb_faces": "Ошибка граней"
+  "err_glb_faces": "Ошибка граней",
+
+  "phone_photos": "Фото: {0}",
+  "phone_empty": "Скопируйте фото в папку {0}",
+  "phone_build": "Построить модель",
+  "phone_rebuild": "Построить заново",
+  "phone_continue": "Продолжить расчёт",
+  "phone_failed": "Расчёт не удался: {0}"
 }

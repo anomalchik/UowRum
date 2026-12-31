@@ -31,5 +31,9 @@ for path in (root/"apps/desktop").iterdir():
         source=path.read_text(encoding="utf-8")
         assert not re.search("[А-Яа-яЁё]",source),f"{path.name}: move text to strings/"
         used|=set(re.findall(r"\bS(?:::|\.)([a-z]\w*)",source))
+for path in (root/"apps/android").rglob("*.java"):
+    source=path.read_text(encoding="utf-8")
+    assert not re.search("[А-Яа-яЁё]",source),f"{path.name}: move text to strings/"
+    used|=set(re.findall(r'"([a-z]\w*)"',source)) & base.keys()
 assert base.keys()-used=={"language_name"},base.keys()-used-{"language_name"}
 print(f"{len(base)} strings, {len(languages)} languages")

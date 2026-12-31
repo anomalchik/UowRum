@@ -343,5 +343,12 @@
   "err_glb_empty": "Empty model",
   "err_glb_index": "Invalid GLB index",
   "err_glb_new_file": "A new GLB file is required",
-  "err_glb_faces": "Invalid faces"
+  "err_glb_faces": "Invalid faces",
+
+  "phone_photos": "Photos: {0}",
+  "phone_empty": "Copy photos to {0}",
+  "phone_build": "Build model",
+  "phone_rebuild": "Build again",
+  "phone_continue": "Continue processing",
+  "phone_failed": "Processing failed: {0}"
 }
