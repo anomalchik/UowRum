@@ -26,11 +26,11 @@ final class GuideView extends View {
     }
     static final int GLOBE=0,RING=1,NONE=2;
     private static final int SLOTS=60;
-    private static final double CATCH=9,CATCH_TURN=2,APART=5; // degrees
+    private static final double CATCH_TURN=2,FRONT=30; // degrees
+    private static final float RING_SIZE=.024f,DOT=.0105f; // radii in widths of the screen; the orange point is twice as large
     private static final int NEXT=0xffff9a3c;
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
     private final List<float[]> cells=new ArrayList<>();
-    private final List<float[]> taken=new ArrayList<>();
     private int kind;
     private boolean active;
     private boolean[] done=new boolean[0];
@@ -74,7 +74,6 @@ final class GuideView extends View {
         place=null;radius=0;
         edge.clear();
         java.util.Arrays.fill(shift,0);
-        taken.clear();
         done=new boolean[cells.size()];
         invalidate();
     }
@@ -209,13 +208,31 @@ final class GuideView extends View {
         return kind==RING?Math.abs(Math.toDegrees(Math.IEEEremainder(2*Math.PI*k/SLOTS+angle,2*Math.PI))):between(side(),cells.get(k));
     }
 
-    /** The place where the camera is now if it still has to be photographed, otherwise -1. */
+    /** The place to photograph now, otherwise -1: the orange point touches the ring on the object. */
     int due() {
+        if (kind==GLOBE) {
+            int k=closest(true);
+            return active && k>=0 && touches(k)?k:-1;
+        }
         int k=closest(false);
-        if (k<0 || done[k] || away(k)>(kind==RING?CATCH_TURN:CATCH)) return -1;
-        // On the border of two places there would be two equal photographs.
-        if (kind==GLOBE) for (float[] s:taken) if (between(s,side())<APART) return -1;
-        return k;
+        return k<0 || done[k] || away(k)>CATCH_TURN?-1:k;
+    }
+    private boolean touches(int k) {
+        float[] o=seen(place.target[0],place.target[1],place.target[2]),p=seen(k);
+        // A point behind the object may cross the ring as well.
+        return o!=null && p!=null && away(k)<FRONT && Math.hypot(p[0]-o[0],p[1]-o[1])<=(RING_SIZE+2*DOT)*getWidth();
+    }
+    /** Where a place of the globe or a point of the room is on the screen, null behind the camera. */
+    private float[] seen(int k) {
+        float[] p=cells.get(k);
+        float c=(float)Math.cos(north),s=(float)Math.sin(north);
+        return seen(place.target[0]+radius*(c*p[0]-s*p[1]),place.target[1]+radius*p[2],place.target[2]-radius*(s*p[0]+c*p[1]));
+    }
+    private float[] seen(float x,float y,float z) {
+        float[] m=place.screen;
+        float w=m[3]*x+m[7]*y+m[11]*z+m[15];
+        if (w<=0) return null;
+        return new float[]{((m[0]*x+m[4]*y+m[8]*z+m[12])/w+1)*.5f*getWidth(),(1-(m[1]*x+m[5]*y+m[9]*z+m[13])/w)*.5f*getHeight()};
     }
     /** Degrees to the closest place, for the log. */
     double nearest() { int k=closest(false);return k<0?-1:away(k); }
@@ -226,7 +243,6 @@ final class GuideView extends View {
     }
     void shot(int k) {
         if (k>=0) done[k]=true;
-        if (kind==GLOBE && place!=null) taken.add(side());
         flash=System.currentTimeMillis();
         invalidate();
     }
@@ -295,39 +311,28 @@ final class GuideView extends View {
         canvas.drawCircle(x,y,k==next?2*size:size,paint);
     }
 
-    /** The orange point is inside this ring exactly when the phone is at its place. */
-    private void ring(Canvas canvas,float width,int next,float c,float s) {
-        if (next<0) return;
-        float[] m=place.screen,p=cells.get(next),o=place.target;
-        float depth=m[3]*o[0]+m[7]*o[1]+m[11]*o[2]+m[15];
-        if (depth<=radius) return;
-        float x=((m[0]*o[0]+m[4]*o[1]+m[8]*o[2]+m[12])/depth+1)*.5f*width,y=(1-(m[1]*o[0]+m[5]*o[1]+m[9]*o[2]+m[13])/depth)*.5f*getHeight();
-        float scale=(float)Math.sqrt(m[0]*m[0]+m[4]*m[4]+m[8]*m[8])*.5f*width;
-        float size=Math.max(width*.04f,scale*radius*(float)Math.sin(Math.toRadians(CATCH))/(depth-radius));
-        float a=o[0]+radius*(c*p[0]-s*p[1]),b=o[1]+radius*p[2],d=o[2]-radius*(s*p[0]+c*p[1]);
-        float w=m[3]*a+m[7]*b+m[11]*d+m[15];
-        boolean there=away(next)<=CATCH;
-        if (w>0 && !there) {
-            float dx=((m[0]*a+m[4]*b+m[8]*d+m[12])/w+1)*.5f*width-x,dy=(1-(m[1]*a+m[5]*b+m[9]*d+m[13])/w)*.5f*getHeight()-y;
-            float length=(float)Math.hypot(dx,dy);
-            if (length>size) {
-                Path way=new Path();
-                way.moveTo(x+dx*size/length,y+dy*size/length);
-                way.lineTo(x+dx,y+dy);
-                line(canvas,way,NEXT&0xffffff|0xb0000000,width*.006f);
-            }
+    /** The mark on the object that has to meet the orange point. */
+    private void ring(Canvas canvas,float width,int next) {
+        float[] o=seen(place.target[0],place.target[1],place.target[2]),p=next<0?null:seen(next);
+        if (o==null || p==null) return;
+        float size=RING_SIZE*width,dx=p[0]-o[0],dy=p[1]-o[1],length=(float)Math.hypot(dx,dy);
+        boolean there=touches(next);
+        if (!there && length>size) {
+            Path way=new Path();
+            way.moveTo(o[0]+dx*size/length,o[1]+dy*size/length);
+            way.lineTo(p[0],p[1]);
+            line(canvas,way,NEXT&0xffffff|0xb0000000,width*.005f);
         }
         Path circle=new Path();
-        circle.addCircle(x,y,size,Path.Direction.CW);
-        line(canvas,circle,0x90000000,width*.016f);
-        line(canvas,circle,there?NEXT:0xffffffff,width*.009f);
+        circle.addCircle(o[0],o[1],size,Path.Direction.CW);
+        line(canvas,circle,0x90000000,width*.012f);
+        line(canvas,circle,there?Ui.GREEN:0xffffffff,width*.007f);
     }
 
     private void globe(Canvas canvas,float width) {
         float[] side=side(),at=new float[4],clip=new float[4];
         float c=(float)Math.cos(north),s=(float)Math.sin(north);
         int next=closest(true);
-        ring(canvas,width,next,c,s);
         for (int k=0;k<cells.size();++k) {
             float[] p=cells.get(k);
             float x=c*p[0]-s*p[1],y=s*p[0]+c*p[1];
@@ -335,7 +340,8 @@ final class GuideView extends View {
             Matrix.multiplyMV(clip,0,place.screen,0,at,0);
             if (clip[3]<=0) continue;
             boolean front=side[0]*p[0]+side[1]*p[1]+side[2]*p[2]>.2f;
-            dot(canvas,k,next,(clip[0]/clip[3]+1)*.5f*width,(1-clip[1]/clip[3])*.5f*getHeight(),width*(front?.0105f:.005f),front?230:60);
+            dot(canvas,k,next,(clip[0]/clip[3]+1)*.5f*width,(1-clip[1]/clip[3])*.5f*getHeight(),width*(front?DOT:.005f),front?230:60);
         }
+        ring(canvas,width,next);
     }
 }

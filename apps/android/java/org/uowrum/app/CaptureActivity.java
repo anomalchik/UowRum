@@ -68,7 +68,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class CaptureActivity extends Activity implements SensorEventListener,TextureView.SurfaceTextureListener {
     private static final int AUTO=0,TIME=1,MANUAL=2;
     private static final long PAUSE=700,INTERVAL=2000; // milliseconds
-    private static final double BLUR=8,SHARP=3,STILL=.06; // pixels of the photograph, allowed and wished; radians per second
+    private static final double BLUR=8,SHARP=3,STILL=.06,CALM=.1; // pixels of the photograph, allowed and wished; radians per second
     private static final double SHORTEST=.008; // seconds of exposure
 
     private final Handler main=new Handler(Looper.getMainLooper());
@@ -98,18 +98,18 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private GuideView guide;
     private TextView hint,automatic,light;
     private SensorManager sensors;
-    private HandlerThread thread;
+    private HandlerThread thread,writer;
     private Handler background;
     private CameraDevice device;
     private CameraCaptureSession session;
     private ImageReader reader;
-    // The camera makes a JPEG in 0.6 s and shows nothing meanwhile; a picture without compression comes with the video.
+    // A separate photograph stops the video for 0.6 s. Full pictures without compression come all the
+    // time instead, and one of them is kept.
     private boolean plain=true;
     private volatile double shotTime;
     private volatile int shotIso;
     // One press or one place is one file: some cameras send full pictures on their own.
     private final AtomicBoolean wanted=new AtomicBoolean();
-    private int extra;
     private CameraCharacteristics camera;
     private int count;
     private int mode;
@@ -249,6 +249,8 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         thread=new HandlerThread("camera");
         thread.start();
         background=new Handler(thread.getLooper());
+        writer=new HandlerThread("writer");
+        writer.start();
         Sensor turn=sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
         if (turn==null) turn=sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
         running=false;
@@ -282,6 +284,8 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             thread.quitSafely();
             try { thread.join(3000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             thread=null;
+            writer.quitSafely();
+            try { writer.join(3000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         }
         if (follower!=null) {
             follower.quit();
@@ -504,7 +508,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             Size whole=largest(map.getOutputSizes(ImageFormat.YUV_420_888),17000000);
             if (whole.getWidth()<photo.getWidth()) plain=false;
             Log.i("UowRum","Photographs "+photo+", without compression "+whole+" "+plain);
-            reader=ImageReader.newInstance(photo.getWidth(),photo.getHeight(),plain?ImageFormat.YUV_420_888:ImageFormat.JPEG,2);
+            reader=ImageReader.newInstance(photo.getWidth(),photo.getHeight(),plain?ImageFormat.YUV_420_888:ImageFormat.JPEG,3);
             reader.setOnImageAvailableListener(this::store,background);
             Size screen=largest(map.getOutputSizes(SurfaceTexture.class),1600000);
             preview.getSurfaceTexture().setDefaultBufferSize(screen.getWidth(),screen.getHeight());
@@ -530,6 +534,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             stream.addTarget(surface);
             List<OutputConfiguration> outputs=new ArrayList<>(List.of(new OutputConfiguration(surface),new OutputConfiguration(reader.getSurface())));
             stream.addTarget(eyes.getSurface());
+            if (plain) stream.addTarget(reader.getSurface());
             outputs.add(new OutputConfiguration(eyes.getSurface()));
             // Stabilized pictures would not agree with the sensors.
             stream.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
@@ -598,6 +603,13 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         boolean steady=blur<(arrived>0 && System.currentTimeMillis()-arrived>1500?2:1)*BLUR;
         boolean due=running && (mode==TIME?since>=INTERVAL:spot>=0 && since>=PAUSE);
         if (mode==TIME) steady&=rate<STILL;
+        if (!project.table && mode==AUTO) {
+            // The phone has to stop first; a trembling hand gets a wider limit after a while.
+            double limit=arrived>0 && System.currentTimeMillis()-arrived>1500?2:1;
+            if (rate>limit*CALM || speed>limit*CALM) calm=0;
+            else if (calm==0) calm=System.currentTimeMillis();
+            steady&=calm>0 && System.currentTimeMillis()-calm>=200;
+        }
         if (running && System.currentTimeMillis()-told>1000) {
             told=System.currentTimeMillis();
             Log.i("UowRum","Waiting, place "+spot+", nearest "+guide.nearest()+", blur "+blur+", exposure "+exposure+", rate "+rate+", speed "+speed+", focused "+focused);
@@ -614,12 +626,12 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         hint.setText(title+"\n"+Text.get(this,key));
     }
 
-    private long told,arrived;
+    private long told,arrived,calm;
     private volatile long streamed;
 
     /** Seconds of exposure for a photograph when the picture moves by so many pixels per second. */
     private double shutterTime(double moving) {
-        if (!manual || sensitivity==0) return exposure;
+        if (plain || !manual || sensitivity==0) return exposure;
         double wished=Math.min(exposure,Math.max(SHORTEST,SHARP/Math.max(1,moving)));
         // The lost light is replaced by sensitivity as far as the sensor allows.
         return Math.max(wished,exposure*sensitivity/most);
@@ -640,24 +652,27 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private void take(int place) {
         if (session==null || saving || reader==null) return;
         try {
-            CaptureRequest.Builder still=device.createCaptureRequest(CameraDevice.TEMPLATE_VIDEO_SNAPSHOT);
-            still.addTarget(reader.getSurface());
-            still.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
             double time=shutterTime(pace);
-            if (manual && sensitivity>0 && time<exposure*.95) {
-                still.set(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_OFF);
-                still.set(CaptureRequest.SENSOR_EXPOSURE_TIME,(long)(time*1e9));
-                still.set(CaptureRequest.SENSOR_SENSITIVITY,isoFor(time));
-            }
-            still.set(CaptureRequest.JPEG_QUALITY,(byte)96);
-            // All photographs keep the axes of the sensor; the turn is only written to EXIF.
-            still.set(CaptureRequest.JPEG_ORIENTATION,0);
             shotTime=time;
             shotIso=isoFor(time);
-            wanted.set(true);
-            session.capture(still.build(),new CameraCaptureSession.CaptureCallback() {
-                @Override public void onCaptureFailed(CameraCaptureSession s,CaptureRequest r,CaptureFailure f) { wanted.set(false);main.post(() -> saving=false); }
-            },background);
+            if (plain) wanted.set(true);
+            else {
+                CaptureRequest.Builder still=device.createCaptureRequest(CameraDevice.TEMPLATE_VIDEO_SNAPSHOT);
+                still.addTarget(reader.getSurface());
+                still.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+                if (manual && sensitivity>0 && time<exposure*.95) {
+                    still.set(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_OFF);
+                    still.set(CaptureRequest.SENSOR_EXPOSURE_TIME,(long)(time*1e9));
+                    still.set(CaptureRequest.SENSOR_SENSITIVITY,isoFor(time));
+                }
+                still.set(CaptureRequest.JPEG_QUALITY,(byte)96);
+                // All photographs keep the axes of the sensor; the turn is only written to EXIF.
+                still.set(CaptureRequest.JPEG_ORIENTATION,0);
+                wanted.set(true);
+                session.capture(still.build(),new CameraCaptureSession.CaptureCallback() {
+                    @Override public void onCaptureFailed(CameraCaptureSession s,CaptureRequest r,CaptureFailure f) { wanted.set(false);main.post(() -> saving=false); }
+                },background);
+            }
             saving=true;
             last=System.currentTimeMillis();
             Log.i("UowRum","Shot, mode "+mode+", place "+place+", exposure "+time+" of "+exposure+", sensitivity "+sensitivity+", speed "+speed+", rate "+rate);
@@ -669,24 +684,33 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         }
     }
 
-    // Camera thread.
+    // Camera thread. The picture is given back at once: while it is held, the video waits.
     private void store(ImageReader source) {
+        try (Image image=source.acquireNextImage()) {
+            if (image==null || !wanted.getAndSet(false)) return;
+            int w=image.getWidth(),h=image.getHeight();
+            byte[] bytes;
+            boolean ready=image.getFormat()==ImageFormat.JPEG;
+            if (ready) {
+                ByteBuffer data=image.getPlanes()[0].getBuffer();
+                bytes=new byte[data.remaining()];
+                data.get(bytes);
+            } else bytes=copy(image);
+            new Handler(writer.getLooper()).post(() -> save(bytes,ready,w,h));
+        } catch (RuntimeException e) {
+            fail(e.getMessage());
+        }
+    }
+    private void save(byte[] bytes,boolean ready,int w,int h) {
         File target=new File(project.photos(),"IMG_"+new SimpleDateFormat("yyyyMMdd_HHmmss_SSS",Locale.ROOT).format(new Date())+".jpg");
         // Files from another folder would keep its permissions and stay invisible for the computer.
         File fresh=new File(project.photos(),"shot.tmp");
-        try (Image image=source.acquireNextImage()) {
-            if (image==null) return;
-            if (!wanted.getAndSet(false)) {
-                if (extra++%30==0) Log.w("UowRum","Unrequested picture "+extra);
-                return;
+        try {
+            if (ready) Files.write(fresh.toPath(),bytes);
+            else try (java.io.OutputStream out=new java.io.BufferedOutputStream(new java.io.FileOutputStream(fresh),1<<16)) {
+                if (!new YuvImage(bytes,ImageFormat.NV21,w,h,null).compressToJpeg(new Rect(0,0,w,h),96,out)) throw new IOException("JPEG");
             }
-            if (image.getFormat()==ImageFormat.JPEG) {
-                ByteBuffer data=image.getPlanes()[0].getBuffer();
-                byte[] bytes=new byte[data.remaining()];
-                data.get(bytes);
-                Files.write(fresh.toPath(),bytes);
-            } else compress(image,fresh);
-            describe(fresh,image.getWidth(),image.getHeight());
+            describe(fresh,w,h);
             Files.move(fresh.toPath(),target.toPath());
             main.post(() -> { ++count;saving=false; });
         } catch (IOException|RuntimeException e) {
@@ -695,7 +719,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         }
     }
 
-    private static void compress(Image image,File target) throws IOException {
+    private static byte[] copy(Image image) {
         int w=image.getWidth(),h=image.getHeight();
         byte[] all=new byte[w*h*3/2];
         Image.Plane[] planes=image.getPlanes();
@@ -712,9 +736,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
                 for (int x=0,to=w*h+y*w+2-k;x<w/2;++x,to+=2) all[to]=row[x*step];
             }
         }
-        try (java.io.OutputStream out=new java.io.BufferedOutputStream(new java.io.FileOutputStream(target),1<<16)) {
-            if (!new YuvImage(all,ImageFormat.NV21,w,h,null).compressToJpeg(new Rect(0,0,w,h),96,out)) throw new IOException("JPEG");
-        }
+        return all;
     }
 
     // The core needs the camera and its angle of view; not every camera driver writes them.
