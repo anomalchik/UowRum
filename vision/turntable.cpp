@@ -176,6 +176,8 @@ bool constrain(SparseModel& model,std::span<const Pinhole> k,const std::vector<T
 SparseModel alignTable(std::span<const Pinhole> k,std::vector<Edge> edges,bool focal,
                        std::span<const Silhouette> masks,TableSolver solver,Progress progress,
                        std::span<const size_t> lenses) {
+    // Weak pairs are mostly wrong matches and would blur the split between object and backdrop.
+    std::erase_if(edges,[](const Edge& e){return e.weak;});
     TableReport report;
     std::set<Feature> stationary,validation;
     std::vector<Track> held;

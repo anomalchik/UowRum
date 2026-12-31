@@ -18,6 +18,7 @@ struct Edge {
     std::vector<Correspondence> links;
     size_t homographySupport{};
     bool trackOnly=false;
+    bool weak=false; // Too few matches on its own; only helps to join separate groups of views.
 };
 using Track=std::vector<Observation>;
 std::vector<Track> buildTracks(std::span<const Edge> edges);

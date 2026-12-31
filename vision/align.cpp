@@ -117,7 +117,9 @@ std::vector<Edge> readEdges(const Project& project,const fs::path& input,const s
     for (auto& [key,entry] : pairs) {
         if (entry.expected!=entry.edge.links.size() || entry.homographies!=entry.edge.homographySupport)
             throw std::runtime_error("Incomplete observations.csv");
-        if (entry.supported && !excluded.contains(key)) result.push_back(std::move(entry.edge));
+        if (excluded.contains(key)) continue;
+        entry.edge.weak=!entry.supported;
+        if (entry.supported || entry.edge.links.size()>=6) result.push_back(std::move(entry.edge));
     }
     return result;
 }

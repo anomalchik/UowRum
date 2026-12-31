@@ -93,10 +93,58 @@ void lookalike() {
     }
     require(model.rejectedPairs.size()*2>wrong,"Misleading pairs were kept");
 }
+// Two well connected groups of views; between them every pair has a few right matches among wrong ones.
+void separateGroups(bool honest) {
+    constexpr size_t views=8;
+    std::mt19937 engine(11);
+    std::uniform_real_distribution<double> uniform(-1.,1.);
+    std::vector<Point3> points;
+    for (int i=0;i<700;++i) points.push_back({1.6*uniform(engine),uniform(engine),1.6*uniform(engine)});
+    auto angle=[](size_t v){return .12*double(v%4)+(v<4?0.:1.1);};
+    std::vector<std::vector<Observation>> seen(views);
+    for (size_t v=0;v<views;++v) for (uint32_t i=0;i<points.size();++i) {
+        const double c=std::cos(angle(v)),s=std::sin(angle(v));
+        const auto& p=points[i];
+        auto q=k.project({c*p.x-s*p.z,p.y+.1*double(v%3),6+s*p.x+c*p.z});
+        q.x+=.2*uniform(engine);q.y+=.2*uniform(engine);
+        seen[v].push_back({v,i,q});
+    }
+    std::vector<Edge> edges;
+    for (size_t a=0;a<views;++a) for (size_t b=a+1;b<views;++b) {
+        Edge e{a,b,{}};
+        const bool near=(a<4)==(b<4);
+        if (near) for (size_t i=0;i<200;++i) e.links.push_back({seen[a][i+(a<4?0:200)],seen[b][i+(a<4?0:200)]});
+        else {
+            e.weak=true;
+            // Every pair sees its own few points, so no view gathers enough of them alone.
+            const size_t start=400+16*(a*4+b-4);
+            for (size_t i=0;i<14;++i) {
+                const bool right=honest && i<9;
+                e.links.push_back({seen[a][start+i],seen[b][right?start+i:start+(i*5+3)%14]});
+            }
+        }
+        edges.push_back(std::move(e));
+    }
+    const auto model=reconstruct(std::vector<Pinhole>(views,k),std::move(edges));
+    const auto count=std::ranges::count_if(model.poses,[](const auto& p){return bool(p);});
+    std::cout<<(honest?"right":"wrong")<<" weak matches: "<<count<<" of "<<views<<" views\n";
+    if (!honest) { require(count==4,"Groups were joined by wrong matches");return; }
+    require(count==views,"Separate groups were not joined");
+    for (size_t a=0;a<views;++a) for (size_t b=a+1;b<views;++b) {
+        const auto& p=model.poses[a]->rotation;
+        const auto& q=model.poses[b]->rotation;
+        double trace=0;
+        for (int i=0;i<9;++i) trace+=p[i]*q[i];
+        const double turn=std::acos(std::clamp((trace-1)/2,-1.,1.));
+        require(std::abs(turn-std::abs(angle(a)-angle(b)))<.01,"Joined views are turned wrong");
+    }
+}
 }
 int main() try {
     tracks();
     lookalike();
+    separateGroups(true);
+    separateGroups(false);
     std::vector<ur::Pinhole> cameras(6,k); // last view deliberately disconnected
     bool rejected=false;
     try { ur::reconstruct(cameras,synthetic(true)); }

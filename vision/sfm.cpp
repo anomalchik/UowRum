@@ -1,6 +1,7 @@
 #include "lens.hpp"
 #include <algorithm>
 #include <numeric>
+#include <random>
 #include <stdexcept>
 
 namespace ur {
@@ -141,8 +142,14 @@ using References=std::vector<std::vector<Ref>>;
 void addFrame(Scene& s,const References& refs,const std::vector<Track>& tracks,size_t frame) {
     for (const auto& ref : refs[frame]) extend(s,s.points[ref.track],tracks[ref.track],frame);
 }
-SparseModel grow(Scene& s,const References& refs,const std::vector<Track>& tracks,bool refineFocal,
-                 const std::vector<Edge>& edges,Progress registration,std::span<const size_t> lenses);
+References references(const std::vector<Track>& tracks,size_t cameras) {
+    References refs(cameras);
+    for (size_t i=0;i<tracks.size();++i) for (const auto& o:tracks[i]) refs[o.frame].push_back({i,o.pixel});
+    return refs;
+}
+void grow(Scene& s,const References& refs,const std::vector<Track>& tracks,SparseModel& result,Progress registration);
+SparseModel finish(Scene& s,std::vector<Track> tracks,SparseModel result,bool refineFocal,const std::vector<Edge>& edges,
+                   std::span<const size_t> lenses);
 
 // Opposite sides of an object may carry the same labels and look alike: such pairs agree with each
 // other, but not with the way around the object. Groups of photographs grow from the strongest
@@ -198,6 +205,221 @@ std::vector<std::array<size_t,2>> lookalikes(std::span<const Pinhole> cameras,co
     std::ranges::sort(wrong);
     return wrong;
 }
+
+// Two groups of views without a single reliable pair between them can still share dozens of right
+// matches, scattered over many weak pairs. One similarity has to explain all of them at once.
+struct Joint { M turn; double scale; V shift; };
+std::optional<Joint> joint(const Scene& a,const Scene& b,const std::vector<Edge>& links) {
+    struct Ray { V u,v,from,to; double f; size_t pair; };
+    struct Bridge { size_t a,b,begin,end; std::vector<cv::Point2d> x,y; };
+    std::vector<Ray> rays;
+    std::vector<Bridge> bridges;
+    for (const auto& e:links) {
+        const bool straight=a.cameras[e.first].active && b.cameras[e.second].active;
+        if (!straight && !(a.cameras[e.second].active && b.cameras[e.first].active)) continue;
+        const auto i=straight?e.first:e.second,j=straight?e.second:e.first;
+        if (a.cameras[j].active) continue;
+        const auto& p=a.cameras[i];
+        const auto& q=b.cameras[j];
+        Bridge bridge{i,j,rays.size(),0,{},{}};
+        for (const auto& link:e.links) {
+            const auto x=straight?link.a.pixel:link.b.pixel,y=straight?link.b.pixel:link.a.pixel;
+            bridge.x.push_back(normalized(p.k,x));
+            bridge.y.push_back(normalized(q.k,y));
+            rays.push_back({p.ray(x),q.ray(y),p.center(),q.center(),p.k.fx,bridges.size()});
+        }
+        bridge.end=rays.size();
+        bridges.push_back(std::move(bridge));
+    }
+    constexpr double behind=1e3;
+    // Distance to the epipolar line in both views, pixels.
+    auto errors=[](const Ray& r,const Joint& g) {
+        const V v=g.turn*r.v,base=g.turn*r.to*g.scale+g.shift-r.from;
+        const V n=base.cross(r.u),m=base.cross(v),w=r.u.cross(v);
+        if (m.dot(w)<=0 || n.dot(w)<=0) return std::array{behind,behind};
+        return std::array{n.dot(v)/std::max(cv::norm(n),1e-12)*r.f,m.dot(r.u)/std::max(cv::norm(m),1e-12)*r.f};
+    };
+    auto fits=[&](const Ray& r,const Joint& g,double limit) {
+        const auto e=errors(r,g);
+        return std::max(std::abs(e[0]),std::abs(e[1]))<limit;
+    };
+    auto moved=[](const Joint& g,const cv::Vec<double,7>& d) {
+        M r;
+        cv::Rodrigues(V(d[0],d[1],d[2]),r);
+        return Joint{r*g.turn,g.scale*std::exp(d[3]),g.shift+V(d[4],d[5],d[6])};
+    };
+    using Normal=cv::Matx<double,7,7>;
+    auto refine=[&](Joint g,double limit,Normal& h) {
+        std::vector<const Ray*> used;
+        for (const auto& r:rays) if (fits(r,g,limit)) used.push_back(&r);
+        for (int step=0;step<12;++step) {
+            h=Normal::zeros();
+            cv::Vec<double,7> right{};
+            for (const auto* r:used) {
+                const auto e=errors(*r,g);
+                if (e[0]==behind) continue;
+                std::array<cv::Vec<double,7>,2> d;
+                bool valid=true;
+                for (int i=0;i<7;++i) {
+                    cv::Vec<double,7> s{};
+                    s[i]=1e-5;
+                    const auto up=errors(*r,moved(g,s)),down=errors(*r,moved(g,-s));
+                    valid&=up[0]!=behind && down[0]!=behind;
+                    for (int c=0;c<2;++c) d[c][i]=(up[c]-down[c])/2e-5;
+                }
+                if (!valid) continue;
+                for (int c=0;c<2;++c) {
+                    const double w=1/std::sqrt(1+e[c]*e[c]/9);
+                    h+=w*d[c]*d[c].t();
+                    right-=w*e[c]*d[c];
+                }
+            }
+            auto damped=h;
+            for (int i=0;i<7;++i) damped(i,i)*=1.0001;
+            cv::Vec<double,7> d;
+            if (!cv::solve(damped,right,d,cv::DECOMP_SVD)) break;
+            // Keep the linear step within its range.
+            const double largest=std::max(cv::norm(V(d[0],d[1],d[2])),std::abs(d[3]));
+            if (!std::isfinite(largest)) break;
+            if (largest>.2) d*=.2/largest;
+            g=moved(g,d);
+            if (largest<1e-7) break;
+        }
+        return g;
+    };
+    struct Answer { Joint g; size_t support,pairs; double deviation; };
+    std::vector<Answer> answers;
+    std::mt19937 engine(17);
+    for (size_t k=0;k<bridges.size();++k) {
+        const auto& bridge=bridges[k];
+        const auto size=bridge.x.size();
+        if (size<8 || rays.size()-size<2) continue;
+        std::vector<M> tried;
+        std::vector<size_t> order(size);
+        std::iota(order.begin(),order.end(),size_t(0));
+        for (int trial=0;trial<4;++trial) {
+            std::ranges::shuffle(order,engine);
+            std::vector<cv::Point2d> x,y;
+            for (auto i:order) { x.push_back(bridge.x[i]);y.push_back(bridge.y[i]); }
+            cv::Mat mask;
+            const auto essential=cv::findEssentialMat(x,y,M::eye(),cv::RANSAC,.999,4/a.cameras[bridge.a].k.fx,mask);
+            if (essential.rows!=3) continue;
+            M r;
+            V t;
+            if (cv::recoverPose(essential,x,y,M::eye(),r,t,mask)<6) continue;
+            if (std::ranges::any_of(tried,[&](const M& m){return cv::trace(m*r.t())>2.9995;})) continue;
+            tried.push_back(r);
+            const M turn=a.cameras[bridge.a].r.t()*r.t()*b.cameras[bridge.b].r;
+            // With the turn known, every match is one linear equation for the scale and the shift.
+            std::vector<cv::Vec4d> rows(rays.size());
+            std::vector<double> right(rays.size());
+            for (size_t i=0;i<rays.size();++i) {
+                const V n=cv::normalize(rays[i].u.cross(turn*rays[i].v));
+                rows[i]={n.dot(turn*rays[i].to),n[0],n[1],n[2]};
+                right[i]=n.dot(rays[i].from);
+            }
+            std::vector<size_t> own;
+            for (size_t i=0;i<size;++i) if (mask.at<uchar>(int(i))) own.push_back(bridge.begin+order[i]);
+            size_t most=0;
+            Joint chosen{};
+            for (int draw=0;draw<400;++draw) {
+                std::array<size_t,4> pick;
+                pick[0]=own[engine()%own.size()];
+                pick[1]=own[engine()%own.size()];
+                for (int i=2;i<4;++i) {
+                    pick[i]=engine()%(rays.size()-size);
+                    if (pick[i]>=bridge.begin) pick[i]+=size;
+                }
+                if (pick[0]==pick[1] || pick[2]==pick[3]) continue;
+                cv::Matx44d m;
+                cv::Vec4d c,z;
+                for (int i=0;i<4;++i) { c[i]=right[pick[i]];for (int j=0;j<4;++j) m(i,j)=rows[pick[i]][j]; }
+                if (!cv::solve(m,c,z,cv::DECOMP_LU) || !(z[0]>1e-6 && z[0]<1e6)) continue;
+                const Joint g{turn,z[0],{z[1],z[2],z[3]}};
+                std::vector<size_t> counts(bridges.size());
+                for (const auto& r:rays) counts[r.pair]+=fits(r,g,12);
+                size_t sum=0;
+                for (auto n:counts) sum+=std::min<size_t>(n,30);
+                if (sum>most) { most=sum;chosen=g; }
+            }
+            if (!most) continue;
+            Normal h;
+            for (double limit:{20.,12.,8.,6.,6.}) chosen=refine(chosen,limit,h);
+            std::vector<size_t> counts(bridges.size());
+            for (const auto& r:rays) counts[r.pair]+=fits(r,chosen,6);
+            const auto support=std::accumulate(counts.begin(),counts.end(),size_t(0));
+            const double variance=h.inv(cv::DECOMP_SVD)(3,3);
+            answers.push_back({chosen,support,size_t(std::ranges::count_if(counts,[](auto n){return n>=3;})),
+                               variance>0?2*std::sqrt(variance):1.});
+        }
+    }
+    if (answers.empty()) return {};
+    const auto best=*std::ranges::max_element(answers,{},&Answer::support);
+    size_t rival=0;
+    for (const auto& other:answers) if (cv::trace(other.g.turn*best.g.turn.t())<1+2*std::cos(10*CV_PI/180))
+        rival=std::max(rival,other.support);
+    // Tried on 126 random splits of three series: no grossly wrong answer passes these limits.
+    if (best.support<45 || best.support*10<rival*17 || best.pairs<3 || !(best.deviation<.05)) return {};
+    return best.g;
+}
+
+bool join(Scene& s,const Scene& other,const std::vector<Edge>& strong,const std::vector<Edge>& weak,
+          std::vector<Track>& tracks,SparseModel& result) {
+    auto links=weak;
+    links.insert(links.end(),strong.begin(),strong.end());
+    const auto g=joint(s,other,links);
+    if (!g) return false;
+    Scene trial;
+    trial.cameras=s.cameras;
+    trial.masks=s.masks;
+    trial.anchor=s.anchor;
+    trial.second=s.second;
+    trial.logFocalScale=s.logFocalScale;
+    std::vector<bool> added(s.cameras.size());
+    for (size_t i=0;i<added.size();++i) if (other.cameras[i].active && !s.cameras[i].active) {
+        auto& c=trial.cameras[i];
+        added[i]=c.active=true;
+        c.r=other.cameras[i].r*g->turn.t();
+        c.t=other.cameras[i].t*g->scale-c.r*g->shift;
+    }
+    // Matches of a weak pair count only when they agree with the joined views.
+    auto edges=strong;
+    for (auto e:weak) {
+        const auto& a=trial.cameras[e.first];
+        const auto& b=trial.cameras[e.second];
+        if (!a.active || !b.active) continue;
+        std::erase_if(e.links,[&](const Correspondence& link) {
+            const auto p=intersect(a,link.a.pixel,b,link.b.pixel);
+            return !p || a.error(*p,link.a.pixel)>a.limit() || b.error(*p,link.b.pixel)>b.limit();
+        });
+        if (e.links.size()>=3) edges.push_back(std::move(e));
+    }
+    auto merged=buildTracks(edges);
+    trial.points.resize(merged.size());
+    for (size_t i=0;i<merged.size();++i) for (const auto& o:merged[i]) {
+        extend(trial,trial.points[i],merged[i],o.frame);
+        if (!trial.points[i].inliers.empty()) break; // extend already tested all active views.
+    }
+    size_t steps=0;
+    for (int round=0;round<2;++round) { steps+=adjust(trial,12);prune(trial); }
+    std::vector<size_t> counts(added.size());
+    size_t shared=0;
+    for (const auto& p:trial.points) {
+        bool from=false,to=false;
+        for (const auto& o:p.inliers) { ++counts[o.frame];(added[o.frame]?to:from)=true; }
+        shared+=from && to;
+    }
+    if (shared<20) return false;
+    for (size_t i=0;i<counts.size();++i) {
+        if (trial.cameras[i].active && counts[i]<10) return false;
+        if (added[i] && !fitsMask(trial,i)) return false;
+    }
+    result.adjustments+=steps;
+    result.trackCount=merged.size();
+    s=std::move(trial);
+    tracks=std::move(merged);
+    return true;
+}
 }
 
 SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges,bool refineFocal,
@@ -217,23 +439,27 @@ SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges
             if (link.a.frame!=edge.first || link.b.frame!=edge.second)
                 throw std::invalid_argument("Observation frame mismatch");
     }
+    std::vector<Edge> weak;
+    std::ranges::copy_if(edges,std::back_inserter(weak),&Edge::weak);
+    std::erase_if(edges,[](const Edge& e){return e.weak;});
     const auto wrong=lookalikes(cameras,edges);
     std::erase_if(edges,[&](const Edge& e){return std::ranges::binary_search(wrong,std::array{e.first,e.second});});
     const auto tracks=buildTracks(edges);
-    References refs(cameras.size());
-    for (size_t i=0;i<tracks.size();++i) for (const auto& o : tracks[i])
-        refs[o.frame].push_back({i,o.pixel});
+    const auto refs=references(tracks,cameras.size());
     auto priority=[](const Edge& e){
         return e.links.size()-std::min(e.homographySupport,e.links.size());
     };
     std::stable_sort(edges.begin(),edges.end(),[&](const auto& a,const auto& b){
         return priority(a)>priority(b);
     });
-    SparseModel best;
-    size_t coverage=0,attempts=0;
+    struct Group { Scene scene; SparseModel model; size_t views,points; };
+    std::vector<Group> groups;
+    size_t best=0,coverage=0,attempts=0;
     std::vector<bool> visited(cameras.size());
     for (const auto& edge : edges) {
         if (edge.trackOnly || (visited[edge.first] && visited[edge.second])) continue;
+        // Bound repeated BA on fragmented input. Past that only separate groups are worth the time.
+        if ((attempts>=4 || coverage*5>=cameras.size()*4) && (attempts>=8 || visited[edge.first] || visited[edge.second])) continue;
         Scene s;
         s.masks=masks;
         for (const auto& k : cameras) s.cameras.push_back({k});
@@ -243,24 +469,40 @@ SparseModel reconstruct(std::span<const Pinhole> cameras,std::vector<Edge> edges
         if (!fitsMask(s,s.anchor) || !fitsMask(s,s.second)) continue;
         if (std::count_if(s.points.begin(),s.points.end(),[](auto& p){return !p.inliers.empty();})<15)
             continue;
-        auto candidate=grow(s,refs,tracks,refineFocal,edges,progress.range(.05,.92),lenses);
-        size_t count=0;
-        for (size_t i=0;i<cameras.size();++i) if (candidate.poses[i]) {
+        Group group{std::move(s),{},0,0};
+        grow(group.scene,refs,tracks,group.model,progress.range(.05,.92));
+        for (size_t i=0;i<cameras.size();++i) if (group.scene.cameras[i].active) {
             visited[i]=true;
-            ++count;
+            ++group.views;
         }
-        if (count>coverage || (count==coverage && candidate.points.size()>best.points.size())) {
-            coverage=count;
-            best=std::move(candidate);
+        group.points=size_t(std::ranges::count_if(group.scene.points,[](const auto& p){return !p.inliers.empty();}));
+        if (group.views>coverage || (group.views==coverage && group.points>groups[best].points)) {
+            coverage=group.views;
+            best=groups.size();
         }
-        // Bound repeated BA on fragmented input; independent maps have unrelated scales.
-        if (++attempts>=4 || coverage*5>=cameras.size()*4) break;
+        groups.push_back(std::move(group));
+        ++attempts;
     }
     if (!coverage) throw std::runtime_error("No reliable seed: insufficient parallax or overlap");
-    best.seedAttempts=attempts;
-    best.rejectedPairs.insert(best.rejectedPairs.end(),wrong.begin(),wrong.end());
-    std::ranges::sort(best.rejectedPairs);
-    return best;
+    auto main=std::move(groups[best]);
+    groups.erase(groups.begin()+best);
+    std::ranges::stable_sort(groups,std::greater{},&Group::views);
+    auto joined=tracks;
+    for (bool progressed=true;progressed;) {
+        progressed=false;
+        for (const auto& other:groups) {
+            bool fresh=false;
+            for (size_t i=0;i<cameras.size();++i) fresh|=other.scene.cameras[i].active && !main.scene.cameras[i].active;
+            if (!fresh || !join(main.scene,other.scene,edges,weak,joined,main.model)) continue;
+            grow(main.scene,references(joined,cameras.size()),joined,main.model,progress.range(.05,.92));
+            progressed=true;
+        }
+    }
+    auto result=finish(main.scene,std::move(joined),std::move(main.model),refineFocal,edges,lenses);
+    result.seedAttempts=attempts;
+    result.rejectedPairs.insert(result.rejectedPairs.end(),wrong.begin(),wrong.end());
+    std::ranges::sort(result.rejectedPairs);
+    return result;
 }
 
 namespace {
@@ -385,15 +627,13 @@ void calibrateScene(Scene& s,const std::vector<Track>& raw,std::span<const size_
     }
     for (size_t i=0;i<s.cameras.size();++i) result.lenses.push_back(fit.lens(i));
 }
-SparseModel grow(Scene& s,const References& refs,const std::vector<Track>& tracks,bool refineFocal,
-                 const std::vector<Edge>& edges,Progress registration,std::span<const size_t> lenses) {
+void grow(Scene& s,const References& refs,const std::vector<Track>& tracks,SparseModel& result,Progress registration) {
     const auto& cameras=s.cameras;
-    SparseModel result;
     result.seedA=s.anchor;
     result.seedB=s.second;
     result.trackCount=tracks.size();
-    result.adjustments=adjust(s,10);
-    size_t registered=2;
+    result.adjustments+=adjust(s,10);
+    size_t registered=size_t(std::ranges::count_if(cameras,&Camera::active));
     bool pending=false;
     while (registered<cameras.size()) {
         std::vector<std::pair<size_t,size_t>> candidates;
@@ -421,6 +661,12 @@ SparseModel grow(Scene& s,const References& refs,const std::vector<Track>& track
     }
     result.adjustments+=adjust(s,12);
     prune(s);
+}
+SparseModel finish(Scene& s,std::vector<Track> tracks,SparseModel result,bool refineFocal,const std::vector<Edge>& edges,
+                   std::span<const size_t> lenses) {
+    const auto& cameras=s.cameras;
+    const auto refs=references(tracks,cameras.size());
+    size_t registered=size_t(std::ranges::count_if(cameras,&Camera::active));
     const bool calibrating=!lenses.empty() && registered>=5;
     if (calibrating) refineFocal=false;
     if (refineFocal && registered>=4) {
@@ -441,7 +687,7 @@ SparseModel grow(Scene& s,const References& refs,const std::vector<Track>& track
             prune(s);
         }
     }
-    std::vector<Track> used=tracks;
+    auto used=std::move(tracks);
     if (!s.masks.empty() && registered*5>=cameras.size()*4) rebuild(s,edges,result,refineFocal,used);
     if (calibrating) calibrateScene(s,used,lenses,result);
     result.focalScale=std::exp(s.logFocalScale);
