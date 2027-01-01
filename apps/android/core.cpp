@@ -47,10 +47,12 @@ std::vector<std::string> names(const Project& p) {
     return list;
 }
 
-void reconstruct(const fs::path& photos,const fs::path& run,bool fresh,bool table) {
+void reconstruct(const fs::path& photos,const fs::path& run,bool fresh,bool table,const std::vector<std::string>& excluded) {
     ScanOptions scan;
     scan.photos=photos;
-    const auto found=scanDirectory(scan);
+    auto found=scanDirectory(scan);
+    std::erase_if(found.views,[&](const View& v){return std::ranges::find(excluded,v.photo.filename().string())!=excluded.end();});
+    found.matched=size_t(std::ranges::count_if(found.views,[](const View& v){return v.mask.has_value();}));
     // Masks lie next to the photos as NAME_msk.png. An incomplete set is reported as an error.
     const bool masks=found.matched>0;
     const auto project=selectPhotos(found,table?Mode::turntable:Mode::object,masks);
@@ -230,8 +232,14 @@ struct Eye {
 }
 
 extern "C" {
-JNIEXPORT void JNICALL Java_org_uowrum_app_Core_start(JNIEnv* env,jclass,jstring photos,jstring work,jstring temp,jboolean fresh,jboolean table) {
+JNIEXPORT void JNICALL Java_org_uowrum_app_Core_start(JNIEnv* env,jclass,jstring photos,jstring work,jstring temp,jboolean fresh,jboolean table,jobjectArray excluded) {
     if (busy()) return;
+    std::vector<std::string> without;
+    for (jsize i=0;i<env->GetArrayLength(excluded);++i) {
+        const auto name=static_cast<jstring>(env->GetObjectArrayElement(excluded,i));
+        without.push_back(text(env,name));
+        env->DeleteLocalRef(name);
+    }
     setenv("TMPDIR",text(env,temp).c_str(),1);
     {
         std::lock_guard lock(guard);
@@ -240,11 +248,11 @@ JNIEXPORT void JNICALL Java_org_uowrum_app_Core_start(JNIEnv* env,jclass,jstring
     fraction=0;
     began=now();
     stage=1;
-    std::thread([photos=fs::path(text(env,photos)),run=fs::path(text(env,work)),fresh=bool(fresh),table=bool(table)] {
+    std::thread([photos=fs::path(text(env,photos)),run=fs::path(text(env,work)),fresh=bool(fresh),table=bool(table),without=std::move(without)] {
         // All worker threads inherit this. Otherwise they take every core and the screen stops responding.
         setpriority(PRIO_PROCESS,id_t(gettid()),10);
         try {
-            reconstruct(photos,run,fresh,table);
+            reconstruct(photos,run,fresh,table,without);
             stage=ready;
         } catch (const std::exception& e) {
             report(e.what());

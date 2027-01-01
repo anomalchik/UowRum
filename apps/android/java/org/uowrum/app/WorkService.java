@@ -41,7 +41,7 @@ public final class WorkService extends Service {
             if (project==null) { stopSelf();return START_NOT_STICKY; }
             lock=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"uowrum:work");
             lock.acquire();
-            Core.start(project.photos().getPath(),project.work().getPath(),getCacheDir().getPath(),intent.getBooleanExtra("fresh",false),project.table);
+            Core.start(project.photos().getPath(),project.work().getPath(),getCacheDir().getPath(),intent.getBooleanExtra("fresh",false),project.table,project.excluded.toArray(new String[0]));
             handler.post(this::watch);
         }
         return START_NOT_STICKY;

@@ -119,6 +119,9 @@ public final class ProjectActivity extends Activity {
                 String name=field.getText().toString().trim();
                 if (name.isEmpty()) return;
                 project.name=name;
+                // The screen of the photographs may have changed the rest of the description.
+                Project now=Project.find(this,project.id);
+                if (now!=null) { project.excluded.clear();project.excluded.addAll(now.excluded); }
                 project.save();
                 title.setText(name);
             }).show();

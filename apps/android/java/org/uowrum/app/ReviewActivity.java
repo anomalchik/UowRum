@@ -21,8 +21,10 @@ import android.widget.Toast;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -34,6 +36,9 @@ public final class ReviewActivity extends Activity {
     private Project project;
     private List<File> photos;
     private final Set<File> chosen=new HashSet<>();
+    private final Set<String> broken=new HashSet<>();
+    private Map<String,Integer> poses=new HashMap<>();
+    private Badge sign;
     private TextView title;
     private ImageView leave,more,ready,all,trash;
     private FrameLayout large;
@@ -49,12 +54,17 @@ public final class ReviewActivity extends Activity {
             Cell cell=old==null?new Cell():(Cell)old;
             load(photos.get(i),cell.image,300);
             cell.choose(!chosen.isEmpty(),chosen.contains(photos.get(i)));
+            describe(cell.badge,photos.get(i));
+            cell.image.setAlpha(project.excluded.contains(photos.get(i).getName())?.48f:1);
+            cell.badge.setOnClickListener(v -> { if (chosen.isEmpty()) use(photos.get(i));else toggle(i); });
+            cell.badge.setOnLongClickListener(v -> { toggle(i);return true; });
             return cell;
         }
     };
 
     private final class Cell extends FrameLayout {
         final ImageView image=new ImageView(ReviewActivity.this),mark=new ImageView(ReviewActivity.this);
+        final Badge badge=new Badge(ReviewActivity.this);
         Cell() {
             super(ReviewActivity.this);
             image.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -65,6 +75,10 @@ public final class ReviewActivity extends Activity {
             LayoutParams p=new LayoutParams(size,size,Gravity.TOP|Gravity.END);
             p.setMargins(gap,gap,gap,gap);
             addView(mark,p);
+            // The place for a finger is larger than the plate.
+            int air=Ui.px(getContext(),10);
+            badge.setPadding(air,air,gap,gap);
+            addView(badge,new LayoutParams(Ui.px(getContext(),46)+air+gap,Ui.px(getContext(),24)+air+gap,Gravity.BOTTOM|Gravity.END));
             // The grid measures the first cell before it knows its own width.
             setLayoutParams(new GridView.LayoutParams(-1,getResources().getDisplayMetrics().widthPixels*4/9));
         }
@@ -145,10 +159,36 @@ public final class ReviewActivity extends Activity {
         bar.addView(number,new LinearLayout.LayoutParams(0,-2,1));
         bar.addView(Ui.icon(this,R.drawable.trash,Text.get(this,"remove"),() -> remove(List.of(photos.get(shown)))),new LinearLayout.LayoutParams(side,side));
         large.addView(bar,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
+        sign=new Badge(this);
+        int air=Ui.px(this,16);
+        sign.setPadding(air,air,air,air);
+        sign.setOnClickListener(v -> use(photos.get(shown)));
+        large.addView(sign,new FrameLayout.LayoutParams(Ui.px(this,70)+2*air,Ui.px(this,36)+2*air,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL));
         root.addView(large);
         setContentView(root);
         refresh();
     }
+
+    private void describe(Badge badge,File photo) {
+        String name=photo.getName();
+        badge.show(!project.excluded.contains(name),broken.contains(name),poses.getOrDefault(name,0));
+    }
+    /** Takes a photograph out of the calculation or returns it. */
+    private void use(File photo) {
+        String name=photo.getName();
+        if (Core.busy() && Core.current(project.work().getPath())) { say("photos_busy");return; }
+        if (broken.contains(name)) { say("bad_file");return; }
+        if (!project.excluded.remove(name)) project.excluded.add(name);
+        project.save();
+        refresh();
+        say(project.excluded.contains(name)?"shot_excluded":"shot_used");
+    }
+    private void say(String key) {
+        if (toast!=null) toast.cancel();
+        toast=Toast.makeText(this,Text.get(this,key),Toast.LENGTH_SHORT);
+        toast.show();
+    }
+    private Toast toast;
 
     private void toggle(int i) {
         File f=photos.get(i);
@@ -158,6 +198,8 @@ public final class ReviewActivity extends Activity {
 
     private void refresh() {
         boolean choosing=!chosen.isEmpty();
+        poses=project.poses();
+        if (large.getVisibility()==View.VISIBLE && shown<photos.size()) describe(sign,photos.get(shown));
         title.setText(choosing?Text.get(this,"photos_chosen",chosen.size()):Text.get(this,"phone_photos",photos.size()));
         leave.setImageResource(choosing?R.drawable.close:R.drawable.back);
         leave.setContentDescription(Text.get(this,choosing?"deselect":"close"));
@@ -171,6 +213,7 @@ public final class ReviewActivity extends Activity {
         shown=i;
         String light=exposure(photos.get(i));
         number.setText(i+1+" / "+photos.size()+(light.isEmpty()?"":"   ·   "+light));
+        describe(sign,photos.get(i));
         picture.setImageDrawable(null);
         large.setVisibility(View.VISIBLE);
         load(photos.get(i),picture,1600);
@@ -192,7 +235,7 @@ public final class ReviewActivity extends Activity {
 
     private void remove(List<File> files) {
         if (Core.busy() && Core.current(project.work().getPath())) {
-            Toast.makeText(this,Text.get(this,"photos_busy"),Toast.LENGTH_LONG).show();
+            say("photos_busy");
             return;
         }
         new AlertDialog.Builder(this).setMessage(files.size()==1?Text.get(this,"delete_photo"):Text.get(this,"delete_photos",files.size()))
@@ -204,6 +247,8 @@ public final class ReviewActivity extends Activity {
                     new File(file.getParentFile(),name.substring(0,name.lastIndexOf('.'))+"_msk.png").delete();
                     file.delete();
                 }
+                for (File file:files) project.excluded.remove(file.getName());
+                project.save();
                 chosen.clear();
                 photos=project.list();
                 refresh();
@@ -231,6 +276,7 @@ public final class ReviewActivity extends Activity {
                 });
             } catch (IOException e) {
                 android.util.Log.w("UowRum",file.getName(),e);
+                if (file.exists()) runOnUiThread(() -> { if (broken.add(file.getName())) refresh(); });
             }
         });
     }

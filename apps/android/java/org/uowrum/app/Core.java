@@ -9,8 +9,8 @@ final class Core {
 
     static { System.loadLibrary("uowrum_app"); }
 
-    /** Continues an interrupted run of the same photographs unless a fresh one is requested. */
-    static native void start(String photos,String work,String temp,boolean fresh,boolean table);
+    /** Continues an interrupted run of the same photographs unless a fresh one is requested. excluded: names of files to leave out. */
+    static native void start(String photos,String work,String temp,boolean fresh,boolean table,String[] excluded);
     static native int stage();
     /** Whether the running or the last calculation belongs to this results folder. */
     static native boolean current(String work);

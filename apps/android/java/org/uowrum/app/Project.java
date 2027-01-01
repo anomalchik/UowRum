@@ -10,6 +10,12 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.TreeSet;
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -18,6 +24,7 @@ final class Project {
     final String id;
     String name;
     final boolean table;
+    final Set<String> excluded=new TreeSet<>(); // names of photographs that are not used
     private final File folder,results;
 
     private Project(Context c,String id,String name,boolean table) {
@@ -39,6 +46,26 @@ final class Project {
         return found;
     }
 
+    /** Places of the cameras by names of the photographs: 1 found, -1 not found, 2 of an older set of photographs. */
+    Map<String,Integer> poses() {
+        Map<String,Integer> found=new HashMap<>();
+        if (!new File(work(),"done-1").exists()) return found;
+        try {
+            JSONArray cameras=new JSONObject(new String(Files.readAllBytes(new File(work(),"poses/cameras.json").toPath()),StandardCharsets.UTF_8)).getJSONArray("cameras");
+            for (int i=0;i<cameras.length();++i) {
+                JSONObject camera=cameras.getJSONObject(i);
+                found.put(camera.getString("file"),camera.getBoolean("registered")?1:-1);
+            }
+        } catch (IOException|JSONException e) {
+            android.util.Log.w("UowRum","Cameras",e);
+            return new HashMap<>();
+        }
+        Set<String> used=new HashSet<>();
+        for (File f:list()) if (!excluded.contains(f.getName())) used.add(f.getName());
+        if (!used.equals(found.keySet())) found.replaceAll((name,state) -> 2);
+        return found;
+    }
+
     static Project create(Context c,boolean table) {
         long now=System.currentTimeMillis();
         String name=DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(new Date(now));
@@ -53,7 +80,10 @@ final class Project {
         if (id==null || !id.matches("[0-9]+")) return null;
         try {
             JSONObject o=new JSONObject(new String(Files.readAllBytes(new File(new File(root(c),id),"project.json").toPath()),StandardCharsets.UTF_8));
-            return new Project(c,id,o.getString("name"),o.getString("mode").equals("turntable"));
+            Project p=new Project(c,id,o.getString("name"),o.getString("mode").equals("turntable"));
+            JSONArray without=o.optJSONArray("excluded");
+            for (int i=0;without!=null && i<without.length();++i) p.excluded.add(without.getString(i));
+            return p;
         } catch (IOException|JSONException e) {
             return null;
         }
@@ -74,7 +104,7 @@ final class Project {
     void save() {
         try {
             File file=new File(folder,"project.json"),fresh=new File(folder,"project.json.tmp");
-            JSONObject o=new JSONObject().put("name",name).put("mode",table?"turntable":"object");
+            JSONObject o=new JSONObject().put("name",name).put("mode",table?"turntable":"object").put("excluded",new JSONArray(excluded));
             Files.write(fresh.toPath(),o.toString().getBytes(StandardCharsets.UTF_8));
             if (!fresh.renameTo(file)) throw new IOException(file.getPath());
         } catch (IOException|JSONException e) {
