@@ -1,8 +1,8 @@
-# Turn strings/*.json into a Slint global and a C++ table. Every language must
+# Turn res/strings/*.json into a Slint global and a C++ table. Every language must
 # define the same keys. Russian comes first and is the default.
-file(GLOB translations CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/strings/*.json")
-list(REMOVE_ITEM translations "${CMAKE_CURRENT_SOURCE_DIR}/strings/ru.json")
-list(PREPEND translations "${CMAKE_CURRENT_SOURCE_DIR}/strings/ru.json")
+file(GLOB translations CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/res/strings/*.json")
+list(REMOVE_ITEM translations "${CMAKE_CURRENT_SOURCE_DIR}/res/strings/ru.json")
+list(PREPEND translations "${CMAKE_CURRENT_SOURCE_DIR}/res/strings/ru.json")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${translations})
 
 set(keys)
@@ -51,15 +51,15 @@ list(LENGTH keys count)
 list(JOIN keys ",\n    " enumerators)
 
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ui_strings.slint" @ONLY CONTENT
-"// Generated from strings/*.json
+"// Generated from res/strings/*.json
 export global Strings {
 @properties@    pure callback fmt(string, string, string) -> string;
 }
 ")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ui_strings.hpp" @ONLY CONTENT
-"// Generated from strings/*.json
+"// Generated from res/strings/*.json
 #pragma once
-namespace desktop {
+namespace app {
 enum class S {
     @enumerators@
 };

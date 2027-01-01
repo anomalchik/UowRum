@@ -179,10 +179,12 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         ImageView ready=Ui.icon(this,R.drawable.check,Text.get(this,"ready"),this::complete);
         ready.setBackground(Ui.plate(this,DARK,28));
         place(ready,small,Gravity.END,side,bar+edge+(row-small)/2);
-        int[] modes=project.table?new int[]{MANUAL,AUTO,TIME}:new int[]{MANUAL,AUTO};
+        // The guides need an object, surroundings have none.
+        if (project.scene) mode=MANUAL;
+        int[] modes=project.scene?new int[]{MANUAL}:project.table?new int[]{MANUAL,AUTO,TIME}:new int[]{MANUAL,AUTO};
         String[] names=new String[modes.length];
         for (int k=0;k<modes.length;++k) names[k]=Text.get(this,modes[k]==MANUAL?"manual":modes[k]==TIME?"by_time":project.table?"by_angle":"pairs_auto");
-        root.addView(new ModeBar(this,names,1,k -> {
+        root.addView(new ModeBar(this,names,project.scene?0:1,k -> {
             mode=modes[k];
             running=paused=false;
             picked=0;

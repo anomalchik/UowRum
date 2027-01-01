@@ -1,8 +1,8 @@
 #pragma once
 #include "editor.hpp"
-#include "archive.hpp"
+#include "../common/archive.hpp"
 
-namespace desktop {
+namespace app {
 inline std::string str(const Text& s){return std::string(std::string_view(s));}
 inline fs::path pathOf(const Text& s){return pathFromUtf8(str(s));}
 struct Document {

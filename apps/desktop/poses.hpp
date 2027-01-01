@@ -1,7 +1,7 @@
 #pragma once
 #include "document.hpp"
 
-namespace desktop {
+namespace app {
 struct Registration {
     Json cams=Json::array();
     std::vector<size_t> ids;

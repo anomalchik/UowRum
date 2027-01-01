@@ -25,15 +25,20 @@ import android.widget.Toast;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /** One project: where to take photographs from, then the model with the list of stages above it. */
 public final class ProjectActivity extends Activity {
-    private static final int IMPORT=1;
+    private static final int IMPORT=1,NETWORK=2;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private Project project;
     private ModelView model;
@@ -44,6 +49,7 @@ public final class ProjectActivity extends Activity {
     private boolean blink;
     private volatile String copying;
     private volatile boolean packing;
+    private boolean masking; // new masks are to be shown
     private volatile File packed; // waits until the screen is visible
     private ImageView share;
 
@@ -53,6 +59,7 @@ public final class ProjectActivity extends Activity {
         super.onCreate(state);
         project=Project.find(this,getIntent().getStringExtra("project"));
         if (project==null) { finish();return; }
+        Core.models(new File(getFilesDir(),"models").getPath());
         FrameLayout root=new FrameLayout(this);
         root.setBackgroundColor(Ui.BACK);
         root.setFitsSystemWindows(true);
@@ -76,7 +83,7 @@ public final class ProjectActivity extends Activity {
         sources.setPadding(gap,0,gap,0);
         sources.addView(Ui.tile(this,R.drawable.photo,Text.get(this,"import_photos"),Text.get(this,"import_photos_hint"),this::pick),Ui.below(this,12));
         sources.addView(Ui.tile(this,R.drawable.camera,Text.get(this,"shoot"),
-            Text.get(this,project.table?"shoot_table_hint":"shoot_hint"),this::shoot),Ui.below(this,12));
+            Text.get(this,project.scene?"shoot_scene_hint":project.table?"shoot_table_hint":"shoot_hint"),this::shoot),Ui.below(this,12));
         page.addView(sources);
         root.addView(page,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
         button=Ui.button(this,"",Ui.PRIMARY,this::act);
@@ -127,9 +134,86 @@ public final class ProjectActivity extends Activity {
             startActivity(new Intent(this,ReviewActivity.class).putExtra("project",project.id));
             return true;
         });
+        if (!project.list().isEmpty()) menu.getMenu().add(Text.get(this,"parameters")).setOnMenuItemClickListener(i -> {
+            startActivity(new Intent(this,ParametersActivity.class).putExtra("project",project.id));
+            return true;
+        });
+        if (free && !Core.busy() && project.list().size()>2) {
+            menu.getMenu().add(Text.get(this,"create_masks")).setOnMenuItemClickListener(i -> { masks();return true; });
+            if (project.masked()) menu.getMenu().add(Text.get(this,"remove_masks")).setOnMenuItemClickListener(i -> {
+                new AlertDialog.Builder(this).setMessage(Text.get(this,"remove_masks_hint")).setNegativeButton(Text.get(this,"cancel"),null)
+                    .setPositiveButton(Text.get(this,"remove"),(d,w) -> { if (!working()) for (File f:project.list()) project.maskOf(f).delete(); }).show();
+                return true;
+            });
+        }
         menu.getMenu().add(Text.get(this,"rename")).setOnMenuItemClickListener(i -> { rename();return true; });
         if (free) menu.getMenu().add(Text.get(this,"remove")).setOnMenuItemClickListener(i -> { remove();return true; });
         menu.show();
+    }
+
+    /** Only a turntable has a still background to subtract. */
+    private void masks() {
+        if (!project.table) { network();return; }
+        new AlertDialog.Builder(this).setTitle(Text.get(this,"mask_method"))
+            .setItems(new String[]{Text.get(this,"subtract_background"),Text.get(this,"neural_network")},(d,i) -> {
+                if (i==0) startMasks(false);
+                else network();
+            }).show();
+    }
+    private void startMasks(boolean neural) {
+        Project now=Project.find(this,project.id);
+        if (now==null || Core.busy()) return;
+        masking=true;
+        WorkService.mask(this,now,neural);
+    }
+    private void network() {
+        JSONObject about;
+        try { about=new JSONObject(Core.network()); } catch (JSONException e) { throw new IllegalStateException(e); }
+        if (about.optBoolean("ready")) { startMasks(true);return; }
+        new AlertDialog.Builder(this).setTitle(Text.get(this,"network_file")).setMessage(Text.get(this,"network_needed",about.optLong("size")/1000000))
+            .setNegativeButton(Text.get(this,"cancel"),null)
+            .setNeutralButton(Text.get(this,"choose_file"),(d,w) ->
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),NETWORK))
+            .setPositiveButton(Text.get(this,"download"),(d,w) -> fetch(about.optLong("size"),() -> {
+                HttpURLConnection link=(HttpURLConnection)new URL(about.optString("url")).openConnection();
+                link.setConnectTimeout(15000);
+                link.setReadTimeout(30000);
+                if (link.getResponseCode()!=200) throw new IOException("HTTP "+link.getResponseCode());
+                return link.getInputStream();
+            })).show();
+    }
+    private interface Source { InputStream open() throws IOException; }
+    /** Brings the network from anywhere; the core checks it. */
+    private void fetch(long size,Source source) {
+        if (copying!=null) return;
+        copying=Text.get(this,"downloading",0);
+        new Thread(() -> {
+            File file=new File(getCacheDir(),"network.tmp");
+            String problem=null;
+            try (InputStream in=source.open();OutputStream out=Files.newOutputStream(file.toPath())) {
+                byte[] part=new byte[1<<16];
+                long got=0;
+                for (int n;(n=in.read(part))>0 && got<=size;) {
+                    out.write(part,0,n);
+                    got+=n;
+                    copying=Text.get(this,"downloading",Math.min(100,100*got/size));
+                }
+            } catch (IOException|RuntimeException e) {
+                problem=Text.get(this,"err_download",e.getMessage());
+            }
+            if (problem==null) try {
+                Core.install(file.getPath(),Text.language(this));
+            } catch (RuntimeException e) {
+                problem=e.getMessage();
+            }
+            file.delete();
+            copying=null;
+            String message=problem;
+            runOnUiThread(() -> {
+                if (message!=null) say(message);
+                else { say(Text.get(this,"model_installed"));startMasks(true); }
+            });
+        },"network").start();
     }
 
     private void rename() {
@@ -164,7 +248,7 @@ public final class ProjectActivity extends Activity {
     private void shoot() { startActivity(new Intent(this,CaptureActivity.class).putExtra("project",project.id)); }
 
     private void pick() {
-        // Unlike the photo picker, documents keep their names, which connect masks with photographs.
+        // Unlike the photo picker, documents keep their names.
         Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
             .putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"image/jpeg","image/png"}).putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);
         startActivityForResult(intent,IMPORT);
@@ -172,6 +256,12 @@ public final class ProjectActivity extends Activity {
 
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
+        if (request==NETWORK && result==RESULT_OK && data!=null && data.getData()!=null) {
+            long size;
+            try { size=new JSONObject(Core.network()).getLong("size"); } catch (JSONException e) { throw new IllegalStateException(e); }
+            fetch(size,() -> getContentResolver().openInputStream(data.getData()));
+            return;
+        }
         if (request!=IMPORT || result!=RESULT_OK || data==null || copying!=null) return;
         List<Uri> files=new ArrayList<>();
         ClipData many=data.getClipData();
@@ -199,11 +289,13 @@ public final class ProjectActivity extends Activity {
         }
         if (name==null) throw new IOException(source.toString());
         name=name.replaceAll("[/\\\\:|]","_");
+        // Masks are made by the program itself.
+        if (Project.isMask(name)) return;
         if (!name.toLowerCase(Locale.ROOT).matches(".*\\.(jpe?g|png)")) name+="image/png".equals(getContentResolver().getType(source))?".png":".jpg";
         File target=new File(project.photos(),name);
         // The same photograph chosen again is skipped, another one with the same name stays beside.
         int dot=name.lastIndexOf('.');
-        for (int k=2;target.exists() && !Project.isMask(name);++k) {
+        for (int k=2;target.exists();++k) {
             if (target.length()==size) return;
             target=new File(project.photos(),name.substring(0,dot)+"-"+k+name.substring(dot));
         }
@@ -221,7 +313,7 @@ public final class ProjectActivity extends Activity {
 
     private int finished() {
         int count=Core.seconds(work()).length;
-        return working()?count-1:count;
+        return working() && Core.stage()!=Core.MASKS?count-1:count;
     }
     private static String time(int seconds) { return String.format(Locale.ROOT,"%d:%02d",seconds/60,seconds%60); }
 
@@ -234,12 +326,20 @@ public final class ProjectActivity extends Activity {
     }
 
     private void refresh() {
+        if (masking && Core.stage()!=Core.MASKS) {
+            if (Core.stage()==Core.FAILED) { masking=false;say(Text.get(this,"masks_failed",Core.error())); }
+            else if (project.masks().isDirectory()) {
+                masking=false;
+                startActivity(new Intent(this,ReviewActivity.class).putExtra("project",project.id).putExtra("masks",true));
+            }
+        }
         boolean working=working();
         int[] seconds=Core.seconds(work());
         int photos=project.list().size(),done=finished();
         StringBuilder list=new StringBuilder();
         if (packing) list.append(Text.get(this,"packing",Core.packed()));
         else if (copying!=null) list.append(copying);
+        else if (working && Core.stage()==Core.MASKS) list.append(Text.get(this,"masks_percent",Core.percent()));
         else if (photos>0) list.append(Text.get(this,"phone_photos",photos));
         for (int i=0;i<seconds.length;++i) {
             list.append('\n').append(i<done?"✓ ":mark());

@@ -16,8 +16,9 @@ public final class ModeActivity extends Activity {
         LinearLayout tiles=Ui.column(this);
         int gap=Ui.px(this,16);
         tiles.setPadding(gap,0,gap,gap);
-        tiles.addView(Ui.tile(this,R.drawable.scan_object,Text.get(this,"mode_object"),Text.get(this,"mode_object_hint"),() -> create(false)),Ui.below(this,12));
-        tiles.addView(Ui.tile(this,R.drawable.scan_table,Text.get(this,"mode_table"),Text.get(this,"mode_table_hint"),() -> create(true)),Ui.below(this,12));
+        tiles.addView(Ui.tile(this,R.drawable.scan_object,Text.get(this,"mode_object"),Text.get(this,"mode_object_hint"),() -> create("object")),Ui.below(this,12));
+        tiles.addView(Ui.tile(this,R.drawable.scan_table,Text.get(this,"mode_table"),Text.get(this,"mode_table_hint"),() -> create("turntable")),Ui.below(this,12));
+        tiles.addView(Ui.tile(this,R.drawable.scan_scene,Text.get(this,"mode_scene"),Text.get(this,"mode_scene_hint"),() -> create("environment")),Ui.below(this,12));
         tiles.addView(Ui.tile(this,R.drawable.folder,Text.get(this,"open_project"),Text.get(this,"open_project_hint"),
             () -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),1)),Ui.below(this,12));
         page.addView(tiles);
@@ -31,9 +32,9 @@ public final class ModeActivity extends Activity {
         finish();
     }
 
-    private void create(boolean table) {
+    private void create(String mode) {
         if (isFinishing()) return;
-        ProjectActivity.open(this,Project.create(this,table));
+        ProjectActivity.open(this,Project.create(this,mode));
         finish();
     }
 }

@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.text.DateFormat;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -23,12 +24,15 @@ import org.json.JSONObject;
 final class Project {
     final String id;
     String name;
-    final boolean table;
+    final String mode; // as in the files of the desktop: object, turntable or environment
+    final boolean table,scene;
     final Set<String> excluded=new TreeSet<>(); // names of photographs that are not used
     private final File folder,results;
 
-    private Project(Context c,String id,String name,boolean table) {
-        this.id=id;this.name=name;this.table=table;
+    private Project(Context c,String id,String name,String mode) {
+        this.id=id;this.name=name;this.mode=mode;
+        table=mode.equals("turntable");
+        scene=mode.equals("environment");
         folder=new File(root(c),id);
         results=new File(new File(c.getFilesDir(),"projects"),id);
     }
@@ -36,14 +40,49 @@ final class Project {
     private static File root(Context c) { return c.getExternalFilesDir("projects"); }
     File photos() { return new File(folder,"photos"); }
     File work() { return new File(results,"run"); }
+    /** New masks that the user has not accepted yet. */
+    File masks() { return new File(results,"masks"); }
+    File quality() { return new File(results,"quality.json"); }
+    File maskOf(File photo) { return maskIn(photos(),photo); }
+    static File maskIn(File folder,File photo) {
+        String name=photo.getName();
+        return new File(folder,name.substring(0,name.lastIndexOf('.'))+"_msk.png");
+    }
+    /** Replaces all masks by the new ones. */
+    void acceptMasks() throws IOException {
+        for (File photo:list()) {
+            File fresh=maskIn(masks(),photo);
+            if (fresh.exists()) Files.copy(fresh.toPath(),maskOf(photo).toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            else maskOf(photo).delete();
+        }
+        discardMasks();
+    }
+    boolean masked() { for (File f:list()) if (maskOf(f).exists()) return true;return false; }
+    void discardMasks() { erase(masks()); }
 
     static boolean isMask(String name) { return name.toLowerCase(Locale.ROOT).endsWith("_msk.png"); }
     List<File> list() {
         List<File> found=new ArrayList<>();
         File[] files=photos().listFiles((f,n) -> !isMask(n) && n.toLowerCase(Locale.ROOT).matches(".*\\.(jpe?g|png)"));
         if (files!=null) found.addAll(List.of(files));
-        found.sort((a,b) -> a.getName().compareTo(b.getName()));
+        if (order==null) order=readOrder();
+        Map<String,Integer> places=order;
+        found.sort(Comparator.comparingInt((File f) -> places.getOrDefault(f.getName(),Integer.MAX_VALUE)).thenComparing(File::getName));
         return found;
+    }
+
+    /** Order of the photographs in the project they came with. */
+    private Map<String,Integer> order;
+    private Map<String,Integer> readOrder() {
+        Map<String,Integer> places=new HashMap<>();
+        File file=new File(folder,"order.json");
+        if (file.exists()) try {
+            JSONArray names=new JSONArray(new String(Files.readAllBytes(file.toPath()),StandardCharsets.UTF_8));
+            for (int i=0;i<names.length();++i) places.put(names.getString(i),i);
+        } catch (IOException|JSONException e) {
+            android.util.Log.w("UowRum","Order",e);
+        }
+        return places;
     }
 
     /** Places of the cameras by names of the photographs: 1 found, -1 not found, 2 of an older set of photographs. */
@@ -66,10 +105,10 @@ final class Project {
         return found;
     }
 
-    static Project create(Context c,boolean table) {
+    static Project create(Context c,String mode) {
         long now=System.currentTimeMillis();
         String name=DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(new Date(now));
-        Project p=new Project(c,String.valueOf(now),name,table);
+        Project p=new Project(c,String.valueOf(now),name,mode);
         if (!p.photos().mkdirs()) throw new IllegalStateException(p.photos().getPath());
         p.save();
         return p;
@@ -77,10 +116,10 @@ final class Project {
 
     /** A project from a file of the desktop program or of another phone. */
     static Project unpack(Context c,File source) {
-        Project p=create(c,false);
+        Project p=create(c,"object");
         try {
             String[] found=Core.unpack(source.getPath(),p.photos().getPath(),p.work().getPath(),c.getCacheDir().getPath(),Text.language(c));
-            Project result=new Project(c,p.id,found[0],found[1].equals("turntable"));
+            Project result=new Project(c,p.id,found[0],found[1]);
             for (int i=2;i<found.length;++i) result.excluded.add(found[i]);
             result.save();
             return result;
@@ -96,7 +135,7 @@ final class Project {
         folder.mkdirs();
         String title=name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]","-").replaceAll("^[. ]+|[. ]+$","");
         File target=new File(folder,(title.isEmpty()?"UowRum":title)+".uowz");
-        Core.pack(photos().getPath(),work().getPath(),table,excluded.toArray(new String[0]),target.getPath(),c.getCacheDir().getPath(),Text.language(c));
+        Core.pack(photos().getPath(),work().getPath(),mode,excluded.toArray(new String[0]),target.getPath(),c.getCacheDir().getPath(),Text.language(c));
         return target;
     }
 
@@ -105,7 +144,7 @@ final class Project {
         if (id==null || !id.matches("[0-9]+")) return null;
         try {
             JSONObject o=new JSONObject(new String(Files.readAllBytes(new File(new File(root(c),id),"project.json").toPath()),StandardCharsets.UTF_8));
-            Project p=new Project(c,id,o.getString("name"),o.getString("mode").equals("turntable"));
+            Project p=new Project(c,id,o.getString("name"),o.getString("mode"));
             JSONArray without=o.optJSONArray("excluded");
             for (int i=0;without!=null && i<without.length();++i) p.excluded.add(without.getString(i));
             return p;
@@ -129,7 +168,7 @@ final class Project {
     void save() {
         try {
             File file=new File(folder,"project.json"),fresh=new File(folder,"project.json.tmp");
-            JSONObject o=new JSONObject().put("name",name).put("mode",table?"turntable":"object").put("excluded",new JSONArray(excluded));
+            JSONObject o=new JSONObject().put("name",name).put("mode",mode).put("excluded",new JSONArray(excluded));
             Files.write(fresh.toPath(),o.toString().getBytes(StandardCharsets.UTF_8));
             if (!fresh.renameTo(file)) throw new IOException(file.getPath());
         } catch (IOException|JSONException e) {
@@ -149,7 +188,7 @@ final class Project {
         File photos=c.getExternalFilesDir("photos"),run=new File(c.getFilesDir(),"run");
         String[] names=photos.list();
         if (names==null || names.length==0) return;
-        Project p=create(c,false);
+        Project p=create(c,"object");
         p.photos().delete();
         if (!photos.renameTo(p.photos())) { p.delete();return; }
         p.results.mkdirs();

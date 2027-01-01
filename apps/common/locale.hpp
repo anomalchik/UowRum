@@ -5,7 +5,7 @@
 #include <string>
 #include <string_view>
 
-namespace desktop {
+namespace app {
 // Background jobs also report localized errors.
 inline std::atomic<size_t> activeLanguage{};
 

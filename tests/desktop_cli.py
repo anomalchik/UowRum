@@ -143,6 +143,9 @@ with tempfile.TemporaryDirectory() as temp:
          scale="1.5",report=b"marked=1 removed=0")
     shot("объём",cloud,*select,*click(145,13),*click(200,73),report=b"layers=1 marked=0 removed=4")
     shot("настройки-меню",cloud,*click(145,13),*click(200,157),report=b"dialog=6 quality_step=3")
+    shot("настройки-пары",cloud,*click(145,13),*click(200,101),report=b"dialog=6 quality_step=1")
+    opened=shot("список-пар",cloud,*click(145,13),*click(200,101),*click(745,369))
+    assert opened.getpixel((825,402))==(0x35,0x44,0x54),"a field covers the open list"
     shot("настройки-двойной",cloud,*click(950,72),*click(950,72),report=b"dialog=6 quality_step=5")
     # A concave outline captures the two neighbours but leaves the centre out.
     radius=int((h-142)*.47*.75)

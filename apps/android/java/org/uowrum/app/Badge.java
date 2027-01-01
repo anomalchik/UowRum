@@ -17,7 +17,7 @@ final class Badge extends View {
     Badge(Context c) {
         super(c);
         check=c.getDrawable(R.drawable.check).mutate();
-        cross=c.getDrawable(R.drawable.close).mutate();
+        cross=c.getDrawable(R.drawable.cross).mutate();
         camera=c.getDrawable(R.drawable.camera).mutate();
     }
 

@@ -1,12 +1,12 @@
 #pragma once
 #include "document.hpp"
-#include "packed.hpp"
+#include "../common/packed.hpp"
 #ifdef _WIN32
 #include <windows.h>
 #include <commdlg.h>
 #include <shobjidl.h>
 #endif
-namespace desktop {
+namespace app {
 #ifdef _WIN32
 inline std::wstring wide(S key) {return pathFromUtf8(tr(key)).wstring();}
 inline std::wstring fileFilter(const std::wstring& name,const std::wstring& pattern) {

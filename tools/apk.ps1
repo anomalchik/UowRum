@@ -27,8 +27,11 @@ New-Item "$out\assets","$out\classes","$out\gen","$out\pack\lib\arm64-v8a" -Item
 $version=[regex]::Match((Get-Content "$root\CMakeLists.txt" -Raw),'UowRum VERSION (\d+)\.(\d+)\.(\d+)').Groups
 $name="$($version[1]).$($version[2]).$($version[3])"
 $code=[int]$version[1].Value*10000+[int]$version[2].Value*100+[int]$version[3].Value
-Copy-Item "$root\strings\*.json" "$out\assets"
-& "$sdk\aapt2.exe" compile --dir "$app\res" -o "$out\res.zip"
+Copy-Item "$root\res\strings\*.json" "$out\assets"
+Copy-Item "$root\res\android" "$out\res" -Recurse
+python "$PSScriptRoot\icons.py" android "$app\java" "$out\res\drawable"
+Check
+& "$sdk\aapt2.exe" compile --dir "$out\res" -o "$out\res.zip"
 Check
 & "$sdk\aapt2.exe" link -o "$out\base.apk" -I $platform --manifest "$app\AndroidManifest.xml" -A "$out\assets" --java "$out\gen" `
     --min-sdk-version 31 --target-sdk-version 34 --version-code $code --version-name $name --debug-mode "$out\res.zip"
@@ -42,7 +45,7 @@ Check
 Copy-Item "$root\build\android\libuowrum_app.so" "$out\pack\lib\arm64-v8a"
 # A library missing from the package is otherwise noticed only on the phone.
 $readelf=(Get-ChildItem $tools -Recurse -Filter llvm-readelf.exe | Select-Object -First 1).FullName
-$system='libc.so','libm.so','libdl.so','liblog.so','libandroid.so','libvulkan.so','libz.so'
+$system='libc.so','libm.so','libdl.so','liblog.so','libandroid.so','libvulkan.so','libz.so','libjnigraphics.so'
 $packed=Get-ChildItem "$out\pack\lib\arm64-v8a\*.so"
 foreach ($line in & $readelf -d $packed.FullName | Select-String 'NEEDED.*\[(.+)\]') {
     $library=$line.Matches[0].Groups[1].Value

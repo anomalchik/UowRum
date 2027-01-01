@@ -4,20 +4,29 @@ import java.nio.ByteBuffer;
 
 /** The reconstruction core, apps/android/core.cpp. */
 final class Core {
-    static final int FAILED=-1,IDLE=0,STAGES=6,READY=7;
+    static final int FAILED=-1,IDLE=0,STAGES=6,READY=7,MASKS=8;
     static final int CLOUD=0,MESH=1,TEXTURED=2;
 
     static { System.loadLibrary("uowrum_app"); }
 
-    /** Continues an interrupted run of the same photographs unless a fresh one is requested. excluded: names of files to leave out. */
-    static native void start(String photos,String work,String temp,boolean fresh,boolean table,String[] excluded);
+    /** mode: object, turntable or environment. Continues an interrupted run of the same photographs unless a fresh one is requested. excluded: names of files to leave out. */
+    static native void start(String photos,String work,String temp,boolean fresh,String mode,String[] excluded);
     static native int stage();
     /** Writes the project with its results as NAME.uowz, unpack reads one into empty folders. They return when all is done. */
-    static native void pack(String photos,String work,boolean table,String[] excluded,String target,String temp,String language);
+    static native void pack(String photos,String work,String mode,String[] excluded,String target,String temp,String language);
     /** Returns the name, the mode and the names of the photographs left out. */
     static native String[] unpack(String source,String photos,String work,String temp,String language);
     /** Percent of packing or unpacking. */
     static native int packed();
+    /** What can be chosen for the stages, a list for the screen of parameters; quality: the present choice. Both are JSON. */
+    static native String parameters(String mode);
+    static native String quality(String work);
+    /** Masks for the chosen photographs: by the network, otherwise by the background of a turntable. They appear in target. */
+    static native void mask(String photos,String work,String temp,String mode,String[] excluded,boolean neural,String target);
+    /** The network that finds objects: address, size and whether it is installed, JSON. models: where networks are kept. */
+    static native String network();
+    static native void models(String folder);
+    static native void install(String source,String language);
     /** Whether the running or the last calculation belongs to this results folder. */
     static native boolean current(String work);
     static native int percent();
@@ -53,5 +62,5 @@ final class Core {
     /** Returns whether the turn has begun, is visible, is complete; the angle; the shift in widths of the picture. */
     static native float[] spin(long spinner,ByteBuffer luma,int w,int h,int stride,int turn,float focal,float[] rotation);
 
-    static boolean busy() { return stage()>IDLE && stage()<READY; }
+    static boolean busy() { int s=stage();return s>IDLE && s<READY || s==MASKS; }
 }

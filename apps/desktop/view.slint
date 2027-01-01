@@ -80,7 +80,7 @@ component CheckOption inherits Rectangle {
         x: 0; y: 3px; width: 18px; height: 18px; border-radius: 3px;
         background: #2f3236; border-width: 1px; border-color: hit.has-hover ? #78808a : #4b4f56;
         if root.checked: Image { x: 2px; y: 2px; width: 14px; height: 14px;
-            source: @image-url("icons/check.svg"); colorize: #55c46a; }
+            source: @image-url("../../res/icons/check.svg"); colorize: #55c46a; }
     }
     Label { x: 26px; width: parent.width - 26px; text: root.label;
         color: root.checked ? #66d47d : #d8dade; font-size: 13px; }
@@ -90,7 +90,8 @@ component DropDown inherits Rectangle {
     in property <string> id;
     in property <[string]> items;
     in-out property <int> current;
-    height: 28px; z: Dropdowns.opened == root.id ? 30 : 1;
+    // An open list covers the fields below it: of several in a window the upper one needs the larger z, a constant.
+    height: 28px; z: 1;
     Rectangle {
         border-radius: 3px; background: hit.has-hover ? #3b3e43 : #323539;
         border-width: 1px; border-color: Dropdowns.opened == root.id ? #89b2da : #4a4e54;
@@ -125,7 +126,7 @@ component ParamWindow inherits Rectangle {
         Rectangle {
             x: parent.width - 34px; y: 8px; width: 26px; height: 26px; border-radius: 3px;
             background: close-hit.has-hover ? #44474d : transparent;
-            Image { x: 6px; y: 6px; width: 14px; height: 14px; source: @image-url("icons/cross.svg"); colorize: #b6bac0; }
+            Image { x: 6px; y: 6px; width: 14px; height: 14px; source: @image-url("../../res/icons/cross.svg"); colorize: #b6bac0; }
             close-hit := TouchArea { clicked => { Dropdowns.opened = ""; root.reject(); } }
         }
         // Above the buttons: an open list may extend over them.
@@ -159,7 +160,7 @@ component Mark inherits Rectangle {
     in property <Shot> shot;
     width: 15px; height: 15px;
     Image {
-        source: root.shot.state == 1 && root.shot.enabled ? @image-url("icons/check.svg") : @image-url("icons/cross.svg");
+        source: root.shot.state == 1 && root.shot.enabled ? @image-url("../../res/icons/check.svg") : @image-url("../../res/icons/cross.svg");
         colorize: root.shot.state < 0 ? #e58d83 : root.shot.enabled ? #80c99e : #a2a4a7;
         visible: root.shot.state != 0;
     }
@@ -199,7 +200,7 @@ export struct CameraPin {
     x3: float, y3: float, x4: float, y4: float, up-x: float, up-y: float, index: int
 }
 export component Viewer inherits Window {
-    icon: @image-url("icons/app.svg");
+    icon: @image-url("../../res/icons/app.svg");
     title: name == "" ? "UowRum" : name + "  —  UowRum";
     preferred-width: 1280px; preferred-height: 820px;
     min-width: 840px; min-height: 590px;
@@ -289,6 +290,10 @@ export component Viewer inherits Window {
     in-out property <int> q-photo-side: 2;
     in-out property <string> q-max-features: "8192";
     in-out property <int> q-pair-mode: 0;
+    in-out property <string> q-pair-neighbours: "5";
+    // Rows that are shown only for some choices push the rest of the window down.
+    property <length> pair-rows: q-pair-mode == 1 ? 34px : 0px;
+    property <length> match-rows: pair-rows + (project-mode == 1 ? 34px : 0px);
     in-out property <int> q-table-solver: 0;
     in-out property <int> q-lens: 2;
     in-out property <string> q-match-ratio: "84";
@@ -306,9 +311,10 @@ export component Viewer inherits Window {
     in-out property <int> q-refine-side: 1;
     in-out property <int> q-holes: 1;
     in-out property <string> q-smooth: "3";
-    in-out property <string> q-max-faces: "1000000";
+    in-out property <string> q-max-faces: "2500000";
     in-out property <string> q-min-faces: "500";
     in-out property <bool> q-photo-colors: true;
+    in-out property <bool> q-subject: true;
     in-out property <int> q-texture: 2;
     in-out property <bool> q-reduce-glare;
     in-out property <string> masks-dir;
@@ -428,28 +434,28 @@ export component Viewer inherits Window {
         y: 29px; height: 38px; background: #303235;
         HorizontalLayout {
             x: 6px; y: 5px; height: 28px; alignment: start; spacing: 3px;
-            Tool { icon: @image-url("icons/folder.svg"); hint: S.open_project; available: !root.busy; hover(t) => {root.tip=t;} activate => {root.action(1);} }
+            Tool { icon: @image-url("../../res/icons/folder.svg"); hint: S.open_project; available: !root.busy; hover(t) => {root.tip=t;} activate => {root.action(1);} }
             Rectangle { width: 16px; Divider { x: 7px; y: 5px; } }
-            Tool { icon: root.photo ? @image-url("icons/pan.svg") : @image-url("icons/orbit.svg");
+            Tool { icon: root.photo ? @image-url("../../res/icons/pan.svg") : @image-url("../../res/icons/orbit.svg");
                 hint: root.photo ? S.pan_shot : S.orbit_hint;
                 active: root.tool == 0 && root.populated; available: root.populated;
                 hover(t) => {root.tip=t;} activate => {root.tool=0;} }
-            Tool { icon: @image-url("icons/plus.svg"); hint: S.zoom_in; available: root.populated; hover(t) => {root.tip=t;} activate => {root.zoom=min(root.max-zoom,root.zoom*1.2);} }
-            Tool { icon: @image-url("icons/minus.svg"); hint: S.zoom_out; available: root.populated; hover(t) => {root.tip=t;} activate => {root.zoom=max(0.25,root.zoom/1.2);} }
-            Tool { icon: @image-url("icons/fit.svg"); hint: S.fit_window; available: root.populated; hover(t) => {root.tip=t;} activate => {root.reset-view();} }
+            Tool { icon: @image-url("../../res/icons/zoom-in.svg"); hint: S.zoom_in; available: root.populated; hover(t) => {root.tip=t;} activate => {root.zoom=min(root.max-zoom,root.zoom*1.2);} }
+            Tool { icon: @image-url("../../res/icons/zoom-out.svg"); hint: S.zoom_out; available: root.populated; hover(t) => {root.tip=t;} activate => {root.zoom=max(0.25,root.zoom/1.2);} }
+            Tool { icon: @image-url("../../res/icons/fit.svg"); hint: S.fit_window; available: root.populated; hover(t) => {root.tip=t;} activate => {root.reset-view();} }
             Rectangle { width: 16px; Divider { x: 7px; y: 5px; } }
-            Tool { icon: @image-url("icons/cube.svg"); hint: S.vertex_color; active: root.has-faces && !root.photo && root.mode == 0; available: root.has-faces; hover(t) => {root.tip=t;} activate => {root.model-view(0);} }
-            Tool { icon: @image-url("icons/shade.svg"); hint: S.relief_plain; active: !root.photo && root.mode == 1; available: root.has-faces; hover(t) => {root.tip=t;} activate => {root.model-view(1);} }
-            Tool { icon: @image-url("icons/points.svg"); hint: S.points; active: !root.photo && root.mode == 2; available: root.has-model; hover(t) => {root.tip=t;} activate => {root.model-view(2);} }
+            Tool { icon: @image-url("../../res/icons/cube.svg"); hint: S.vertex_color; active: root.has-faces && !root.photo && root.mode == 0; available: root.has-faces; hover(t) => {root.tip=t;} activate => {root.model-view(0);} }
+            Tool { icon: @image-url("../../res/icons/shade.svg"); hint: S.relief_plain; active: !root.photo && root.mode == 1; available: root.has-faces; hover(t) => {root.tip=t;} activate => {root.model-view(1);} }
+            Tool { icon: @image-url("../../res/icons/points.svg"); hint: S.points; active: !root.photo && root.mode == 2; available: root.has-model; hover(t) => {root.tip=t;} activate => {root.model-view(2);} }
             Rectangle { width: 16px; Divider { x: 7px; y: 5px; } }
-            Tool { icon: @image-url("icons/rect.svg"); hint: S.select_rect; active: root.tool == 1; available: root.selecting; hover(t) => {root.tip=t;} activate => {root.tool=1;} }
-            Tool { icon: @image-url("icons/ellipse.svg"); hint: S.select_ellipse; active: root.tool == 2; available: root.selecting; hover(t) => {root.tip=t;} activate => {root.tool=2;} }
-            Tool { icon: @image-url("icons/lasso.svg"); hint: S.select_lasso; active: root.tool == 3; available: root.selecting; hover(t) => {root.tip=t;} activate => {root.tool=3;} }
-            Tool { icon: @image-url("icons/cross.svg"); hint: S.deselect; available: root.selecting && root.selected-count > 0; hover(t) => {root.tip=t;} activate => {root.edit(0);} }
-            Tool { icon: @image-url("icons/trash.svg"); hint: S.delete_points; available: root.editing && root.selected-count > 0; hover(t) => {root.tip=t;} activate => {root.edit(1);} }
-            Tool { icon: @image-url("icons/undo.svg"); hint: S.undo_delete; available: root.editing && root.removed > 0; hover(t) => {root.tip=t;} activate => {root.edit(2);} }
+            Tool { icon: @image-url("../../res/icons/rect.svg"); hint: S.select_rect; active: root.tool == 1; available: root.selecting; hover(t) => {root.tip=t;} activate => {root.tool=1;} }
+            Tool { icon: @image-url("../../res/icons/ellipse.svg"); hint: S.select_ellipse; active: root.tool == 2; available: root.selecting; hover(t) => {root.tip=t;} activate => {root.tool=2;} }
+            Tool { icon: @image-url("../../res/icons/lasso.svg"); hint: S.select_lasso; active: root.tool == 3; available: root.selecting; hover(t) => {root.tip=t;} activate => {root.tool=3;} }
+            Tool { icon: @image-url("../../res/icons/cross.svg"); hint: S.deselect; available: root.selecting && root.selected-count > 0; hover(t) => {root.tip=t;} activate => {root.edit(0);} }
+            Tool { icon: @image-url("../../res/icons/trash.svg"); hint: S.delete_points; available: root.editing && root.selected-count > 0; hover(t) => {root.tip=t;} activate => {root.edit(1);} }
+            Tool { icon: @image-url("../../res/icons/undo.svg"); hint: S.undo_delete; available: root.editing && root.removed > 0; hover(t) => {root.tip=t;} activate => {root.edit(2);} }
             Rectangle { width: 16px; Divider { x: 7px; y: 5px; } }
-            Tool { width: 185px; icon: root.cancellable ? @image-url("icons/stop.svg") : @image-url("icons/play.svg");
+            Tool { width: 185px; icon: root.cancellable ? @image-url("../../res/icons/stop.svg") : @image-url("../../res/icons/play.svg");
                 label: root.cancellable ? S.stop : root.stages[root.goal - 1];
                 available: root.cancellable || root.can-run || (root.goal>=5 && root.editing && root.meshable);
                 hint: root.cancellable ? (root.running-step==0 ? S.cancel : S.stop_after_stage) : S.fmt(S.calculate_to,root.stages[root.goal - 1],""); hover(t) => {root.tip=t;}
@@ -490,9 +496,9 @@ export component Viewer inherits Window {
         x: root.right-side ? root.width - self.width : 0px; y: pipeline.y + pipeline.height; width: root.left-width; height: root.height - self.y - 25px;
         background: #292b2e; visible: root.sidebar; clip: true;
         Heading {
-            Tool { x: 6px; y: 0; icon: @image-url("icons/photo.svg");
+            Tool { x: 6px; y: 0; icon: @image-url("../../res/icons/photo.svg");
                 available: !root.busy; hint: S.add_photos; hover(t) => {root.import-hint=t;} activate => {root.action(7);} }
-            Tool { x: 39px; y: 0; icon: @image-url("icons/mask.svg");
+            Tool { x: 39px; y: 0; icon: @image-url("../../res/icons/mask.svg");
                 available: root.shots.length>0 && !root.busy; hint: S.add_masks; hover(t) => {root.import-hint=t;} active: root.mask-menu; activate => {root.mask-menu=!root.mask-menu;} }
         }
         if root.hint-visible && root.import-hint!="" && !root.busy && root.dialog==0: Rectangle {
@@ -507,7 +513,7 @@ export component Viewer inherits Window {
             for item[i] in root.layers: Rectangle {
                 y: i*25px; width: treeview.width; height: 25px;
                 background: !root.photo && root.group < 0 && root.layer == i ? #3a5065 : model-hit.has-hover ? #35373b : transparent;
-                Image { x: 24px; y: 5px; width: 16px; height: 16px; source: item.label == S.model || item.label == S.model + " · GLB" ? @image-url("icons/cube.svg") : @image-url("icons/points.svg"); }
+                Image { x: 24px; y: 5px; width: 16px; height: 16px; source: item.label == S.model || item.label == S.model + " · GLB" ? @image-url("../../res/icons/cube.svg") : @image-url("../../res/icons/points.svg"); }
                 Label { x: 46px; width: parent.width - 133px; text: item.label; }
                 Label { x: parent.width - 86px; width: 73px; font-size: 12px; horizontal-alignment: right; text: item.value; color: #b2b5ba; }
                 model-hit := TouchArea { enabled: !root.busy; clicked => { root.pick-layer(i); } }
@@ -517,7 +523,7 @@ export component Viewer inherits Window {
                 background: ((row.shot < 0 && root.group == row.group) || (row.shot >= 0 && root.photo && root.group < 0 && root.current == row.shot)) ? #3a5065 : row-hit.has-hover ? #36393d : transparent;
                 if row.shot < 0: Label { x: 6px; width: 16px; font-size: 16px; horizontal-alignment: center; text: row.expanded ? "−" : "+"; }
                 Image { x: row.shot < 0 ? 24px : 44px; y: 5px; width: 16px; height: 16px;
-                    source: row.shot < 0 ? @image-url("icons/camera.svg") : @image-url("icons/photo.svg"); colorize: row.shot < 0 ? #c3c8cf : #93999f; }
+                    source: row.shot < 0 ? @image-url("../../res/icons/camera.svg") : @image-url("../../res/icons/photo.svg"); colorize: row.shot < 0 ? #c3c8cf : #93999f; }
                 Label { x: row.shot < 0 ? 46px : 66px; width: parent.width - self.x - 44px; text: row.label; }
                 if row.shot < 0: Label { x: parent.width - 43px; width: 30px; horizontal-alignment: right; text: row.count; color: #b2b5ba; }
                 row-hit := TouchArea { clicked => { if row.shot < 0 {root.select-camera(row.group,self.mouse-x < 24px);} else {root.select-shot(row.shot);} } }
@@ -558,11 +564,11 @@ export component Viewer inherits Window {
             Label { x: 174px; width: parent.width - (root.photo ? 362px : 250px); color: #b5b8bd; font-size: 12px;
                 text: root.photo ? root.shots[root.current].filename : root.model-info; }
             if root.photo: Rectangle { x: parent.width - 180px; y: 1px; width: 96px; height: 28px;
-                Tool { x: 0; icon: @image-url("icons/mask-hide.svg"); hint: S.mask_hide; active: root.tool == 4; available: !root.busy;
+                Tool { x: 0; icon: @image-url("../../res/icons/mask-hide.svg"); hint: S.mask_hide; active: root.tool == 4; available: !root.busy;
                     hover(t) => {root.tip=t;} activate => {root.action(31);} }
-                Tool { x: 32px; icon: @image-url("icons/mask-show.svg"); hint: S.mask_show; active: root.tool == 5; available: !root.busy;
+                Tool { x: 32px; icon: @image-url("../../res/icons/mask-show.svg"); hint: S.mask_show; active: root.tool == 5; available: !root.busy;
                     hover(t) => {root.tip=t;} activate => {root.action(32);} }
-                Tool { x: 64px; icon: @image-url("icons/undo.svg"); hint: S.mask_undo; available: !root.busy;
+                Tool { x: 64px; icon: @image-url("../../res/icons/undo.svg"); hint: S.mask_undo; available: !root.busy;
                     hover(t) => {root.tip=t;} activate => {root.action(33);} }
             }
             Label { width: 60px; x: parent.width - 72px; horizontal-alignment: right; text: root.populated ? round(root.zoom*100) + "%" : ""; color: #b5b8bd; font-size: 12px; }
@@ -769,7 +775,7 @@ export component Viewer inherits Window {
             Rectangle {
                 y: 0; height: 32px; background: #303235;
                 Label { x: 12px; text: S.shots + "  ·  " + root.shots.length; font-weight: 600; }
-                Tool { x: 127px; y: 2px; width: 84px; icon: @image-url("icons/mask.svg"); label: S.masks;
+                Tool { x: 127px; y: 2px; width: 84px; icon: @image-url("../../res/icons/mask.svg"); label: S.masks;
                     active: root.masks; available: root.has-masks; hint: S.masks_preview; hover(t) => { root.tip=t; }
                     activate => { root.masks = !root.masks; } }
                 Label { x: 226px; width: parent.width - 316px; font-size: 12px; color: #bcbfc4;
@@ -806,7 +812,7 @@ export component Viewer inherits Window {
                         width: 40px; height: 21px; background: #171a1e; border-radius: 4px;
                         border-width: 1px; border-color: #bfc5cb;
                         Mark { x: 3px; y: 3px; shot: shot; }
-                        Image { x: 21px; y: 3px; width: 15px; height: 15px; source: @image-url("icons/camera.svg");
+                        Image { x: 21px; y: 3px; width: 15px; height: 15px; source: @image-url("../../res/icons/camera.svg");
                             colorize: shot.pose==1 ? #80c99e : shot.pose==-1 ? #f18680 : shot.pose==2 ? #ffc06a : #c3c7cd; }
                         TouchArea {
                             x: 0; width: 20px;
@@ -891,7 +897,7 @@ export component Viewer inherits Window {
                 background: choose-mode.pressed ? #374e64 : choose-mode.has-hover ? #394858 : #34373c;
                 border-radius: 6px; border-width: 1px; border-color: choose-mode.has-hover ? #98c8f5 : #51565d;
                 Image { y: 16px; width: 84px; height: 84px;
-                    source: [@image-url("icons/scan-object.svg"),@image-url("icons/scan-table.svg"),@image-url("icons/scan-scene.svg")][i]; }
+                    source: [@image-url("../../res/icons/scan-object.svg"),@image-url("../../res/icons/scan-table.svg"),@image-url("../../res/icons/scan-scene.svg")][i]; }
                 Text { y: 103px; height: 42px; width: 116px; text: title; wrap: word-wrap; font-size: 14px;
                     horizontal-alignment: center; vertical-alignment: center; color: #edf0f4; }
                 choose-mode := TouchArea { clicked => {root.action(40+i);} }
@@ -911,33 +917,32 @@ export component Viewer inherits Window {
         }
     }
     if root.dialog==6 && root.quality-step==1: ParamWindow {
-        title: S.params_matching; box-height: 382px;
+        title: S.params_matching; box-height: 382px + root.match-rows;
         accept => { root.dialog = 0; root.quality-ok(); }
         reject => { root.dialog = 0; root.quality-cancel(); }
         SectionTitle { y: 0px; text: S.general; }
         Rectangle {
-            y: 22px; height: 148px; border-width: 1px; border-color: #36393e; border-radius: 3px; z: 2;
+            y: 22px; height: 148px + root.match-rows; border-width: 1px; border-color: #36393e; border-radius: 3px; z: 2;
             Label { x: 12px; y: 9px; height: 28px; width: 202px; text: S.photo_side + ":"; }
             Label { x: 12px; y: 43px; height: 28px; width: 202px; text: S.max_features + ":"; }
-            if root.project-mode==0: Label { x: 12px; y: 77px; height: 28px; width: 202px; text: S.pair_selection + ":"; }
-            if root.project-mode==1: Label { x: 12px; y: 77px; height: 28px; width: 202px; text: S.table_solver + ":"; }
-            if root.project-mode==2: Label { x: 12px; y: 77px; height: 28px; width: 202px; text: S.pair_window + ":"; }
-            Label { x: 12px; y: 111px; height: 28px; width: 202px; text: S.lens_calibration + ":"; }
-            DropDown { id: "q-photo-side"; x: 216px; y: 9px; width: 214px;
+            Label { x: 12px; y: 77px; height: 28px; width: 202px; text: S.pair_selection + ":"; }
+            if root.q-pair-mode==1: Label { x: 12px; y: 111px; height: 28px; width: 202px; text: S.pair_neighbours + ":"; }
+            if root.project-mode==1: Label { x: 12px; y: 111px + root.pair-rows; height: 28px; width: 202px; text: S.table_solver + ":"; }
+            Label { x: 12px; y: 111px + root.match-rows; height: 28px; width: 202px; text: S.lens_calibration + ":"; }
+            DropDown { id: "q-photo-side"; z: 4; x: 216px; y: 9px; width: 214px;
                 items: [S.fmt(S.pixels,"1200",""),S.fmt(S.pixels,"1600",""),S.fmt(S.default_option,S.fmt(S.pixels,"2400",""),""),S.fmt(S.pixels,"3200",""),S.fmt(S.pixels,"4800","")]; current <=> root.q-photo-side; }
             Entry { x: 216px; y: 43px; width: 214px; height: 28px; value <=> root.q-max-features; }
-            if root.project-mode==0: DropDown { id: "q-pair-mode0"; x: 216px; y: 77px; width: 214px;
+            DropDown { id: "q-pair-mode"; z: 3; x: 216px; y: 77px; width: 214px;
                 items: [S.pairs_auto,S.pairs_sequential,S.pairs_all]; current <=> root.q-pair-mode; }
-            if root.project-mode==1: DropDown { id: "q-table-solver1"; x: 216px; y: 77px; width: 214px;
+            if root.q-pair-mode==1: Entry { x: 216px; y: 111px; width: 214px; height: 28px; value <=> root.q-pair-neighbours; }
+            if root.project-mode==1: DropDown { id: "q-table-solver1"; z: 2; x: 216px; y: 111px + root.pair-rows; width: 214px;
                 items: [S.solver_auto,S.solver_free,S.solver_fixed]; current <=> root.q-table-solver; }
-            if root.project-mode==2: DropDown { id: "q-pair-mode2"; x: 216px; y: 77px; width: 214px;
-                items: [S.window_auto,S.window_wide,S.pairs_all]; current <=> root.q-pair-mode; }
-            DropDown { id: "q-lens"; x: 216px; y: 111px; width: 214px;
+            DropDown { id: "q-lens"; x: 216px; y: 111px + root.match-rows; width: 214px;
                 items: [S.no,S.lens_focal,S.fmt(S.default_option,S.lens_full,"")]; current <=> root.q-lens; }
         }
-        SectionTitle { y: 180px; text: S.advanced; }
+        SectionTitle { y: 180px + root.match-rows; text: S.advanced; }
         Rectangle {
-            y: 202px; height: 80px; border-width: 1px; border-color: #36393e; border-radius: 3px; z: 1;
+            y: 202px + root.match-rows; height: 80px; border-width: 1px; border-color: #36393e; border-radius: 3px; z: 1;
             Label { x: 12px; y: 9px; height: 28px; width: 202px; text: S.match_ratio + ":"; }
             CheckOption { x: 12px; y: 45px; width: 416px; label: S.guided_search; checked <=> root.q-guided; }
             Entry { x: 216px; y: 9px; width: 214px; height: 28px; value <=> root.q-match-ratio; }
@@ -986,7 +991,7 @@ export component Viewer inherits Window {
         }
     }
     if root.dialog==6 && root.quality-step==5: ParamWindow {
-        title: S.params_mesh; box-height: 484px;
+        title: S.params_mesh; box-height: 518px;
         accept => { root.dialog = 0; root.quality-ok(); }
         reject => { root.dialog = 0; root.quality-cancel(); }
         SectionTitle { y: 0px; text: S.general; }
@@ -997,22 +1002,23 @@ export component Viewer inherits Window {
             Label { x: 12px; y: 77px; height: 28px; width: 202px; text: S.max_faces + ":"; }
             Label { x: 12px; y: 111px; height: 28px; width: 202px; text: S.photo_refine + ":"; }
             Label { x: 12px; y: 145px; height: 28px; width: 202px; text: S.refine_side + ":"; }
-            DropDown { id: "q-mesh"; x: 216px; y: 9px; width: 214px;
+            DropDown { id: "q-mesh"; z: 3; x: 216px; y: 9px; width: 214px;
                 items: [S.fmt(S.default_option,S.mesh_poisson,""),S.mesh_adaptive,S.mesh_relief,S.mesh_tsdf,S.fast]; current <=> root.q-mesh; }
             Entry { x: 216px; y: 43px; width: 214px; height: 28px; value <=> root.q-mesh-cell; }
             Entry { x: 216px; y: 77px; width: 214px; height: 28px; value <=> root.q-max-faces; }
-            DropDown { id: "q-refine"; x: 216px; y: 111px; width: 214px;
+            DropDown { id: "q-refine"; z: 2; x: 216px; y: 111px; width: 214px;
                 items: [S.no,S.fmt(S.default_option,S.refine_move,""),S.refine_split]; current <=> root.q-refine; }
             DropDown { id: "q-refine-side"; x: 216px; y: 145px; width: 214px;
                 items: [S.fmt(S.pixels,"1024",""),S.fmt(S.default_option,S.fmt(S.pixels,"2048",""),""),S.fmt(S.pixels,"3072",""),S.fmt(S.pixels,"4096","")]; current <=> root.q-refine-side; }
         }
         SectionTitle { y: 214px; text: S.advanced; }
         Rectangle {
-            y: 236px; height: 148px; border-width: 1px; border-color: #36393e; border-radius: 3px; z: 1;
+            y: 236px; height: 182px; border-width: 1px; border-color: #36393e; border-radius: 3px; z: 1;
             Label { x: 12px; y: 9px; height: 28px; width: 202px; text: S.close_holes + ":"; }
             Label { x: 12px; y: 43px; height: 28px; width: 202px; text: S.smooth_passes + ":"; }
             Label { x: 12px; y: 77px; height: 28px; width: 202px; text: S.min_faces + ":"; }
             CheckOption { x: 12px; y: 113px; width: 416px; label: S.photo_colors; checked <=> root.q-photo-colors; }
+            CheckOption { x: 12px; y: 147px; width: 416px; label: S.subject_only; checked <=> root.q-subject; }
             DropDown { id: "q-holes"; x: 216px; y: 9px; width: 214px;
                 items: [S.no,S.holes_small,S.holes_all]; current <=> root.q-holes; }
             Entry { x: 216px; y: 43px; width: 214px; height: 28px; value <=> root.q-smooth; }

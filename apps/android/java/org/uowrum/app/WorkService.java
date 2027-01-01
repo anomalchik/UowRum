@@ -31,17 +31,23 @@ public final class WorkService extends Service {
     static void start(Context c,Project p,boolean fresh) {
         c.startForegroundService(new Intent(c,WorkService.class).putExtra("project",p.id).putExtra("fresh",fresh));
     }
+    static void mask(Context c,Project p,boolean neural) {
+        c.startForegroundService(new Intent(c,WorkService.class).putExtra("project",p.id).putExtra("masks",neural?1:2));
+    }
 
     @Override public int onStartCommand(Intent intent,int flags,int id) {
         getSystemService(NotificationManager.class).createNotificationChannel(
             new NotificationChannel(CHANNEL,Text.get(this,"processing"),NotificationManager.IMPORTANCE_LOW));
+        Core.models(new File(getFilesDir(),"models").getPath());
         if (lock==null) project=Project.find(this,intent.getStringExtra("project"));
         startForeground(1,notification(),ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         if (lock==null) {
             if (project==null) { stopSelf();return START_NOT_STICKY; }
             lock=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"uowrum:work");
             lock.acquire();
-            Core.start(project.photos().getPath(),project.work().getPath(),getCacheDir().getPath(),intent.getBooleanExtra("fresh",false),project.table,project.excluded.toArray(new String[0]));
+            int masks=intent.getIntExtra("masks",0);
+            if (masks>0) Core.mask(project.photos().getPath(),project.work().getPath(),getCacheDir().getPath(),project.mode,project.excluded.toArray(new String[0]),masks==1,project.masks().getPath());
+            else Core.start(project.photos().getPath(),project.work().getPath(),getCacheDir().getPath(),intent.getBooleanExtra("fresh",false),project.mode,project.excluded.toArray(new String[0]));
             handler.post(this::watch);
         }
         return START_NOT_STICKY;
@@ -50,7 +56,7 @@ public final class WorkService extends Service {
     private Notification notification() {
         int stage=Core.stage();
         String text=stage==Core.READY?Text.get(this,"ready"):stage==Core.FAILED?Text.get(this,"phone_failed",Core.error()):
-            stage==Core.IDLE?Text.get(this,"processing"):Text.get(this,"stage_percent",Text.stage(this,stage),Core.percent());
+            stage==Core.MASKS?Text.get(this,"masks_percent",Core.percent()):stage==Core.IDLE?Text.get(this,"processing"):Text.get(this,"stage_percent",Text.stage(this,stage),Core.percent());
         return new Notification.Builder(this,CHANNEL).setSmallIcon(R.drawable.cube).setContentTitle("UowRum").setContentText(text)
             .setOnlyAlertOnce(true).setContentIntent(PendingIntent.getActivity(this,0,new Intent(this,ProjectActivity.class).putExtra("project",project==null?"":project.id),
                 PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT)).build();

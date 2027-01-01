@@ -1,6 +1,6 @@
 #pragma once
 #include "view.h"
-#include "locale.hpp"
+#include "../common/locale.hpp"
 #include <uowrum/io.hpp>
 #include <algorithm>
 #include <cstring>
@@ -13,7 +13,7 @@
 #include <miniz.h>
 #include "../../io/exif.hpp"
 
-namespace desktop {
+namespace app {
 using namespace ur;
 using Text=slint::SharedString;
 using Images=std::shared_ptr<Project>;

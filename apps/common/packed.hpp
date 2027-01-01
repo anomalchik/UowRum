@@ -1,7 +1,7 @@
 #pragma once
 #include "archive.hpp"
 
-namespace desktop {
+namespace app {
 // NAME.uowz: an ordinary ZIP with NAME.uow and the archives of its "cache" folder.
 inline bool isPackedProject(const fs::path& path) {
     auto ext=utf8(path.extension());

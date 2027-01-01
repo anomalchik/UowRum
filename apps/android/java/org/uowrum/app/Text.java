@@ -5,7 +5,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import org.json.JSONObject;
 
-/** Texts from strings/, shared with the desktop window. */
+/** Texts from res/strings/, shared with the desktop window. */
 final class Text {
     private static JSONObject table;
 

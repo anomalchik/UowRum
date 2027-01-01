@@ -164,7 +164,7 @@ public final class MainActivity extends Activity {
         int done=Core.seconds(work).length;
         String state=Core.busy() && Core.current(work)?Text.get(this,"processing"):
             done==Core.STAGES?Text.get(this,"ready"):done>0?Text.stage(this,done):Text.get(this,"not_built");
-        View card=Ui.tile(this,p.table?R.drawable.scan_table:R.drawable.scan_object,p.name,
+        View card=Ui.tile(this,p.table?R.drawable.scan_table:p.scene?R.drawable.scan_scene:R.drawable.scan_object,p.name,
             Text.get(this,"phone_photos",photos.size())+"   ·   "+state,() -> ProjectActivity.open(this,p));
         if (!photos.isEmpty()) {
             ImageView picture=(ImageView)((LinearLayout)card).getChildAt(0);

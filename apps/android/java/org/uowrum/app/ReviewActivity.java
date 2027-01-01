@@ -39,7 +39,8 @@ public final class ReviewActivity extends Activity {
     private Map<String,Integer> poses=new HashMap<>();
     private Badge sign;
     private TextView title;
-    private ImageView leave,ready,all,trash;
+    private ImageView leave,ready,all,trash,cover;
+    private boolean fresh,covered; // new masks wait for a decision; masks are shown
     private FrameLayout large;
     private ImageView picture;
     private TextView number;
@@ -107,7 +108,20 @@ public final class ReviewActivity extends Activity {
         leave=Ui.icon(this,R.drawable.back,Text.get(this,"close"),this::onBackPressed);
         top.addView(leave,0,new LinearLayout.LayoutParams(key,key));
         boolean camera=getIntent().getBooleanExtra("camera",false);
+        fresh=getIntent().getBooleanExtra("masks",false) && project.masks().isDirectory();
+        covered=fresh || project.masked();
+        cover=Ui.icon(this,R.drawable.mask,Text.get(this,"masks"),() -> {
+            covered=!covered;
+            small.evictAll();
+            refresh();
+            if (large.getVisibility()==View.VISIBLE) open(shown);
+        });
         ready=Ui.icon(this,R.drawable.check,Text.get(this,"ready"),() -> {
+            if (fresh) {
+                try { project.acceptMasks(); } catch (IOException e) { Toast.makeText(this,Text.get(this,"err_copy",e.getMessage()),Toast.LENGTH_LONG).show();return; }
+                fresh=false;
+                say("masks_applied");
+            }
             // Then the camera is not needed any more either.
             if (camera) setResult(RESULT_OK);
             finish();
@@ -118,7 +132,7 @@ public final class ReviewActivity extends Activity {
             refresh();
         });
         trash=Ui.icon(this,R.drawable.trash,Text.get(this,"remove"),() -> remove(new ArrayList<>(chosen)));
-        for (ImageView v:new ImageView[]{ready,all,trash}) top.addView(v,new LinearLayout.LayoutParams(key,key));
+        for (ImageView v:new ImageView[]{cover,ready,all,trash}) top.addView(v,new LinearLayout.LayoutParams(key,key));
         page.addView(top);
         GridView grid=new GridView(this);
         grid.setNumColumns(3);
@@ -194,8 +208,10 @@ public final class ReviewActivity extends Activity {
         boolean choosing=!chosen.isEmpty();
         poses=project.poses();
         if (large.getVisibility()==View.VISIBLE && shown<photos.size()) describe(sign,photos.get(shown));
-        title.setText(choosing?Text.get(this,"photos_chosen",chosen.size()):Text.get(this,"phone_photos",photos.size()));
-        leave.setImageResource(choosing?R.drawable.close:R.drawable.back);
+        cover.setVisibility(!choosing && (fresh || project.masked())?View.VISIBLE:View.GONE);
+        cover.setAlpha(covered?1:.45f);
+        title.setText(choosing?Text.get(this,"photos_chosen",chosen.size()):fresh?Text.get(this,"masks_check"):Text.get(this,"phone_photos",photos.size()));
+        leave.setImageResource(choosing?R.drawable.cross:R.drawable.back);
         leave.setContentDescription(Text.get(this,choosing?"deselect":"close"));
         ready.setVisibility(choosing?View.GONE:View.VISIBLE);
         for (ImageView v:new ImageView[]{all,trash}) v.setVisibility(choosing?View.VISIBLE:View.GONE);
@@ -224,7 +240,10 @@ public final class ReviewActivity extends Activity {
     @Override public void onBackPressed() {
         if (large.getVisibility()==View.VISIBLE) close();
         else if (!chosen.isEmpty()) { chosen.clear();refresh(); }
-        else super.onBackPressed();
+        else {
+            if (fresh) { project.discardMasks();say("masks_discarded"); }
+            super.onBackPressed();
+        }
     }
 
     private void remove(List<File> files) {
@@ -252,6 +271,36 @@ public final class ReviewActivity extends Activity {
             }).show();
     }
 
+    /** The left out parts are red, as on the desktop. */
+    private static Bitmap shade(Bitmap photo,File source,File mask) throws IOException {
+        if (!mask.exists()) return photo;
+        // The mask has the orientation of the file, the decoded photograph is upright.
+        Bitmap flat=ImageDecoder.decodeBitmap(ImageDecoder.createSource(mask),(decoder,info,from) -> {
+            decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+            decoder.setTargetSampleSize(Math.max(1,Math.max(info.getSize().getWidth(),info.getSize().getHeight())/Math.max(photo.getWidth(),photo.getHeight())));
+        });
+        int orientation=new ExifInterface(source).getAttributeInt(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_NORMAL);
+        android.graphics.Matrix turn=new android.graphics.Matrix();
+        if (orientation==ExifInterface.ORIENTATION_ROTATE_90) turn.postRotate(90);
+        if (orientation==ExifInterface.ORIENTATION_ROTATE_180) turn.postRotate(180);
+        if (orientation==ExifInterface.ORIENTATION_ROTATE_270) turn.postRotate(270);
+        flat=Bitmap.createBitmap(flat,0,0,flat.getWidth(),flat.getHeight(),turn,true);
+        flat=Bitmap.createScaledBitmap(flat,photo.getWidth(),photo.getHeight(),true);
+        Bitmap result=photo.copy(Bitmap.Config.ARGB_8888,true);
+        int w=result.getWidth();
+        int[] a=new int[w],m=new int[w];
+        for (int y=0;y<result.getHeight();++y) {
+            result.getPixels(a,0,w,0,y,w,1);
+            flat.getPixels(m,0,w,0,y,w,1);
+            for (int x=0;x<w;++x) if ((m[x]&255)<128) {
+                int c=a[x];
+                a[x]=0xff000000|((c>>16&255)+2*225)/3<<16|((c>>8&255)+2*50)/3<<8|((c&255)+2*50)/3;
+            }
+            result.setPixels(a,0,w,0,y,w,1);
+        }
+        return result;
+    }
+
     /** side: the least size of the picture in pixels. */
     private void load(File file,ImageView v,int side) {
         String key=side+file.getName();
@@ -264,9 +313,10 @@ public final class ReviewActivity extends Activity {
             try {
                 Bitmap b=ImageDecoder.decodeBitmap(ImageDecoder.createSource(file),(decoder,info,source) ->
                     decoder.setTargetSampleSize(Math.max(1,Math.min(info.getSize().getWidth(),info.getSize().getHeight())/side)));
+                Bitmap shade=covered?shade(b,file,Project.maskIn(fresh?project.masks():project.photos(),file)):b;
                 runOnUiThread(() -> {
-                    if (side<1000) small.put(key,b);
-                    if (key.equals(v.getTag())) v.setImageBitmap(b);
+                    if (side<1000) small.put(key,shade);
+                    if (key.equals(v.getTag())) v.setImageBitmap(shade);
                 });
             } catch (IOException e) {
                 android.util.Log.w("UowRum",file.getName(),e);

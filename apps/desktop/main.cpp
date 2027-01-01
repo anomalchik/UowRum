@@ -1,6 +1,7 @@
-#include "models.hpp"
+#include "../common/models.hpp"
 #include <uowrum/segment.hpp>
 #include "dialogs.hpp"
+#include "../common/stages.hpp"
 #include "poses.hpp"
 #include <uowrum/io.hpp>
 #include <uowrum/preview.hpp>
@@ -20,7 +21,7 @@
 #endif
 namespace {
 using namespace ur;
-using namespace desktop;
+using namespace app;
 using namespace std::chrono_literals;
 using Clock=std::chrono::steady_clock;
 using Model=std::shared_ptr<PreviewMesh>;
@@ -85,24 +86,8 @@ fs::path surfaceFrom(Document& job,Images p,fs::path poses,fs::path dense,fs::pa
     // A positive stage lets the UI start reading the restored preview.
     const auto& cfg=job.runs.back();
     stage=cfg.at("stage")<5?5:6;
-    MeshOptions surface;
+    auto surface=meshOptions(cfg,std::ranges::all_of(p->views,[](auto& v){return bool(v.mask);}));
     surface.excluded=std::move(excluded);
-    const int mq=cfg.value("meshQuality",1);
-    surface.adaptive=mq==1 || mq==2;
-    surface.relief=mq==2;
-    surface.tsdf=mq==3;
-    surface.poisson=mq==4;
-    const int fine=cfg.value("meshDetail",1);
-    surface.coarseness=cfg.contains("meshCell")?cfg.at("meshCell").get<double>()/100:fine==0?1.8:fine==2?.7:1;
-    surface.refine=cfg.value("refine",0);
-    surface.holes=cfg.value("holes",1);
-    const auto limit=cfg.value("maxFaces",size_t(0));
-    if (mq==4 || limit) surface.maxFaces=limit?std::min(limit,maxMeshFaces):2500000;
-    surface.refineSide=cfg.value("refineSide",0u);
-    surface.smooth=cfg.value("smooth",3);
-    surface.denoise=surface.smooth>0 && cfg.value("denoise",true);
-    surface.photoColors=cfg.value("photoColors",true);
-    surface.minFaces=std::max<size_t>(1,cfg.value("minFaces",500u));
     surface.progress=stage.work(5);
     if (cfg.at("stage")<5) {
         reconstructMesh(*p,poses,dense,run/"mesh",surface);
@@ -137,50 +122,30 @@ fs::path reconstructProject(Document& job,Images p,fs::path run,int pause,StageP
     const bool masks=std::ranges::all_of(p->views,[](auto& v){return bool(v.mask);});
     if (!masks && std::ranges::any_of(p->views,[](auto& v){return bool(v.mask);}))
         throw std::runtime_error("Incomplete set of masks");
-    const bool table=p->mode==Mode::turntable;
     if (completed<1) {
         stage=1;
-        PairOptions pairs{cfg.value("pairWindow",5u),table};
-        const bool exhaustive=cfg.value("pairWindow",5)==0;
-        if (exhaustive) pairs.window.reset();
-        const SearchOptions search{cfg.value("maxFeatures",0u),cfg.value("photoSide",0u),cfg.value("matchRatio",84)/100.,cfg.value("guided",true)};
-        analyzeSeries(*p,pairs,masks,run/"pairs",MatchProfile::thorough,stage.work(1).range(0,.65),search);
-        AlignOptions options;
-        options.progress=stage.work(1).range(.65,1);
-        options.guideMasks=masks;
-        const int lens=cfg.value("lens",2);
-        options.refineFocal=lens==1;options.calibrate=lens==2;
-        const int ts=cfg.value("tableSolver",0);
-        if (table) options.solver=ts==1?TableSolver::free:ts==2?TableSolver::constrained:TableSolver::hybrid;
-        options.deferCloud=true;
-        alignProject(*p,run/"pairs",run/"poses",options);
-        stage.work(1)(1);
+        matchStage(*p,run,cfg,masks,stage.work(1));
         job.checkpoint(1,p,run);
     }
     if (cancel) return {};
     if (pause==1) return run;
     if (completed<2) {
         stage=2;
-        buildSparseCloud(*p,run/"poses",stage.work(2),cfg.value("sparseLimit",0u),cfg.value("sparseViews",2u));
+        sparseStage(*p,run,cfg,stage.work(2));
         job.checkpoint(2,p,run);
     }
     if (cancel) return {};
     if (pause==2) return run;
-    const bool detail=cfg.value("detail",true);
-    const bool patchmatch=cfg.value("patchmatch",true);
-    const bool shadows=cfg.value("shadows",true);
-    const StereoOptions stereo{cfg.value("depthSide",1600u),cfg.value("depthSources",8u),cfg.value("depthRounds",2),cfg.value("denseViews",3u)};
     if (completed<3) {
         stage=3;
-        reconstructDense(*p,run/"poses",run/"dense",masks,detail,false,false,patchmatch,shadows,DensePass::maps,stage.work(3),0,stereo);
+        denseStage(*p,run,cfg,masks,DensePass::maps,stage.work(3));
         job.checkpoint(3,p,run);
     }
     if (cancel) return {};
     if (pause==3) return run;
     if (completed<4) {
         stage=4;
-        reconstructDense(*p,run/"poses",run/"dense",masks,detail,false,false,patchmatch,shadows,
-                         DensePass::fusion,stage.work(4),cfg.value("denseLimit",0u),stereo);
+        denseStage(*p,run,cfg,masks,DensePass::fusion,stage.work(4));
         job.checkpoint(4,p,run);
     }
     if (cancel) return {};
@@ -348,36 +313,13 @@ int main(int argc,char** argv) try {
     };
     static const std::vector<int> photoSides{1200,1600,2400,3200,4800},depthSides{800,1200,1600,2400,3200},
         refineSides{1024,2048,3072,4096},textureSides{1024,2048,4096,8192},meshMethods{4,1,2,3,0};
-    // Values of projects made before a parameter existed.
-    auto upgrade=[](Json q,bool legacySurface) -> Json {
-        const auto fill=[&](const char* key,Json value) {if (!q.contains(key)) q[key]=std::move(value);};
-        fill("photoSide",2400);fill("pairMode",0);fill("tableSolver",0);
-        fill("lens",q.value("refineFocal",false)?1:2);
-        fill("matchRatio",84);fill("guided",true);
-        fill("sparseLimit",0);fill("sparseViews",2);
-        fill("depthSide",1600);fill("depthSources",8);fill("depthRounds",2);
-        fill("denseLimit",0);fill("denseViews",3);
-        const int detail=q.value("meshDetail",1);
-        fill("meshCell",detail==0?180:detail==2?70:100);
-        fill("refine",legacySurface?0:1);
-        fill("refineSide",q.at("refine")==2?3072:2048);
-        fill("holes",1);
-        fill("smooth",q.value("denoise",true)?3:0);
-        fill("photoColors",true);fill("minFaces",500);
-        fill("maxFaces",legacySurface?2500000:1000000);
-        fill("texture",legacySurface?2048:4096);fill("reduceGlare",false);
-        // Zero used to mean the largest allowed amount.
-        if (q.value("maxFeatures",0)==0) q["maxFeatures"]=8192;
-        if (q.at("maxFaces")==0) q["maxFaces"]=2500000;
-        return q;
-    };
     auto readQuality=[&]() -> Json {
         const auto number=[&](const Text& text,size_t low,size_t high,size_t fallback) {
             return std::clamp(parseLimit(text,fallback),low,high);
         };
         const auto item=[](const std::vector<int>& values,int index) {return values[std::clamp(index,0,int(values.size())-1)];};
         return {{"photoSide",item(photoSides,ui->get_q_photo_side())},{"maxFeatures",number(ui->get_q_max_features(),500,8192,8192)},
-                {"pairMode",ui->get_q_pair_mode()},{"tableSolver",ui->get_q_table_solver()},{"lens",ui->get_q_lens()},
+                {"pairMode",ui->get_q_pair_mode()},{"pairNeighbours",number(ui->get_q_pair_neighbours(),1,100,5)},{"tableSolver",ui->get_q_table_solver()},{"lens",ui->get_q_lens()},
                 {"matchRatio",number(ui->get_q_match_ratio(),50,95,84)},{"guided",ui->get_q_guided()},
                 {"sparseLimit",parseLimit(ui->get_q_sparse_limit(),0)},{"sparseViews",number(ui->get_q_sparse_views(),2,10,2)},
                 {"depthSide",item(depthSides,ui->get_q_depth_side())},{"depthSources",number(ui->get_q_depth_sources(),2,8,8)},
@@ -386,20 +328,20 @@ int main(int argc,char** argv) try {
                 {"mesh",item(meshMethods,ui->get_q_mesh())},{"meshCell",number(ui->get_q_mesh_cell(),50,400,100)},
                 {"refine",ui->get_q_refine()},{"refineSide",item(refineSides,ui->get_q_refine_side())},
                 {"holes",ui->get_q_holes()},{"smooth",number(ui->get_q_smooth(),0,20,3)},
-                {"maxFaces",number(ui->get_q_max_faces(),1000,maxMeshFaces,1000000)},
-                {"minFaces",std::max<size_t>(1,parseLimit(ui->get_q_min_faces(),500))},{"photoColors",ui->get_q_photo_colors()},
+                {"maxFaces",number(ui->get_q_max_faces(),1000,maxMeshFaces,2500000)},
+                {"minFaces",std::max<size_t>(1,parseLimit(ui->get_q_min_faces(),500))},{"photoColors",ui->get_q_photo_colors()},{"subject",ui->get_q_subject()},
                 {"texture",item(textureSides,ui->get_q_texture())},{"reduceGlare",ui->get_q_reduce_glare()}};
     };
     auto applyQuality=[&](const Json& saved) {
         // Projects saved before these options existed keep their finished surfaces.
-        const auto q=upgrade(saved,saved.contains("mesh") && !saved.contains("refine"));
+        const auto q=upgradeQuality(saved,saved.contains("mesh") && !saved.contains("refine"),project?project->mode:Mode::object);
         const auto number=[&](const char* key) {return Text(std::to_string(q.at(key).get<size_t>()));};
         const auto position=[&](const std::vector<int>& values,const char* key) {
             const int value=q.at(key);
             return int(std::ranges::min_element(values,{},[&](int v){return std::abs(v-value);})-values.begin());
         };
         ui->set_q_photo_side(position(photoSides,"photoSide"));ui->set_q_max_features(number("maxFeatures"));
-        ui->set_q_pair_mode(q.at("pairMode"));ui->set_q_table_solver(q.at("tableSolver"));ui->set_q_lens(q.at("lens"));
+        ui->set_q_pair_mode(q.at("pairMode"));ui->set_q_pair_neighbours(number("pairNeighbours"));ui->set_q_table_solver(q.at("tableSolver"));ui->set_q_lens(q.at("lens"));
         ui->set_q_match_ratio(number("matchRatio"));ui->set_q_guided(q.at("guided"));
         ui->set_q_sparse_limit(number("sparseLimit"));ui->set_q_sparse_views(number("sparseViews"));
         ui->set_q_depth_side(position(depthSides,"depthSide"));ui->set_q_depth_sources(number("depthSources"));
@@ -410,45 +352,11 @@ int main(int argc,char** argv) try {
         ui->set_q_mesh_cell(number("meshCell"));ui->set_q_refine(q.at("refine"));
         ui->set_q_refine_side(position(refineSides,"refineSide"));ui->set_q_holes(q.at("holes"));
         ui->set_q_smooth(number("smooth"));ui->set_q_max_faces(number("maxFaces"));ui->set_q_min_faces(number("minFaces"));
-        ui->set_q_photo_colors(q.at("photoColors"));
+        ui->set_q_photo_colors(q.at("photoColors"));ui->set_q_subject(q.at("subject"));
         ui->set_q_texture(position(textureSides,"texture"));ui->set_q_reduce_glare(q.at("reduceGlare"));
     };
-    static const std::vector<std::pair<int,const char*>> parameterStages{
-        {1,"pairWindow"},{1,"photoSide"},{1,"maxFeatures"},{1,"tableSolver"},{1,"lens"},{1,"matchRatio"},{1,"guided"},
-        {2,"sparseLimit"},{2,"sparseViews"},{3,"depthSide"},{3,"depthSources"},{3,"depthRounds"},{4,"denseLimit"},{4,"denseViews"},
-        {5,"meshQuality"},{5,"meshCell"},{5,"refine"},{5,"refineSide"},{5,"holes"},{5,"smooth"},{5,"maxFaces"},{5,"photoColors"},{5,"minFaces"},
-        {6,"texture"},{6,"reduceGlare"}};
-    auto runParameters=[&](const Json& q,size_t count) -> Json {
-        const int pairs=q.at("pairMode");
-        int window=2;
-        if (project->mode==Mode::object) window=pairs==2?0:pairs==1?5:count<=100?0:5;
-        else if (project->mode==Mode::environment) window=pairs==2?0:pairs==1?20:count<=100?0:10;
-        Json result{{"pairWindow",window},{"pairing",2},{"meshQuality",q.at("mesh")}};
-        for (auto [step,key]:parameterStages) if (!result.contains(key)) result[key]=q.at(key);
-        return result;
-    };
     // Completed stages of a run that still match the chosen parameters.
-    auto usable=[&](const Json& run) -> int {
-        const int completed=run.value("stage",0);
-        if (doc.quality.empty()) return completed;
-        const auto wanted=runParameters(readQuality(),run.at("inputs").size());
-        // Older runs may lack the newer parameters.
-        auto made=upgrade(run,!run.contains("refine"));
-        if (!made.contains("pairWindow")) made["pairWindow"]=5;
-        if (!made.contains("meshQuality")) made["meshQuality"]=1;
-        for (auto [step,key]:parameterStages) {
-            if (step>completed) break;
-            if (run.contains("source") && step<5) continue;
-            // The automatic choice used to compare neighbours only; keep results made that way.
-            if (std::string_view(key)=="pairWindow" && !run.contains("pairing") && doc.quality.value("pairMode",0)==0) continue;
-            if (made.at(key)!=wanted.at(key)) return step-1;
-        }
-        return completed;
-    };
-    auto updateRun=[&](Json& run,const Json& wanted) {
-        for (auto [step,key]:parameterStages)
-            if (step>run.at("stage").get<int>() && !(run.contains("source") && step<5)) run[key]=wanted.at(key);
-    };
+    auto usable=[&](const Json& run) { return usableStages(run,doc.quality,readQuality(),project->mode); };
     bool refreshSteps=false;
     ui->on_quality_ok([&]{
         doc.quality=readQuality();
@@ -583,7 +491,7 @@ int main(int argc,char** argv) try {
         snapshotJob();
         auto inputs=job.ids(selected);
         const auto q=readQuality();
-        const auto wanted=runParameters(q,inputs.size());
+        const auto wanted=runParameters(q,project->mode,inputs.size());
         bool resume=false;
         int parent=-1,kept=0;
         if ((doc.managed() || doc.draft()) && !job.runs.empty()) {
@@ -774,7 +682,7 @@ int main(int argc,char** argv) try {
             if (parent>=0) run["parent"]=job.runs[parent].at("id");
             job.runs.push_back(std::move(run));
         }
-        updateRun(job.runs.back(),runParameters(readQuality(),source.input->views.size()));
+        updateRun(job.runs.back(),runParameters(readQuality(),project->mode,source.input->views.size()));
         if (parent>=0) job.runs.back()["stage"]=5;
         ui->set_busy(true);ui->set_tool(0);
         build=std::async(std::launch::async,surfaceFrom,std::ref(job),source.input,source.poses,source.dense,output,

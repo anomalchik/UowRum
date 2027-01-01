@@ -17,7 +17,7 @@
 #include <unistd.h>
 #endif
 
-namespace desktop {
+namespace app {
 using namespace ur;
 struct NetworkFile {
     const char* name;

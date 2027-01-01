@@ -1,6 +1,6 @@
 #include "../apps/desktop/model.hpp"
 #include <iostream>
-using namespace desktop;
+using namespace app;
 static void require(bool ok) {if(!ok) throw std::runtime_error("document check failed");}
 int main(int argc,char**) try {
     PreviewMesh mesh;

@@ -6,7 +6,7 @@
 #include <cstdlib>
 #include <fstream>
 
-namespace desktop {
+namespace app {
 struct Projection {
     float x[3],y[3],z[3];
     Projection(float yaw,float pitch) {

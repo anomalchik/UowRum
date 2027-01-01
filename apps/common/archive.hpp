@@ -11,7 +11,7 @@
 #include <memory>
 #include <array>
 
-namespace desktop {
+namespace app {
 using namespace ur;
 using Json=nlohmann::json;
 inline std::string serial() {
