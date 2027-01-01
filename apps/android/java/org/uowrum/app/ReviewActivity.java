@@ -17,19 +17,25 @@ import android.widget.GridView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Photographs of the project: look at them, remove the bad ones, take more. */
+/** Photographs of the project: look at them, remove the bad ones, take more. A long press starts a choice of several. */
 public final class ReviewActivity extends Activity {
     private final ExecutorService loader=Executors.newFixedThreadPool(3);
     private final LruCache<String,Bitmap> small=new LruCache<>(200);
     private Project project;
     private List<File> photos;
+    private final Set<File> chosen=new HashSet<>();
     private TextView title;
+    private ImageView leave,more,ready,all,trash;
     private FrameLayout large;
     private ImageView picture;
     private TextView number;
@@ -40,17 +46,37 @@ public final class ReviewActivity extends Activity {
         @Override public Object getItem(int i) { return photos.get(i); }
         @Override public long getItemId(int i) { return i; }
         @Override public View getView(int i,View old,ViewGroup parent) {
-            ImageView v=old==null?new ImageView(ReviewActivity.this):(ImageView)old;
-            if (old==null) {
-                v.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                v.setBackgroundColor(Ui.CARD);
-                // The grid measures the first cell before it knows its own width.
-                v.setLayoutParams(new GridView.LayoutParams(-1,getResources().getDisplayMetrics().widthPixels*4/9));
-            }
-            load(photos.get(i),v,300);
-            return v;
+            Cell cell=old==null?new Cell():(Cell)old;
+            load(photos.get(i),cell.image,300);
+            cell.choose(!chosen.isEmpty(),chosen.contains(photos.get(i)));
+            return cell;
         }
     };
+
+    private final class Cell extends FrameLayout {
+        final ImageView image=new ImageView(ReviewActivity.this),mark=new ImageView(ReviewActivity.this);
+        Cell() {
+            super(ReviewActivity.this);
+            image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            image.setBackgroundColor(Ui.CARD);
+            addView(image,new LayoutParams(-1,-1));
+            int size=Ui.px(getContext(),24),gap=Ui.px(getContext(),6),thin=Ui.px(getContext(),4);
+            mark.setPadding(thin,thin,thin,thin);
+            LayoutParams p=new LayoutParams(size,size,Gravity.TOP|Gravity.END);
+            p.setMargins(gap,gap,gap,gap);
+            addView(mark,p);
+            // The grid measures the first cell before it knows its own width.
+            setLayoutParams(new GridView.LayoutParams(-1,getResources().getDisplayMetrics().widthPixels*4/9));
+        }
+        void choose(boolean choosing,boolean on) {
+            mark.setVisibility(choosing?View.VISIBLE:View.GONE);
+            mark.setBackground(Ui.plate(getContext(),on?Ui.ACCENT:0x80000000,12));
+            mark.setImageResource(on?R.drawable.check:0);
+            image.setScaleX(on?.86f:1);
+            image.setScaleY(on?.86f:1);
+            setActivated(on);
+        }
+    }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -62,27 +88,38 @@ public final class ReviewActivity extends Activity {
         root.setFitsSystemWindows(true);
         LinearLayout page=Ui.column(this);
         title=Ui.text(this,"",20,Ui.TEXT);
-        page.addView(Ui.bar(this,title,true));
-        int gap=Ui.px(this,3),edge=Ui.px(this,16);
+        LinearLayout top=Ui.bar(this,title,false);
+        int gap=Ui.px(this,3),key=Ui.px(this,48);
+        top.setPadding(Ui.px(this,4),0,Ui.px(this,4),0);
+        leave=Ui.icon(this,R.drawable.back,Text.get(this,"close"),this::onBackPressed);
+        top.addView(leave,0,new LinearLayout.LayoutParams(key,key));
+        boolean camera=getIntent().getBooleanExtra("camera",false);
+        more=Ui.icon(this,R.drawable.camera,Text.get(this,"shoot_more"),() -> {
+            // The camera may be waiting behind this screen.
+            if (!camera) startActivity(new Intent(this,CaptureActivity.class).putExtra("project",project.id));
+            finish();
+        });
+        ready=Ui.icon(this,R.drawable.check,Text.get(this,"ready"),() -> {
+            // Then the camera is not needed any more either.
+            if (camera) setResult(RESULT_OK);
+            finish();
+        });
+        all=Ui.icon(this,R.drawable.select_all,Text.get(this,"select_all"),() -> {
+            if (chosen.size()==photos.size()) chosen.clear();
+            else chosen.addAll(photos);
+            refresh();
+        });
+        trash=Ui.icon(this,R.drawable.trash,Text.get(this,"remove"),() -> remove(new ArrayList<>(chosen)));
+        for (ImageView v:new ImageView[]{more,ready,all,trash}) top.addView(v,new LinearLayout.LayoutParams(key,key));
+        page.addView(top);
         GridView grid=new GridView(this);
         grid.setNumColumns(3);
         grid.setHorizontalSpacing(gap);
         grid.setVerticalSpacing(gap);
         grid.setAdapter(adapter);
-        grid.setOnItemClickListener((parent,v,i,id) -> open(i));
+        grid.setOnItemClickListener((parent,v,i,id) -> { if (chosen.isEmpty()) open(i);else toggle(i); });
+        grid.setOnItemLongClickListener((parent,v,i,id) -> { toggle(i);return true; });
         page.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
-        LinearLayout actions=new LinearLayout(this);
-        actions.setPadding(edge,edge,edge,edge);
-        LinearLayout.LayoutParams half=new LinearLayout.LayoutParams(0,-2,1),other=new LinearLayout.LayoutParams(0,-2,1);
-        other.leftMargin=edge;
-        boolean camera=getIntent().getBooleanExtra("camera",false);
-        actions.addView(Ui.button(this,Text.get(this,"shoot_more"),camera?Ui.PRIMARY:Ui.CARD,() -> {
-            // The camera may be waiting behind this screen.
-            if (!camera) startActivity(new Intent(this,CaptureActivity.class).putExtra("project",project.id));
-            finish();
-        }),half);
-        if (!camera) actions.addView(Ui.button(this,Text.get(this,"ready"),Ui.PRIMARY,this::finish),other);
-        page.addView(actions);
         root.addView(page);
 
         large=new FrameLayout(this);
@@ -106,15 +143,26 @@ public final class ReviewActivity extends Activity {
         int side=Ui.px(this,48);
         bar.addView(Ui.icon(this,R.drawable.back,Text.get(this,"close"),this::close),new LinearLayout.LayoutParams(side,side));
         bar.addView(number,new LinearLayout.LayoutParams(0,-2,1));
-        bar.addView(Ui.icon(this,R.drawable.trash,Text.get(this,"remove"),this::remove),new LinearLayout.LayoutParams(side,side));
+        bar.addView(Ui.icon(this,R.drawable.trash,Text.get(this,"remove"),() -> remove(List.of(photos.get(shown)))),new LinearLayout.LayoutParams(side,side));
         large.addView(bar,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
         root.addView(large);
         setContentView(root);
         refresh();
     }
 
+    private void toggle(int i) {
+        File f=photos.get(i);
+        if (!chosen.remove(f)) chosen.add(f);
+        refresh();
+    }
+
     private void refresh() {
-        title.setText(Text.get(this,"phone_photos",photos.size()));
+        boolean choosing=!chosen.isEmpty();
+        title.setText(choosing?Text.get(this,"photos_chosen",chosen.size()):Text.get(this,"phone_photos",photos.size()));
+        leave.setImageResource(choosing?R.drawable.close:R.drawable.back);
+        leave.setContentDescription(Text.get(this,choosing?"deselect":"close"));
+        for (ImageView v:new ImageView[]{more,ready}) v.setVisibility(choosing?View.GONE:View.VISIBLE);
+        for (ImageView v:new ImageView[]{all,trash}) v.setVisibility(choosing?View.VISIBLE:View.GONE);
         adapter.notifyDataSetChanged();
     }
 
@@ -138,20 +186,28 @@ public final class ReviewActivity extends Activity {
     private void close() { large.setVisibility(View.GONE); }
     @Override public void onBackPressed() {
         if (large.getVisibility()==View.VISIBLE) close();
+        else if (!chosen.isEmpty()) { chosen.clear();refresh(); }
         else super.onBackPressed();
     }
 
-    private void remove() {
-        File file=photos.get(shown);
-        new AlertDialog.Builder(this).setMessage(Text.get(this,"delete_photo"))
+    private void remove(List<File> files) {
+        if (Core.busy() && Core.current(project.work().getPath())) {
+            Toast.makeText(this,Text.get(this,"photos_busy"),Toast.LENGTH_LONG).show();
+            return;
+        }
+        new AlertDialog.Builder(this).setMessage(files.size()==1?Text.get(this,"delete_photo"):Text.get(this,"delete_photos",files.size()))
             .setNegativeButton(Text.get(this,"cancel"),null)
             .setPositiveButton(Text.get(this,"remove"),(d,w) -> {
                 if (Core.busy() && Core.current(project.work().getPath())) return;
-                String name=file.getName();
-                new File(file.getParentFile(),name.substring(0,name.lastIndexOf('.'))+"_msk.png").delete();
-                file.delete();
+                for (File file:files) {
+                    String name=file.getName();
+                    new File(file.getParentFile(),name.substring(0,name.lastIndexOf('.'))+"_msk.png").delete();
+                    file.delete();
+                }
+                chosen.clear();
                 photos=project.list();
                 refresh();
+                if (large.getVisibility()!=View.VISIBLE) return;
                 if (photos.isEmpty()) close();
                 else open(Math.min(shown,photos.size()-1));
             }).show();

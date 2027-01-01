@@ -222,8 +222,9 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         if (closing || count==0) return;
         if (running) { running=false;paused=true;show(); }
         peeking=true;
-        startActivity(new Intent(this,ReviewActivity.class).putExtra("project",project.id).putExtra("camera",true));
+        startActivityForResult(new Intent(this,ReviewActivity.class).putExtra("project",project.id).putExtra("camera",true),1);
     }
+    @Override protected void onActivityResult(int request,int result,Intent data) { if (result==RESULT_OK) complete(); }
 
     private void thumbnail(File photo) {
         int number=++pictures;
@@ -296,7 +297,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
 
     @Override protected void onResume() { super.onResume();resumeCamera(); }
     private void resumeCamera() {
-        if (project==null || checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED) return;
+        if (project==null || closing || checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED) return;
         thread=new HandlerThread("camera");
         thread.start();
         background=new Handler(thread.getLooper());
