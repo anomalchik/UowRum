@@ -95,7 +95,8 @@ public final class ProjectActivity extends Activity {
     private void menu(View anchor) {
         PopupMenu menu=new PopupMenu(this,anchor);
         boolean free=!working() && copying==null;
-        if (free) {
+        // An empty project has the same choices as large tiles.
+        if (free && sources.getVisibility()!=View.VISIBLE) {
             menu.getMenu().add(Text.get(this,"import_photos")).setOnMenuItemClickListener(i -> { pick();return true; });
             menu.getMenu().add(Text.get(this,"shoot")).setOnMenuItemClickListener(i -> { shoot();return true; });
         }
