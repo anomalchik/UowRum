@@ -26,7 +26,13 @@ if (Test-Path $out) { Remove-Item $out -Recurse -Force }
 New-Item "$out\assets","$out\classes","$out\gen","$out\pack\lib\arm64-v8a" -ItemType Directory -Force | Out-Null
 $version=[regex]::Match((Get-Content "$root\CMakeLists.txt" -Raw),'UowRum VERSION (\d+)\.(\d+)\.(\d+)').Groups
 $name="$($version[1]).$($version[2]).$($version[3])"
-$code=[int]$version[1].Value*10000+[int]$version[2].Value*100+[int]$version[3].Value
+# The number of the build is the number of commits.
+$git=(Get-Command git -ErrorAction SilentlyContinue).Source
+if (!$git) { $git=Get-ChildItem "$env:LOCALAPPDATA\GitHubDesktop\app-*\resources\app\git\cmd\git.exe" -ErrorAction SilentlyContinue | Select-Object -Last 1 -ExpandProperty FullName }
+if (!$git) { throw 'Git is required to number the build' }
+$build=[int](& $git -C $root rev-list --count HEAD)
+Check
+$code=([int]$version[1].Value*10000+[int]$version[2].Value*100+[int]$version[3].Value)*10000+$build
 Copy-Item "$root\res\strings\*.json" "$out\assets"
 Copy-Item "$root\res\android" "$out\res" -Recurse
 python "$PSScriptRoot\icons.py" android "$app\java" "$out\res\drawable"
@@ -34,7 +40,7 @@ Check
 & "$sdk\aapt2.exe" compile --dir "$out\res" -o "$out\res.zip"
 Check
 & "$sdk\aapt2.exe" link -o "$out\base.apk" -I $platform --manifest "$app\AndroidManifest.xml" -A "$out\assets" --java "$out\gen" `
-    --min-sdk-version 31 --target-sdk-version 34 --version-code $code --version-name $name --debug-mode "$out\res.zip"
+    --min-sdk-version 31 --target-sdk-version 34 --version-code $code --version-name "$name ($build)" --debug-mode "$out\res.zip"
 Check
 $sources=Get-ChildItem "$app\java","$out\gen" -Recurse -Filter *.java | ForEach-Object FullName
 javac -encoding UTF-8 --release 17 -classpath $platform -d "$out\classes" @sources
@@ -61,11 +67,11 @@ if (!(Test-Path $key)) {
     keytool -genkeypair -keystore $key -storepass android -alias debug -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=UowRum Debug'
     Check
 }
-java -jar "$sdk\lib\apksigner.jar" sign --ks $key --ks-pass pass:android --out "$out\UowRum-$name.apk" "$out\aligned.apk"
+java -jar "$sdk\lib\apksigner.jar" sign --ks $key --ks-pass pass:android --out "$out\UowRum-$name-$build.apk" "$out\aligned.apk"
 Check
-"$out\UowRum-$name.apk"
+"$out\UowRum-$name-$build.apk"
 if ($Install) {
-    & "$tools\platform-tools\adb.exe" install -r "$out\UowRum-$name.apk"
+    & "$tools\platform-tools\adb.exe" install -r "$out\UowRum-$name-$build.apk"
     Check
 }
 exit 0
