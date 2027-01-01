@@ -69,7 +69,7 @@ def body(items):
 def android(sources,target):
     target.mkdir(parents=True,exist_ok=True)
     used=set()
-    for path in sources.rglob("*.java"): used|=set(re.findall(r"R\.drawable\.(\w+)",path.read_text(encoding="utf-8")))
+    for path in sources.rglob("*.java"): used|=set(re.findall(r"(?<!android\.)R\.drawable\.(\w+)",path.read_text(encoding="utf-8")))
     for name in used:
         side,items=shapes(icons/(name.replace("_","-")+".svg"))
         (target/f"{name}.xml").write_text(vector(side,84 if side>24 else 24,body(items)),encoding="utf-8")

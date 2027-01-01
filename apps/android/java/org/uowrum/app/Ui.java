@@ -1,8 +1,10 @@
 package org.uowrum.app;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.content.res.TypedArray;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -45,6 +47,26 @@ final class Ui {
         b.setBackground(plate(c,color,8));
         b.setOnClickListener(v -> action.run());
         return b;
+    }
+
+    /** Common actions look as everywhere in Android: their icons belong to the system. */
+    static ImageView settings(Context c,String description,Runnable action) {
+        // The public one is a bitmap of old versions.
+        @SuppressLint("DiscouragedApi") int image=c.getResources().getIdentifier("ic_settings_24dp","drawable","android");
+        return system(icon(c,image!=0?image:android.R.drawable.ic_menu_preferences,description,action));
+    }
+    static ImageView share(Context c,String description,Runnable action) {
+        return system(icon(c,themed(c,0,android.R.attr.actionModeShareDrawable,android.R.drawable.ic_menu_share),description,action));
+    }
+    static ImageView more(Context c,String description,Runnable action) {
+        return system(icon(c,themed(c,android.R.attr.actionOverflowButtonStyle,android.R.attr.src,android.R.drawable.ic_menu_more),description,action));
+    }
+    private static ImageView system(ImageView v) { v.setImageTintList(ColorStateList.valueOf(TEXT));return v; }
+    private static int themed(Context c,int style,int picture,int other) {
+        TypedArray a=c.obtainStyledAttributes(null,new int[]{picture},style,0);
+        int image=a.getResourceId(0,0);
+        a.recycle();
+        return image!=0?image:other;
     }
 
     static ImageView icon(Context c,int image,String description,Runnable action) {

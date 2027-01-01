@@ -48,7 +48,7 @@ public final class MainActivity extends Activity {
         root.setFitsSystemWindows(true);
         LinearLayout page=Ui.column(this);
         LinearLayout bar=Ui.bar(this,Ui.text(this,"UowRum",20,Ui.TEXT),false);
-        bar.addView(Ui.icon(this,R.drawable.settings,Text.get(this,"settings"),() -> startActivity(new Intent(this,SettingsActivity.class))),
+        bar.addView(Ui.settings(this,Text.get(this,"settings"),() -> startActivity(new Intent(this,SettingsActivity.class))),
             new LinearLayout.LayoutParams(Ui.px(this,48),Ui.px(this,48)));
         language=Text.language(this);
         page.addView(bar);

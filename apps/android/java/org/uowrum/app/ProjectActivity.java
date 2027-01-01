@@ -64,9 +64,9 @@ public final class ProjectActivity extends Activity {
         LinearLayout page=Ui.column(this);
         title=Ui.text(this,project.name,20,Ui.TEXT);
         LinearLayout bar=Ui.bar(this,title,true);
-        ImageView more=Ui.icon(this,R.drawable.more,Text.get(this,"settings"),() -> {});
+        ImageView more=Ui.more(this,Text.get(this,"settings"),() -> {});
         more.setOnClickListener(this::menu);
-        share=Ui.icon(this,R.drawable.share,Text.get(this,"share"),this::share);
+        share=Ui.share(this,Text.get(this,"share"),this::share);
         bar.addView(share,new LinearLayout.LayoutParams(Ui.px(this,48),Ui.px(this,48)));
         bar.addView(more,new LinearLayout.LayoutParams(Ui.px(this,48),Ui.px(this,48)));
         page.addView(bar);
