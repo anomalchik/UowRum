@@ -150,6 +150,16 @@ void desktopProject(const fs::path& dir) {
         own=q;own["maxFaces"]=12345;
         require(app::presetOf(own)==-1,"own values");
     }
+    for (int stage=1;stage<=6;++stage) {
+        const auto list=app::stagePresets(stage);
+        require(list.size()==(stage==2 || stage==4?0u:stage==1?2u:3u),"presets of a stage");
+        for (size_t i=0;i<list.size();++i) {
+            auto q=app::upgradeQuality({});
+            q.update(list[i]);
+            require(app::stagePresetOf(q,stage)==int(i),"preset of one stage");
+            for (int other=1;other<=6;++other) if (other!=stage && !app::stagePresets(other).empty()) require(app::stagePresetOf(q,other)==1,"the other stages keep their values");
+        }
+    }
     require(app::presetOf(app::upgradeQuality({}))==1,"the defaults are a preset");
 
     // Which photographs are compared is a choice in every kind of project.

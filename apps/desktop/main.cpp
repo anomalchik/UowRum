@@ -367,16 +367,20 @@ int main(int argc,char** argv) try {
         ui->set_q_smooth(number("smooth"));ui->set_q_max_faces(number("maxFaces"));ui->set_q_min_faces(number("minFaces"));
         ui->set_q_photo_colors(q.at("photoColors"));ui->set_q_subject(q.at("subject"));
         ui->set_q_texture(position(textureSides,"texture"));ui->set_q_reduce_glare(q.at("reduceGlare"));
-        ui->set_q_preset(presetOf(q));
     };
     // Completed stages of a run that still match the chosen parameters.
     auto usable=[&](const Json& run) { return usableStages(run,doc.quality,readQuality(),project->mode); };
     bool refreshSteps=false;
     ui->on_quality_ok([&]{
         doc.quality=readQuality();
-        if (const int preset=ui->get_q_preset();ui->get_quality_step()==0 && preset>=0) doc.quality=applyPreset(doc.quality,preset);
         applyQuality(doc.quality);
         refreshSteps=true;
+    });
+    ui->on_preset_of([&](int step){return stagePresetOf(readQuality(),step);});
+    ui->on_set_preset([&](int step,int preset){
+        auto q=readQuality();
+        q.update(stagePresets(step).at(size_t(preset)));
+        applyQuality(q);
     });
     ui->on_quality_cancel([&]{
         applyQuality(doc.quality);

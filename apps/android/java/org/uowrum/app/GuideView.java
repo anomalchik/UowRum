@@ -25,7 +25,7 @@ final class GuideView extends View {
         final float[] screen=new float[16]; // world to clip space
     }
     static final int GLOBE=0,RING=1,NONE=2;
-    private static final int SLOTS=60;
+    private static final int SLOTS=60,HOLD=3;
     private static final double CATCH_TURN=2,FRONT=30; // degrees
     private static final float RING_SIZE=.024f,DOT=.0105f; // radii in widths of the screen; the orange point is twice as large
     private static final int NEXT=0xffff9a3c;
@@ -49,6 +49,7 @@ final class GuideView extends View {
     private float[] stood; // the followed spot when the globe was built
     private boolean pending; // the border is being looked for
     private State basis;
+    private int held; // pictures in which the chosen spot was followed
     private final List<float[]> edge=new ArrayList<>(); // the border in the room
     private final float[] shift=new float[3]; // from the followed spot to the middle of the object
 
@@ -71,7 +72,8 @@ final class GuideView extends View {
     }
     /** The object is chosen, the globe stands around it already before the series. */
     void choose(int number,boolean outlined) {
-        pick=number;basis=null;border=stood=null;pending=outlined;
+        pick=number;basis=null;border=stood=null;pending=outlined;held=0;
+        if (!outlined) drawn=null;
         place=null;radius=0;
         edge.clear();
         java.util.Arrays.fill(shift,0);
@@ -99,6 +101,8 @@ final class GuideView extends View {
         place=kind==GLOBE && pick!=0 && state.pick==pick && state.tracking && state.target!=null?state:null;
         if (place!=null) {
             if (basis==null) basis=state;
+            // Noise in the dark looks like details, but only in one picture: the globe would blink.
+            if (++held<HOLD) { place=null;return; }
             // The distance becomes more exact until the series begins.
             if (border!=null && (stood==null || !active && apart(stood,state.target)>.01*apart(state.camera,state.target))) stand(state.target.clone());
             for (int k=0;k<3;++k) state.target[k]+=shift[k];
@@ -112,6 +116,7 @@ final class GuideView extends View {
         }
         invalidate();
     }
+    boolean held() { return held>=HOLD; }
     /** The border and the size of the object in the room, at the distance of the followed spot. */
     private static double apart(float[] a,float[] b) { return Math.sqrt((a[0]-b[0])*(a[0]-b[0])+(a[1]-b[1])*(a[1]-b[1])+(a[2]-b[2])*(a[2]-b[2])); }
     private void stand(float[] target) {

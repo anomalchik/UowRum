@@ -142,15 +142,14 @@ with tempfile.TemporaryDirectory() as temp:
          "--middle",*drag(cx,cy,cx+50,cy+60),*click(342,48),*drag(cx+65,cy+45,cx+95,cy+75),
          scale="1.5",report=b"marked=1 removed=0")
     shot("объём",cloud,*select,*click(145,13),*click(200,73),report=b"layers=1 marked=0 removed=4")
-    shot("настройки-меню",cloud,*click(145,13),*click(200,185),report=b"dialog=6 quality_step=3")
-    shot("настройки-пары",cloud,*click(145,13),*click(200,129),report=b"dialog=6 quality_step=1")
-    opened=shot("список-пар",cloud,*click(145,13),*click(200,129),*click(745,352))
-    assert opened.getpixel((825,385))==(0x35,0x44,0x54),"a field covers the open list"
-    # The fast preset makes the matching work on smaller photographs.
-    shot("пресеты",cloud,*click(145,13),*click(200,101),report=b"dialog=6 quality_step=0")
-    usual=shot("обычные",cloud,*click(145,13),*click(200,129))
-    fast=shot("быстрые",cloud,*click(145,13),*click(200,101),*click(640,335),*click(594,525),*click(145,13),*click(200,129),report=b"dialog=6 quality_step=1")
-    assert ImageChops.difference(usual,fast).crop((636,274,800,300)).getbbox()
+    shot("настройки-меню",cloud,*click(145,13),*click(200,157),report=b"dialog=6 quality_step=3")
+    shot("настройки-пары",cloud,*click(145,13),*click(200,101),report=b"dialog=6 quality_step=1")
+    opened=shot("список-пар",cloud,*click(145,13),*click(200,101),*click(745,372))
+    assert opened.getpixel((825,405))==(0x35,0x44,0x54),"a field covers the open list"
+    # A preset fills the values of its stage only.
+    usual=shot("обычные",cloud,*click(145,13),*click(200,101))
+    fast=shot("быстрые",cloud,*click(145,13),*click(200,101),*click(520,250),report=b"dialog=6 quality_step=1")
+    assert ImageChops.difference(usual,fast).crop((636,294,800,320)).getbbox()
     shot("настройки-двойной",cloud,*click(950,72),*click(950,72),report=b"dialog=6 quality_step=5")
     # A concave outline captures the two neighbours but leaves the centre out.
     radius=int((h-142)*.47*.75)

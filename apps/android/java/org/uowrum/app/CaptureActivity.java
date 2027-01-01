@@ -379,8 +379,9 @@ public final class CaptureActivity extends Activity implements SensorEventListen
 
     private void frame(GuideView.State state) {
         if (thread==null) return;
-        aimed=picked!=0 && state.pick==picked && state.target!=null;
+        boolean found=picked!=0 && state.pick==picked && state.target!=null;
         guide.place(state);
+        aimed=found && guide.held();
         double distance=guide.distance();
         // Over a tenth of a second: between two frames the noise is larger than the motion.
         if (!state.tracking || distance==0) { before=null;speed=0; }
@@ -393,8 +394,8 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         if (!running && picked==0) decide();
         else if (!aimed) {
             // Nothing to hold on to in this picture, try the next one. The phone has moved: only the middle is known.
-            if (state.pick==picked) choose(.5f,.5f,false);
-            advise("hint_search");
+            if (!found && state.pick==picked) choose(.5f,.5f,false);
+            advise(dim?"hint_dark":"hint_search");
         } else if (!state.tracking) advise("hint_lost");
         else decide();
     }
@@ -458,6 +459,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
                 turnTable(image,plane,turn==null?90:turn,focal,rotation,time);
                 return;
             }
+            dim=brightness(plane,image.getWidth(),image.getHeight())<16;
             float[] spot=aim;
             boolean now=spot!=null;
             if (now) { followed=(int)spot[2];if (aim==spot) aim=null; }
@@ -479,6 +481,14 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         } catch (IllegalStateException e) {
             // The screen is being closed.
         }
+    }
+    private volatile boolean dim; // too dark to see details
+    private static double brightness(Image.Plane plane,int w,int h) {
+        ByteBuffer data=plane.getBuffer();
+        long sum=0;
+        int n=0;
+        for (int y=0;y<h;y+=16) for (int x=0;x<w;x+=16,++n) sum+=data.get(y*plane.getRowStride()+x)&255;
+        return (double)sum/n;
     }
     // For tuning on a computer: input of the tracker, only if the folder "track" has been created by hand.
     private java.io.DataOutputStream tape;

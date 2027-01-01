@@ -183,7 +183,7 @@ with tempfile.TemporaryDirectory() as td:
     assert b"completed=4" in window()
     write_uow(project/filename,recent)
     # Double-clicking stage 6 opens its individual dialog; choosing 1024 and clicking OK persists into .uow.
-    assert b"completed=5" in window(click(1150,72),click(1150,72),click(720,394),click(720,424),click(440,428),click(594,491),menu,save)
+    assert b"completed=5" in window(click(1150,72),click(1150,72),click(720,414),click(720,444),click(440,448),click(594,511),menu,save)
     changed=config()
     assert changed["quality"]["texture"]==1024 and changed["quality"]["reduceGlare"]
     # A new texture size reuses the mesh.

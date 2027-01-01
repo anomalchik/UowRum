@@ -112,6 +112,24 @@ inline int presetOf(const Json& q) {
     return -1;
 }
 
+// The same for one stage. Presets that do not differ there are left out: a stage may have none.
+inline std::vector<Json> stagePresets(int stage) {
+    std::vector<Json> list;
+    for (const auto& preset:presetList()) {
+        Json values=Json::object();
+        for (auto [step,key]:parameterStages) if (step==stage && preset.at("values").contains(key)) values[key]=preset.at("values").at(key);
+        if (!values.empty() && std::ranges::find(list,values)==list.end()) list.push_back(std::move(values));
+    }
+    return list;
+}
+inline int stagePresetOf(const Json& q,int stage) {
+    const auto list=stagePresets(stage);
+    const auto found=std::ranges::find_if(list,[&](const Json& values) {
+        return std::ranges::all_of(values.items(),[&](const auto& item){return q.at(item.key())==item.value();});
+    });
+    return found==list.end()?-1:int(found-list.begin());
+}
+
 // What the user may choose for a stage. Texts are keys of res/strings; numbers have limits, choices have values.
 inline Json parameterList(Mode mode) {
     const auto choice=[](int stage,const char* key,const char* title,Json values,Json texts) {
