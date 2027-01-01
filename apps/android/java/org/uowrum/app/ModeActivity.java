@@ -1,6 +1,7 @@
 package org.uowrum.app;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.os.Bundle;
 import android.widget.LinearLayout;
 
@@ -17,8 +18,17 @@ public final class ModeActivity extends Activity {
         tiles.setPadding(gap,0,gap,gap);
         tiles.addView(Ui.tile(this,R.drawable.scan_object,Text.get(this,"mode_object"),Text.get(this,"mode_object_hint"),() -> create(false)),Ui.below(this,12));
         tiles.addView(Ui.tile(this,R.drawable.scan_table,Text.get(this,"mode_table"),Text.get(this,"mode_table_hint"),() -> create(true)),Ui.below(this,12));
+        tiles.addView(Ui.tile(this,R.drawable.folder,Text.get(this,"open_project"),Text.get(this,"open_project_hint"),
+            () -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),1)),Ui.below(this,12));
         page.addView(tiles);
         setContentView(page);
+    }
+
+    @Override protected void onActivityResult(int request,int result,Intent data) {
+        super.onActivityResult(request,result,data);
+        if (result!=RESULT_OK || data==null || data.getData()==null) return;
+        startActivity(new Intent(Intent.ACTION_VIEW,data.getData(),this,MainActivity.class).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        finish();
     }
 
     private void create(boolean table) {

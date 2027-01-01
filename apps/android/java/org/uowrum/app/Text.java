@@ -9,11 +9,14 @@ import org.json.JSONObject;
 final class Text {
     private static JSONObject table;
 
+    static String language(Context context) {
+        return context.getResources().getConfiguration().getLocales().get(0).getLanguage().equals("ru")?"ru":"en";
+    }
+
     static String get(Context context,String key,Object... values) {
         try {
             if (table==null) {
-                String language=context.getResources().getConfiguration().getLocales().get(0).getLanguage();
-                try (InputStream in=context.getAssets().open(language.equals("ru")?"ru.json":"en.json")) {
+                try (InputStream in=context.getAssets().open(language(context)+".json")) {
                     table=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
                 }
             }

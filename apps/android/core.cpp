@@ -1,4 +1,5 @@
 // Reconstruction core behind org.uowrum.app.Core.
+#include "exchange.hpp"
 #include <jni.h>
 #include <uowrum/depth.hpp>
 #include <uowrum/io.hpp>
@@ -25,7 +26,9 @@
 
 using namespace ur;
 namespace {
-constexpr int stages=6,ready=7,failed=-1;
+using exchange::completed,exchange::marker,exchange::names,exchange::stages;
+constexpr int ready=7,failed=-1;
+std::atomic<int> packed{0}; // percent
 std::atomic<int> stage{0};
 std::atomic<double> fraction{0};
 std::atomic<int64_t> began{0};
@@ -35,27 +38,9 @@ std::string failure,place; // place: results folder of the last calculation
 int64_t now() {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
-fs::path marker(const fs::path& run,int k) { return run/("done-"+std::to_string(k)); }
-int completed(const fs::path& run) {
-    int k=0;
-    while (k<stages && fs::exists(marker(run,k+1))) ++k;
-    return k;
-}
-std::vector<std::string> names(const Project& p) {
-    std::vector<std::string> list;
-    for (const auto& v:p.views) list.push_back(v.photo.filename().string()+(v.mask?"|"+v.mask->filename().string():""));
-    return list;
-}
-
 void reconstruct(const fs::path& photos,const fs::path& run,bool fresh,bool table,const std::vector<std::string>& excluded) {
-    ScanOptions scan;
-    scan.photos=photos;
-    auto found=scanDirectory(scan);
-    std::erase_if(found.views,[&](const View& v){return std::ranges::find(excluded,v.photo.filename().string())!=excluded.end();});
-    found.matched=size_t(std::ranges::count_if(found.views,[](const View& v){return v.mask.has_value();}));
-    // Masks lie next to the photos as NAME_msk.png. An incomplete set is reported as an error.
-    const bool masks=found.matched>0;
-    const auto project=selectPhotos(found,table?Mode::turntable:Mode::object,masks);
+    const auto project=exchange::chosen(photos,table,excluded);
+    const bool masks=!project.views.empty() && project.views.front().mask.has_value();
     if (project.views.size()<2) throw std::runtime_error("Need at least two photographs");
     int done=fresh?0:completed(run);
     if (done && names(loadProject(run/"input"))!=names(project)) done=0;
@@ -196,6 +181,21 @@ std::string text(JNIEnv* env,jstring value) {
     env->ReleaseStringUTFChars(value,raw);
     return out;
 }
+std::vector<std::string> texts(JNIEnv* env,jobjectArray values) {
+    std::vector<std::string> list;
+    for (jsize i=0;i<env->GetArrayLength(values);++i) {
+        const auto value=static_cast<jstring>(env->GetObjectArrayElement(values,i));
+        list.push_back(text(env,value));
+        env->DeleteLocalRef(value);
+    }
+    return list;
+}
+void prepare(JNIEnv* env,jstring temp,jstring language) {
+    packed=0;
+    setenv("TMPDIR",text(env,temp).c_str(),1);
+    desktop::activeLanguage=desktop::findLanguage(text(env,language));
+}
+void raise(JNIEnv* env,const char* message) { env->ThrowNew(env->FindClass("java/lang/RuntimeException"),message); }
 void report(const char* message) {
     std::lock_guard lock(guard);
     failure=message;
@@ -232,14 +232,33 @@ struct Eye {
 }
 
 extern "C" {
+JNIEXPORT jint JNICALL Java_org_uowrum_app_Core_packed(JNIEnv*,jclass) { return packed; }
+JNIEXPORT void JNICALL Java_org_uowrum_app_Core_pack(JNIEnv* env,jclass,jstring photos,jstring work,jboolean table,jobjectArray excluded,
+                                                     jstring target,jstring temp,jstring language) {
+    try {
+        prepare(env,temp,language);
+        exchange::pack(text(env,photos),text(env,work),table,texts(env,excluded),text(env,target),Progress{[](double p){packed=int(100*p);}});
+    } catch (const std::exception& e) { raise(env,e.what()); }
+}
+JNIEXPORT jobjectArray JNICALL Java_org_uowrum_app_Core_unpack(JNIEnv* env,jclass,jstring source,jstring photos,jstring work,jstring temp,jstring language) {
+    try {
+        prepare(env,temp,language);
+        const auto result=exchange::unpack(text(env,source),text(env,photos),text(env,work),Progress{[](double p){packed=int(100*p);}});
+        const auto list=env->NewObjectArray(jsize(2+result.excluded.size()),env->FindClass("java/lang/String"),nullptr);
+        const auto put=[&](jsize i,const std::string& s) {
+            const auto value=env->NewStringUTF(s.c_str());
+            env->SetObjectArrayElement(list,i,value);
+            env->DeleteLocalRef(value);
+        };
+        put(0,result.name);
+        put(1,result.table?"turntable":"object");
+        for (size_t i=0;i<result.excluded.size();++i) put(jsize(2+i),result.excluded[i]);
+        return list;
+    } catch (const std::exception& e) { raise(env,e.what());return nullptr; }
+}
 JNIEXPORT void JNICALL Java_org_uowrum_app_Core_start(JNIEnv* env,jclass,jstring photos,jstring work,jstring temp,jboolean fresh,jboolean table,jobjectArray excluded) {
     if (busy()) return;
-    std::vector<std::string> without;
-    for (jsize i=0;i<env->GetArrayLength(excluded);++i) {
-        const auto name=static_cast<jstring>(env->GetObjectArrayElement(excluded,i));
-        without.push_back(text(env,name));
-        env->DeleteLocalRef(name);
-    }
+    auto without=texts(env,excluded);
     setenv("TMPDIR",text(env,temp).c_str(),1);
     {
         std::lock_guard lock(guard);

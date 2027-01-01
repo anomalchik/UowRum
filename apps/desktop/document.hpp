@@ -5,16 +5,6 @@
 namespace desktop {
 inline std::string str(const Text& s){return std::string(std::string_view(s));}
 inline fs::path pathOf(const Text& s){return pathFromUtf8(str(s));}
-inline std::string category(const fs::path& file) {
-    auto name=file.filename();
-    if (name=="sparse.ply") return "sparse";
-    if (name=="dense.ply") return "dense";
-    if (name=="texture.png") return "textures";
-    if (file.extension()==".glb" || name=="mesh.ply" || name=="mesh.json") return "models";
-    if (file.extension()==".pfm" || name=="depth.json") return "depth";
-    if (file.extension()==".csv") return "matches";
-    return "cameras";
-}
 struct Document {
     Bundle store;
     Images photos;

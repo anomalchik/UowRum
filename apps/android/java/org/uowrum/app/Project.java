@@ -75,6 +75,31 @@ final class Project {
         return p;
     }
 
+    /** A project from a file of the desktop program or of another phone. */
+    static Project unpack(Context c,File source) {
+        Project p=create(c,false);
+        try {
+            String[] found=Core.unpack(source.getPath(),p.photos().getPath(),p.work().getPath(),c.getCacheDir().getPath(),Text.language(c));
+            Project result=new Project(c,p.id,found[0],found[1].equals("turntable"));
+            for (int i=2;i<found.length;++i) result.excluded.add(found[i]);
+            result.save();
+            return result;
+        } catch (RuntimeException e) {
+            p.delete();
+            throw e;
+        }
+    }
+    /** The file to hand over. */
+    File pack(Context c) {
+        File folder=ShareProvider.folder(c);
+        erase(folder);
+        folder.mkdirs();
+        String title=name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]","-").replaceAll("^[. ]+|[. ]+$","");
+        File target=new File(folder,(title.isEmpty()?"UowRum":title)+".uowz");
+        Core.pack(photos().getPath(),work().getPath(),table,excluded.toArray(new String[0]),target.getPath(),c.getCacheDir().getPath(),Text.language(c));
+        return target;
+    }
+
     static Project find(Context c,String id) {
         // The identifier arrives in an intent and becomes a part of a path.
         if (id==null || !id.matches("[0-9]+")) return null;

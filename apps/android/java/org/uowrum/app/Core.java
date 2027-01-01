@@ -12,6 +12,12 @@ final class Core {
     /** Continues an interrupted run of the same photographs unless a fresh one is requested. excluded: names of files to leave out. */
     static native void start(String photos,String work,String temp,boolean fresh,boolean table,String[] excluded);
     static native int stage();
+    /** Writes the project with its results as NAME.uowz, unpack reads one into empty folders. They return when all is done. */
+    static native void pack(String photos,String work,boolean table,String[] excluded,String target,String temp,String language);
+    /** Returns the name, the mode and the names of the photographs left out. */
+    static native String[] unpack(String source,String photos,String work,String temp,String language);
+    /** Percent of packing or unpacking. */
+    static native int packed();
     /** Whether the running or the last calculation belongs to this results folder. */
     static native boolean current(String work);
     static native int percent();

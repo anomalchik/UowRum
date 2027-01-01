@@ -107,8 +107,9 @@ if __name__=="__main__":
         try:
             subprocess.run(["powershell","-NoProfile","-ExecutionPolicy","Bypass","-File",str(script),
                             "-Executable",sys.argv[1],"-RegistryRoot",f"HKCU:\\{subkey}"],check=True,timeout=30)
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,rf"{subkey}\.uow") as k:
-                assert winreg.QueryValue(k,"")=="UowRum.Project"
+            for ext in ("uow","uowz"):
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER,rf"{subkey}\.{ext}") as k:
+                    assert winreg.QueryValue(k,"")=="UowRum.Project"
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER,rf"{subkey}\UowRum.Project\shell\open\command") as k:
                 assert winreg.QueryValue(k,"")==f'"{Path(sys.argv[1]).resolve()}" "%1"'
         finally:

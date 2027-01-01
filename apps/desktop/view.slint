@@ -199,6 +199,7 @@ export struct CameraPin {
     x3: float, y3: float, x4: float, y4: float, up-x: float, up-y: float, index: int
 }
 export component Viewer inherits Window {
+    icon: @image-url("icons/app.svg");
     title: name == "" ? "UowRum" : name + "  —  UowRum";
     preferred-width: 1280px; preferred-height: 820px;
     min-width: 840px; min-height: 590px;

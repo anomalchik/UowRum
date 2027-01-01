@@ -493,14 +493,18 @@ int main(int argc,char** argv) try {
         try {
             path=fs::absolute(path);
             if (fs::is_directory(path)) path/=fs::exists(path/"project.json")?"project.json":"mesh.ply";
-            if (isProjectFile(path) || path.filename()=="project.json") {
+            if (isProjectFile(path) || isPackedProject(path) || path.filename()=="project.json") {
                 openedPercent=0;cancel=false;interactiveOpen=interactive;
                 opening=std::async(std::launch::async,[path,&openedPercent,&cancel] {
                     Document next;
-                    next.load(path,{[&](double fraction) {
+                    const Progress progress{[&](double fraction) {
                         if (cancel) throw std::runtime_error(tr(S::opening_cancelled));
                         openedPercent=int(fraction*98);
-                    }});
+                    }};
+                    if (isPackedProject(path)) {
+                        const auto file=openPacked(path,progress.range(0,.5));
+                        next.load(file,progress.range(.5,1));
+                    } else next.load(path,progress);
                     if (!next.managed()) next.layers=Layers::discover(next.location,next.photos);
                     Registration poses;
                     poses.readProject(next);
@@ -539,8 +543,18 @@ int main(int argc,char** argv) try {
             next.layers.push_back(std::move(item));
         }
         savedPercent=0;
-        saving=std::async(std::launch::async,[next=std::move(next),dest=fs::absolute(dest),&savedPercent]() mutable {
-            next.save(dest,{[&](double p){savedPercent=int(p*100);}});
+        saving=std::async(std::launch::async,[next=std::move(next),current=doc,dest=fs::absolute(dest),&savedPercent]() mutable {
+            const Progress progress{[&](double p){savedPercent=int(p*100);}};
+            if (isPackedProject(dest)) {
+                // A copy to hand over; the work goes on in the project itself.
+                TempFolder folder;
+                auto manifest=folder.dir/dest.stem();
+                manifest+=".uow";
+                next.save(manifest,progress.range(0,.6));
+                packProject(manifest,dest,progress.range(.6,1));
+                return std::move(current);
+            }
+            next.save(dest,progress);
             next.layers.clear();
             return std::move(next);
         });
@@ -1195,7 +1209,7 @@ int main(int argc,char** argv) try {
                         return;
                     }
                     directory=doc.work();
-                    ui->set_name(Text(utf8(doc.name())));
+                    ui->set_name(doc.draft()?Text(tr(S::untitled)):Text(utf8(doc.name())));
                     ui->set_message(tr(S::project_saved));
                     if (action==43) {slint::quit_event_loop();return;}
                     if (action>=0) request=action;

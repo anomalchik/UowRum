@@ -2,26 +2,39 @@ package org.uowrum.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.ImageDecoder;
 import android.graphics.Outline;
+import android.database.Cursor;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.OpenableColumns;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewOutlineProvider;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.text.DateFormat;
 import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -65,13 +78,64 @@ public final class MainActivity extends Activity {
         root.addView(add,place);
         setContentView(root);
         requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},1);
-        command(getIntent());
+        if (state==null) command(getIntent());
     }
 
     @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent);command(intent); }
 
+    /** A packed project from another application. */
+    private void bring(Uri source) {
+        if (bringing) return;
+        String name=null;
+        try (Cursor c=getContentResolver().query(source,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)) {
+            if (c!=null && c.moveToFirst()) name=c.getString(0);
+        } catch (RuntimeException e) {
+            Log.w("UowRum","Name of "+source,e);
+        }
+        if (name==null) name=source.getLastPathSegment();
+        if (name==null || !name.toLowerCase(Locale.ROOT).endsWith(".uowz")) { say(Text.get(this,"err_choose_uowz"));return; }
+        bringing=true;
+        AlertDialog dialog=new AlertDialog.Builder(this).setMessage(Text.get(this,"unpacking",0)).setCancelable(false).show();
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        Handler handler=new Handler(Looper.getMainLooper());
+        handler.post(new Runnable() {
+            @Override public void run() {
+                if (!bringing || isDestroyed()) return;
+                dialog.setMessage(Text.get(MainActivity.this,"unpacking",Core.packed()));
+                handler.postDelayed(this,300);
+            }
+        });
+        new Thread(() -> {
+            File copy=new File(getCacheDir(),"import.uowz");
+            Project found=null;
+            String problem=null;
+            try (InputStream in=getContentResolver().openInputStream(source)) {
+                if (in==null) throw new IOException(source.toString());
+                Files.copy(in,copy.toPath(),StandardCopyOption.REPLACE_EXISTING);
+                found=Project.unpack(this,copy);
+            } catch (IOException|RuntimeException e) {
+                Log.w("UowRum","Package",e);
+                problem=e.getMessage();
+            }
+            copy.delete();
+            Project project=found;
+            String reason=problem;
+            handler.post(() -> {
+                bringing=false;
+                if (isDestroyed()) return;
+                dialog.dismiss();
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                if (project!=null) ProjectActivity.open(this,project);
+                else say(Text.get(this,"err_open_packed",reason));
+            });
+        },"unpack").start();
+    }
+    private void say(String message) { Toast.makeText(this,message,Toast.LENGTH_LONG).show(); }
+    private volatile boolean bringing;
+
     // adb shell am start -n org.uowrum.app/.MainActivity --ez start true [--ez fresh true] [--es project ID]
     private void command(Intent intent) {
+        if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData()!=null) { bring(intent.getData());return; }
         if (!intent.getBooleanExtra("start",false)) return;
         intent.removeExtra("start");
         Project p=Project.find(this,intent.getStringExtra("project"));

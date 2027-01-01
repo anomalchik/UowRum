@@ -43,6 +43,9 @@ public final class ProjectActivity extends Activity {
     private long processor;
     private boolean blink;
     private volatile String copying;
+    private volatile boolean packing;
+    private volatile File packed; // waits until the screen is visible
+    private ImageView share;
 
     static void open(Context c,Project p) { c.startActivity(new Intent(c,ProjectActivity.class).putExtra("project",p.id)); }
 
@@ -61,6 +64,8 @@ public final class ProjectActivity extends Activity {
         LinearLayout bar=Ui.bar(this,title,true);
         ImageView more=Ui.icon(this,R.drawable.more,Text.get(this,"settings"),() -> {});
         more.setOnClickListener(this::menu);
+        share=Ui.icon(this,R.drawable.share,Text.get(this,"share"),this::share);
+        bar.addView(share,new LinearLayout.LayoutParams(Ui.px(this,48),Ui.px(this,48)));
         bar.addView(more,new LinearLayout.LayoutParams(Ui.px(this,48),Ui.px(this,48)));
         page.addView(bar);
         text=Ui.text(this,"",15,Ui.TEXT);
@@ -90,6 +95,24 @@ public final class ProjectActivity extends Activity {
         if (working()) { finishAndRemoveTask();Process.killProcess(Process.myPid()); }
         else if (Core.busy()) say(Text.get(this,"phone_busy"));
         else WorkService.start(this,project,finished()==Core.STAGES);
+    }
+
+    private void share() {
+        if (copying!=null) return;
+        if (working()) { say(Text.get(this,"share_busy"));return; }
+        Project now=Project.find(this,project.id);
+        if (now==null) return;
+        copying="";
+        packing=true;
+        new Thread(() -> {
+            try {
+                packed=now.pack(this);
+            } catch (RuntimeException e) {
+                runOnUiThread(() -> say(Text.get(this,"err_share",e.getMessage())));
+            }
+            packing=false;
+            copying=null;
+        },"pack").start();
     }
 
     private void menu(View anchor) {
@@ -215,7 +238,8 @@ public final class ProjectActivity extends Activity {
         int[] seconds=Core.seconds(work());
         int photos=project.list().size(),done=finished();
         StringBuilder list=new StringBuilder();
-        if (copying!=null) list.append(copying);
+        if (packing) list.append(Text.get(this,"packing",Core.packed()));
+        else if (copying!=null) list.append(copying);
         else if (photos>0) list.append(Text.get(this,"phone_photos",photos));
         for (int i=0;i<seconds.length;++i) {
             list.append('\n').append(i<done?"✓ ":mark());
@@ -229,10 +253,16 @@ public final class ProjectActivity extends Activity {
             list.append('\n').append(Text.get(this,"ready")).append("   ").append(time(total));
         }
         text.setText(list);
+        share.setVisibility(photos>0?View.VISIBLE:View.GONE);
+        if (packed!=null) {
+            File file=packed;
+            packed=null;
+            startActivity(ShareProvider.send(this,file));
+        }
         sources.setVisibility(photos==0 && copying==null && done==0?View.VISIBLE:View.GONE);
         button.setText(Text.get(this,working?"stop":done==Core.STAGES?"phone_rebuild":done>0?"phone_continue":"phone_build"));
         button.setVisibility(working || (photos>1 && copying==null)?View.VISIBLE:View.GONE);
-        if (working) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (working || packing) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (done!=shown) {
             shown=done;

@@ -2,7 +2,6 @@ package org.uowrum.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.ImageDecoder;
 import android.media.ExifInterface;
@@ -29,7 +28,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Photographs of the project: look at them, remove the bad ones, take more. A long press starts a choice of several. */
+/** Photographs of the project: look at them, remove the bad ones. A long press starts a choice of several. */
 public final class ReviewActivity extends Activity {
     private final ExecutorService loader=Executors.newFixedThreadPool(3);
     private final LruCache<String,Bitmap> small=new LruCache<>(200);
@@ -40,7 +39,7 @@ public final class ReviewActivity extends Activity {
     private Map<String,Integer> poses=new HashMap<>();
     private Badge sign;
     private TextView title;
-    private ImageView leave,more,ready,all,trash;
+    private ImageView leave,ready,all,trash;
     private FrameLayout large;
     private ImageView picture;
     private TextView number;
@@ -108,11 +107,6 @@ public final class ReviewActivity extends Activity {
         leave=Ui.icon(this,R.drawable.back,Text.get(this,"close"),this::onBackPressed);
         top.addView(leave,0,new LinearLayout.LayoutParams(key,key));
         boolean camera=getIntent().getBooleanExtra("camera",false);
-        more=Ui.icon(this,R.drawable.camera,Text.get(this,"shoot_more"),() -> {
-            // The camera may be waiting behind this screen.
-            if (!camera) startActivity(new Intent(this,CaptureActivity.class).putExtra("project",project.id));
-            finish();
-        });
         ready=Ui.icon(this,R.drawable.check,Text.get(this,"ready"),() -> {
             // Then the camera is not needed any more either.
             if (camera) setResult(RESULT_OK);
@@ -124,7 +118,7 @@ public final class ReviewActivity extends Activity {
             refresh();
         });
         trash=Ui.icon(this,R.drawable.trash,Text.get(this,"remove"),() -> remove(new ArrayList<>(chosen)));
-        for (ImageView v:new ImageView[]{more,ready,all,trash}) top.addView(v,new LinearLayout.LayoutParams(key,key));
+        for (ImageView v:new ImageView[]{ready,all,trash}) top.addView(v,new LinearLayout.LayoutParams(key,key));
         page.addView(top);
         GridView grid=new GridView(this);
         grid.setNumColumns(3);
@@ -203,7 +197,7 @@ public final class ReviewActivity extends Activity {
         title.setText(choosing?Text.get(this,"photos_chosen",chosen.size()):Text.get(this,"phone_photos",photos.size()));
         leave.setImageResource(choosing?R.drawable.close:R.drawable.back);
         leave.setContentDescription(Text.get(this,choosing?"deselect":"close"));
-        for (ImageView v:new ImageView[]{more,ready}) v.setVisibility(choosing?View.GONE:View.VISIBLE);
+        ready.setVisibility(choosing?View.GONE:View.VISIBLE);
         for (ImageView v:new ImageView[]{all,trash}) v.setVisibility(choosing?View.VISIBLE:View.GONE);
         adapter.notifyDataSetChanged();
     }

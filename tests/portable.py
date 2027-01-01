@@ -48,6 +48,15 @@ with tempfile.TemporaryDirectory() as td:
     assert b"checked=0" in shot(*draft,*create,*click(466,400),*click(776,440),
                               fields=dict(photos=photos,target=saved))
     assert b"checked=4" in shot(saved)
+    # A packed copy leaves the project unsaved and opens from a folder of its own.
+    packed=root/"Передача.uowz"
+    shot(saved,*menu,*click(70,130),fields=dict(target=packed))
+    with zipfile.ZipFile(packed) as z:
+        assert z.testzip() is None
+        names=z.namelist()
+        assert "Передача.uow" in names and any(n.startswith("cache/images-") for n in names),names
+    for _ in range(2): assert b"checked=4" in shot(packed)
+    assert (root/"Передача/Передача.uow").is_file() and not (root/"Передача 2").exists()
     for table in (True,False):
         dest=root/f"{table}.uow"
         result=shot(*create,*click(640 if table else 466,400),*click(775,345),*masks_btn,*apply,*apply,

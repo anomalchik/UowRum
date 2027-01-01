@@ -22,6 +22,35 @@ inline Json readJson(const fs::path& path) {
     if (!f) throw std::runtime_error(tr(S::err_open_file,utf8(path)));
     return Json::parse(f);
 }
+inline std::string category(const fs::path& file) {
+    auto name=file.filename();
+    if (name=="sparse.ply") return "sparse";
+    if (name=="dense.ply") return "dense";
+    if (name=="texture.png") return "textures";
+    if (file.extension()==".glb" || name=="mesh.ply" || name=="mesh.json") return "models";
+    if (file.extension()==".pfm" || name=="depth.json") return "depth";
+    if (file.extension()==".csv") return "matches";
+    return "cameras";
+}
+// Time of a file as Windows counts it: 100 ns since 1601. Projects travel between systems.
+inline int64_t stampOf(const fs::path& path) {
+    const auto time=fs::last_write_time(path);
+#ifdef _WIN32
+    return time.time_since_epoch().count();
+#else
+    using Ticks=std::chrono::duration<int64_t,std::ratio<1,10000000>>;
+    return std::chrono::duration_cast<Ticks>(fs::file_time_type::clock::to_sys(time).time_since_epoch()).count()+116444736000000000;
+#endif
+}
+inline void setStamp(const fs::path& path,int64_t stamp) {
+#ifdef _WIN32
+    fs::last_write_time(path,fs::file_time_type(fs::file_time_type::duration(stamp)));
+#else
+    using Ticks=std::chrono::duration<int64_t,std::ratio<1,10000000>>;
+    const std::chrono::time_point<std::chrono::system_clock,Ticks> time{Ticks(stamp-116444736000000000)};
+    fs::last_write_time(path,std::chrono::time_point_cast<fs::file_time_type::duration>(fs::file_time_type::clock::from_sys(time)));
+#endif
+}
 inline bool isProjectFile(const fs::path& path) {
     auto ext=utf8(path.extension());
     return ext.size()==4 && ext[0]=='.' && (ext[1]=='u'||ext[1]=='U') &&
@@ -201,7 +230,7 @@ struct Bundle {
             if (!fs::exists(target)) {
                 input.extract(entry,target,total?progress.range(double(done)/total,double(end)/total):Progress{});
                 auto stamp=info.at("signatures").at(relative).at(1).get<int64_t>();
-                fs::last_write_time(target,fs::file_time_type(fs::file_time_type::duration(stamp)));
+                setStamp(target,stamp);
             }
             done=end;
         }
@@ -276,7 +305,7 @@ struct Bundle {
             auto part=next();
             Json signatures=Json::object();
             for (auto& [key,path]:files)
-                signatures[key]={fs::file_size(path),fs::last_write_time(path).time_since_epoch().count()};
+                signatures[key]={fs::file_size(path),stampOf(path)};
             if (!copy && previous.contains(group) && previous.at(group).at("signatures")==signatures &&
                 fs::exists(local(dest/"cache",previous.at(group).at("file")))) continue;
             if (retry && pending.at("completed").contains(group)) {
