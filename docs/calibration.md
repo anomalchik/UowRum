@@ -1,6 +1,6 @@
-# Уточнение калибровки после выравнивания
+# Refining calibration after alignment
 
-Экспериментальная команда `calibrate` рассчитана на съёмку одним объективом при одинаковом разрешении. Она читает `cameras.json`, `tracks.csv` и `sparse.ply` из результата `align`. Фотографии и активные маски нужны в исходном проекте. Выберите новый каталог с запасом места для копий всех кадров в PNG.
+The experimental `calibrate` command is meant for photos taken with one lens at the same resolution. It reads `cameras.json`, `tracks.csv` and `sparse.ply` from the `align` result. The source project must contain the photos and active masks. Choose a new directory with enough space for PNG copies of all frames.
 
 ```powershell
 & $ur calibrate out/example out/guided out/calibrated
@@ -9,16 +9,16 @@
 & $ur mesh out/calibrated out/calibrated out/cal-dense out/cal-mesh --refined out/cal-refined --adaptive
 ```
 
-Для проекта без масок уберите `--use-masks` в обеих командах. В новом каталоге находятся проект `.uow` с исправленными снимками и масками в `cache/`, уточнённые позы и параметры камер в `cameras.json`, преобразованные координаты наблюдений в `tracks.csv` и обновлённые точки в `sparse.ply`. Метаданные проекта сохраняют сведения об исходной съёмке. Для расчёта глубины используются уточнённые параметры из `cameras.json`. Повторная калибровка этого результата запрещена. Старые карты глубины к исправленным снимкам не подходят.
+For a project without masks remove `--use-masks` from both commands. The new directory holds a `.uow` project with corrected photos and masks in `cache/`, refined camera poses and parameters in `cameras.json`, transformed observation coordinates in `tracks.csv` and updated points in `sparse.ply`. Project metadata keeps the details of the original capture. Depth is computed with the refined parameters from `cameras.json`. Calibrating this result again is not allowed. Old depth maps do not fit the corrected photos.
 
-## Модель
+## Model
 
-Совместная оптимизация уточняет координаты точек, позы камер, общий множитель фокусного расстояния и индивидуальные поправки по кадрам. Поза первой камеры стартовой пары закреплена. Применяется функция потерь Хьюбера с порогом 2 пикселя. Для логарифмов общего множителя и индивидуальных поправок заданы априорные стандартные отклонения 0,05 и 0,01 при шуме в один пиксель. Поправки ограничены по модулю 0,1 и 0,075 соответственно. Масштаб сцены остаётся условным; для сравнения двух облаков может понадобиться преобразование подобия.
+Joint optimisation refines point coordinates, camera poses, a common focal length factor and individual corrections per frame. The pose of the first camera of the starting pair is fixed. A Huber loss with a threshold of 2 pixels is used. The logarithms of the common factor and of the individual corrections have prior standard deviations of 0.05 and 0.01 for a noise of one pixel. The corrections are limited to 0.1 and 0.075 in absolute value. The scene scale stays arbitrary; comparing two clouds may require a similarity transform.
 
-В нормализованных координатах `(x,y)` множитель радиального искажения равен `1 + k1*r² + k2*r⁴`, где `r² = x² + y²`. Коэффициенты общие для серии. Проверяется монотонность преобразования до углов изображения. Главная точка фиксирована, тангенциальные искажения не оцениваются. К фото и маске применяется одно и то же обратное отображение с билинейной интерполяцией в исходных координатах до поворота EXIF. За пределами кадра пиксели чёрные.
+In normalised coordinates `(x,y)` the radial distortion factor is `1 + k1*r² + k2*r⁴`, where `r² = x² + y²`. The coefficients are shared by the series. The transform is checked to be monotonic up to the image corners. The principal point is fixed, tangential distortion is not estimated. The photo and the mask go through the same inverse mapping with bilinear interpolation in original coordinates before EXIF rotation. Pixels outside the frame are black.
 
-`cameras.json` содержит раздел `calibration` с коэффициентами, поправками фокуса, числом принятых шагов и значениями целевой функции. `median_raw_error_px` и `p95_raw_error_px` измерены в пикселях оригиналов по наблюдениям, которые участвовали в оптимизации. Для проекции на исправленные PNG используйте обычную модель pinhole без повторного применения коэффициентов.
+`cameras.json` contains a `calibration` section with the coefficients, focal corrections, the number of accepted steps and the objective values. `median_raw_error_px` and `p95_raw_error_px` are measured in original pixels over the observations used in the optimisation. To project onto the corrected PNG files use the ordinary pinhole model without applying the coefficients again.
 
-## Ограничения
+## Limitations
 
-Требуются минимум пять камер с двадцатью наблюдениями у каждой. Пределы: 500 кадров, 32 Мп на кадр, до миллиона точек. Это защитные ограничения; расход памяти зависит также от числа наблюдений. Слабое перекрытие, однообразные ракурсы, смешение объективов и ошибки соответствий могут дать неверные параметры даже при снижении ошибки на треках. Индивидуальная поправка фокуса может компенсировать другие ошибки модели. Проверяйте силуэты и геометрию результата.
+At least five cameras with twenty observations each are required. Limits: 500 frames, 32 MP per frame, up to a million points. These are safety limits; memory use also depends on the number of observations. Weak overlap, uniform viewpoints, mixed lenses and wrong matches can give incorrect parameters even when the track error goes down. The individual focal correction can compensate for other model errors. Check the silhouettes and the geometry of the result.

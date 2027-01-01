@@ -63,38 +63,38 @@ def run(folder,clicks,target,current=None):
 
 if __name__=="__main__":
     from PIL import Image
-    from uow_file import make_uow
+    from uow_file import make_uow,message
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
         save=[(20,12),(70,102)]
         create=[(20,12),(70,46),(466,400)]
         assert b"checked=0" in run(root,create+[(775,345)],None)
         assert b"checked=0" in run(root,create+save,None)
-        path=root/"Первое сохранение"
+        path=root/"保存 1"
         run(root,create+save,path)
         project=path.with_suffix(".uow")
         assert project.read_bytes()[:4]==b"UOW\x01"
         assert b"checked=0" in run(root,[(22,48)],project)
-        copy=root/"Второй проект.uow"
+        copy=root/"保存 2.uow"
         run(root,[(20,12),(70,130)],copy,project)
         assert copy.read_bytes()==project.read_bytes()
-        for clicks,name in (([(20,12),(70,74)],"simple"),([(22,48)],"Новый проект")):
+        for clicks,name in (([(20,12),(70,74)],"simple"),([(22,48)],"新規 1")):
             folder=root/name
             folder.mkdir()
             Image.new("RGB",(16,16)).save(folder/"a.png")
             views=[dict(photo="a.png",width=16,height=16,metadata=dict(orientation=1))]
-            target=make_uow(folder/"Сцена.uow",views)
+            target=make_uow(folder/"場面.uow",views)
             assert b"checked=1" in run(root,clicks,target)
             assert b"checked=1" in run(root,clicks,None,target)
             broken=folder/"bad"/"bad.uow"
             broken.parent.mkdir()
             broken.write_text("{")
             result=run(root,clicks,broken,target)
-            assert b"checked=1" in result and "Неверный заголовок".encode() in result,result
-        corrupt=root/"битый.uow"
+            assert b"checked=1" in result and message("err_uow_header") in result,result
+        corrupt=root/"破損.uow"
         corrupt.write_bytes(project.read_bytes()[:-1])
         result=run(root,[(22,48)],corrupt,target)
-        assert b"checked=1" in result and "Повреждён файл проекта".encode() in result,result
+        assert b"checked=1" in result and message("err_uow_damaged") in result,result
         # A malformed pose file must fail before replacing the currently open project.
         make_uow(target,views,{"poses/cameras.json":b"{"})
         result=run(root,[(22,48)],target,project)

@@ -1,4 +1,5 @@
 """Independent writer of the desktop project format; the reader is tools/uow.py."""
+import json
 from pathlib import Path
 import sys
 import time
@@ -7,6 +8,11 @@ import zlib
 import msgpack
 sys.path.append(str(Path(__file__).resolve().parents[1]/"tools"))
 from uow import contents,project_file,read_project,read_uow
+
+def message(key,*values):
+    """Text of the Russian interface as the window prints it."""
+    strings=Path(__file__).resolve().parents[1]/"res/strings/ru.json"
+    return json.loads(strings.read_text(encoding="utf-8"))[key].format(*values).encode()
 
 def write_uow(path,document):
     body=msgpack.packb(document,use_bin_type=True)

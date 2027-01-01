@@ -25,15 +25,21 @@ for key,text in base.items():
     other=seen.setdefault(text.casefold(),key)
     assert other==key,f"{key} repeats {other}: {text}"
 
+# Russian is only a translation: code, comments, scripts and documents are in English.
+for folder in ("apps","cmake","core","docs","gpu","include","io","res","tests","tools","vision"):
+    for path in (root/folder).rglob("*"):
+        if path.suffix in (".hpp",".cpp",".comp",".slint",".java",".py",".ps1",".md",".json",".xml",".svg",".txt",".cmake") and path!=root/"res/strings/ru.json":
+            assert not re.search("[\u0400-\u04ff]",path.read_text(encoding="utf-8")),f"{path}: Russian outside res/strings/ru.json"
+for name in ("README.md","CMakeLists.txt","THIRD_PARTY_NOTICES.md"):
+    assert not re.search("[\u0400-\u04ff]",(root/name).read_text(encoding="utf-8")),name
+
 used=set()
 for path in [*(root/"apps/desktop").iterdir(),*(root/"apps/common").iterdir()]:
     if path.suffix in (".hpp",".cpp",".slint"):
         source=path.read_text(encoding="utf-8")
-        assert not re.search("[А-Яа-яЁё]",source),f"{path.name}: move text to res/strings/"
         used|=set(re.findall(r"\bS(?:::|\.)([a-z]\w*)",source))
 for path in (root/"apps/android").rglob("*.java"):
     source=path.read_text(encoding="utf-8")
-    assert not re.search("[А-Яа-яЁё]",source),f"{path.name}: move text to res/strings/"
     used|=set(re.findall(r'"([a-z]\w*)"',source)) & base.keys()
     asked=set(re.findall(r'Text\.get\(\w+(?:\.this)?,"(\w+)"',source))
     assert asked<=base.keys(),(path.name,asked-base.keys())

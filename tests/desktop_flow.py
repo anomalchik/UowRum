@@ -73,10 +73,10 @@ def check_pyramids(image):
 
 with tempfile.TemporaryDirectory() as td:
     root=Path(td)
-    photos=root/"фото"
+    photos=root/"写真"
     create(photos)
-    project=root/"Обход"
-    filename="Сцена 1.uow"
+    project=root/"一周"
+    filename="場面 1.uow"
     form=root/"form.json"
     form.write_text(json.dumps(dict(photos=photos,masks=photos,target=project/filename),default=str))
     menu=click(20,12)
@@ -109,7 +109,7 @@ with tempfile.TemporaryDirectory() as td:
     assert before["archives"]["matches"]==dense["archives"]["matches"]
     window(click(85,154),click(375,48),(745,314,795,364),click(474,48),menu,save)
     assert config()["layers"][1]["erased"]
-    project=project.rename(root/"Перенос")
+    project=project.rename(root/"移動")
     assert b"goal=5 completed=5" in window(click(85,154),click(950,72),play,progress=5)
     surface=config()["runs"][-1]
     assert surface["stage"]==5 and len(config()["layers"])==3

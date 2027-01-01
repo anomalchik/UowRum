@@ -1,29 +1,29 @@
-# 0001. Границы вычислительного ядра и платформенных адаптеров
+# 0001. Boundaries of the engine and platform adapters
 
-Статус: принято для прототипа.
+Status: accepted for the prototype.
 
-## Контекст
+## Context
 
-CLI, будущие Slint и Android должны одинаково сопоставлять фотографии и маски. Просмотр списка снимков должен работать до загрузки Vulkan и без нейросетей.
+The CLI and the future Slint and Android apps must match photos with masks in the same way. Browsing the list of photos must work before Vulkan is loaded and without neural networks.
 
-## Решение
+## Decision
 
-| Цель CMake | Ответственность | Зависимости |
+| CMake target | Responsibility | Dependencies |
 |---|---|---|
-| `ur_core` | Типы проекта, сопоставление масок, модель pinhole, преобразования координат, генератор пар | Стандартная библиотека C++20 |
-| `ur_io` | Обход каталога, проверка заголовков, декодирование одного вида, JSON и PNG | `ur_core`, приватные stb и nlohmann/json |
-| `ur_gpu` | Обнаружение GPU, запуск SPIR-V, синхронизация и возврат результата | Приватные Vulkan-Headers и volk |
-| `ur_vision` | SIFT, взаимная проверка дескрипторов, фундаментальная матрица и гомография | `ur_core`, приватный OpenCV |
-| `ur_pipeline` | Анализ пары и серии, CSV, визуализация | `ur_vision`, `ur_io`, `ur_gpu`, приватный OpenCV |
-| `uowrum` | Аргументы, сообщения, последовательность вызовов | `ur_io`, `ur_gpu`, `ur_pipeline` |
+| `ur_core` | Project types, mask matching, pinhole model, coordinate transforms, pair generator | C++20 standard library |
+| `ur_io` | Directory listing, header checks, decoding of one view, JSON and PNG | `ur_core`, private stb and nlohmann/json |
+| `ur_gpu` | GPU discovery, running SPIR-V, synchronisation and returning the result | Private Vulkan-Headers and volk |
+| `ur_vision` | SIFT, mutual descriptor check, fundamental matrix and homography | `ur_core`, private OpenCV |
+| `ur_pipeline` | Analysis of a pair and a series, CSV, visualisation | `ur_vision`, `ur_io`, `ur_gpu`, private OpenCV |
+| `uowrum` | Arguments, messages, order of calls | `ur_io`, `ur_gpu`, `ur_pipeline` |
 
-Публичные заголовки `include/uowrum` не содержат типов Vulkan, JSON, графической оболочки и JNI. `Scan` описывает предложенные пары, `Project` хранит только принятые. Схемы 1 и 2 связывают исходники путями относительно проекта, на разных дисках допускают абсолютные пути. Схема 2 добавляет метаданные JPEG. Импорт не декодирует всю серию в RAM. Запись выполняется в новый каталог с публикацией манифеста через переименование.
+The public headers in `include/uowrum` contain no Vulkan, JSON, GUI or JNI types. `Scan` describes proposed pairs, `Project` stores only accepted ones. Schemas 1 and 2 refer to sources by paths relative to the project and allow absolute paths across drives. Schema 2 adds JPEG metadata. Import does not decode the whole series into RAM. Output goes to a new directory, and the manifest is published by renaming.
 
-Модель камеры работает в исходных координатах до EXIF, с центром первого пикселя в (0, 0) и глубиной вдоль Z. Преобразование `Orientation` связывает их с координатами просмотра. Отражение EXIF не изменяет систему координат камеры. Список пар выдаётся по запросу через callback: потребитель может прервать перебор без построения полной матрицы.
+The camera model works in original coordinates before EXIF, with the centre of the first pixel at (0, 0) and depth along Z. The `Orientation` transform links them to viewing coordinates. An EXIF reflection does not change the camera coordinate system. The list of pairs is produced on demand through a callback: the consumer can stop the enumeration without building the full matrix.
 
-## Ограничения и условия пересмотра
+## Limitations and reasons to reconsider
 
-- Операции GPU синхронны. Поскольку volk использует общую таблицу функций, создание контекста и выполнение сериализованы. Серия пар повторно использует один контекст, буфер и конвейер Vulkan. Внутри `withMatcher` запрещены повторный вход в GPU и сохранение переданного обработчика после завершения вызова. Для параллельной работы нужны таблицы функций на устройство и диспетчер очередей.
-- Предпросмотр использует упакованные RGB и маску. Для реконструкции хранить маску отдельным каналом наблюдений; прозрачный PNG служит для визуальной проверки и не заменяет исходное фото.
-- До введения кэша нужны устойчивые идентификаторы снимков, хеши, учёт EXIF и версия алгоритма. Отдельно предусмотреть автоматическую генерацию без чтения эталонных масок.
-- При подключении GUI вынести исполнение задач из CLI в общий сервис с прогрессом и отменой. Для Android обернуть его в C ABI и JNI. Код платформы остаётся за пределами ядра.
+- GPU operations are synchronous. volk uses a shared function table, so context creation and execution are serialised. A series of pairs reuses one Vulkan context, buffer and pipeline. Inside `withMatcher` it is forbidden to re-enter the GPU or to keep the passed handler after the call ends. Parallel work needs per-device function tables and a queue scheduler.
+- The preview uses packed RGB and a mask. For reconstruction, store the mask as a separate observation channel; a transparent PNG is for visual checks and does not replace the original photo.
+- A cache requires stable photo identifiers, hashes, EXIF handling and an algorithm version first. Automatic generation must be provided separately, without reading reference masks.
+- When the GUI is connected, move task execution from the CLI into a shared service with progress and cancellation. For Android, wrap it in a C ABI and JNI. Platform code stays outside the engine.

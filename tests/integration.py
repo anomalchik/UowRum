@@ -30,18 +30,18 @@ def png(file, width, height):
 
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
-    photos, masks = root / "кадры 1", root / "маски"
+    photos, masks = root / "写真 1", root / "型"
     photos.mkdir()
     masks.mkdir()
-    png(photos / "вид.01.png", 13, 11)
-    png(photos / "вид.01_msk.png", 13, 11)
-    png(photos / "вид.02.png", 13, 11)
+    png(photos / "面.01.png", 13, 11)
+    png(photos / "面.01_msk.png", 13, 11)
+    png(photos / "面.02.png", 13, 11)
     assert "Photos: 2\nMasks: 1" in run("scan", photos)
-    dest = root / "проект"
+    dest = root / "作業"
     run("import", photos, dest, "--use-masks", ok=False)
     assert not dest.exists()
     run("import", photos, dest)
-    manifest = dest / "проект.uow"
+    manifest = dest / "作業.uow"
     original = manifest.read_bytes()
     assert all("mask" not in v for v in read_uow(manifest)["input"]["views"])
     run("import", photos, dest, ok=False)
@@ -64,11 +64,11 @@ with tempfile.TemporaryDirectory() as temp:
     assert "unknown camera" in run("cameras", dest)
     manifest.write_bytes(original)
     args = ["--masks-dir", masks, "--template", "mask_{stem}.png"]
-    png(masks / "mask_вид.01.png", 13, 11)
-    png(masks / "mask_вид.02.png", 11, 13)
+    png(masks / "mask_面.01.png", 13, 11)
+    png(masks / "mask_面.02.png", 11, 13)
     run("import", photos, root / "bad", *args, "--use-masks", ok=False)
     run("import", photos, root / "without-masks", *args)
-    png(masks / "mask_вид.02.png", 13, 11)
+    png(masks / "mask_面.02.png", 13, 11)
     run("import", photos, root / "ok", *args, "--use-masks", "--mode", "turntable")
     data = read_project(root/"ok")
     assert data["mode"] == "turntable" and len(data["views"]) == 2

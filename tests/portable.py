@@ -1,7 +1,7 @@
 """Slint project creation, portable copy, selection and corrupt archive handling."""
 from pathlib import Path
 from PIL import Image
-from uow_file import make_uow,read_uow
+from uow_file import make_uow,read_uow,message
 import json,os,subprocess,sys,tempfile,zipfile,shutil
 
 def click(x,y):
@@ -22,7 +22,7 @@ def shot(*args,fields=None,ok=True):
 
 with tempfile.TemporaryDirectory() as td:
     root=Path(td)
-    photos=root/"Исходники"
+    photos=root/"元"
     photos.mkdir()
     for i in range(4):
         im=Image.new("RGB",(32,32),["white","black","orange","orange"][i])
@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory() as td:
     masks_btn=click(53,100)+click(100,126)
     create=menu+click(70,46)
     save=menu+click(70,102)
-    empty=root/"Улица.uow"
+    empty=root/"街.uow"
     assert b"checked=0" in shot(*create,*click(814,400),*save,fields=dict(target=""))
     assert not empty.exists()
     shot(*create,*click(814,400),*save,fields=dict(target=empty))
@@ -44,19 +44,19 @@ with tempfile.TemporaryDirectory() as td:
     assert b"checked=4" in shot(*draft,*create,*click(466,400),*click(655,440),fields=dict(photos=photos))
     assert b"checked=0" in shot(*draft,*create,*click(466,400),*click(501,440),fields=dict(photos=photos))
     # Saving through the unsaved-project prompt must finish before switching modes.
-    saved=root/"Черновик.uow"
+    saved=root/"下書き.uow"
     assert b"checked=0" in shot(*draft,*create,*click(466,400),*click(776,440),
                               fields=dict(photos=photos,target=saved))
     assert b"checked=4" in shot(saved)
     # A packed copy leaves the project unsaved and opens from a folder of its own.
-    packed=root/"Передача.uwz"
+    packed=root/"転送.uwz"
     shot(saved,*menu,*click(70,130),fields=dict(target=packed))
     with zipfile.ZipFile(packed) as z:
         assert z.testzip() is None
         names=z.namelist()
-        assert "Передача.uow" in names and any(n.startswith("cache/images-") for n in names),names
+        assert "転送.uow" in names and any(n.startswith("cache/images-") for n in names),names
     for _ in range(2): assert b"checked=4" in shot(packed)
-    assert (root/"Передача/Передача.uow").is_file() and not (root/"Передача 2").exists()
+    assert (root/"転送/転送.uow").is_file() and not (root/"転送 2").exists()
     for table in (True,False):
         dest=root/f"{table}.uow"
         result=shot(*create,*click(640 if table else 466,400),*click(775,345),*masks_btn,*apply,*apply,
@@ -78,11 +78,11 @@ with tempfile.TemporaryDirectory() as td:
             assert any(r>180 and r>g+40 for _,(r,g,b) in badge.crop((0,0,18,18)).getcolors())
             assert any(b>160 for _,(r,g,b) in badge.crop((22,3,35,15)).getcolors())
     shutil.rmtree(photos)
-    copy=root/"Копия 1.uow"
+    copy=root/"複製 1.uow"
     # A file in place of a directory makes publication fail. Keep the current project.
     prior=dest.read_bytes()
     failure=shot(dest,*menu,*click(65,130),fields=dict(target=empty/"blocked.uow"))
-    assert "Не удалось сохранить проект".encode() in failure and b"checked=4" in failure
+    assert message("save_failed","") in failure and b"checked=4" in failure
     assert dest.read_bytes()==prior
     shot(dest,*menu,*click(65,130),fields=dict(target=copy))
     assert read_uow(copy)["archives"]["images"]["file"]!=info["archives"]["images"]["file"]
@@ -98,12 +98,12 @@ with tempfile.TemporaryDirectory() as td:
     assert b"checked=4" in shot(copy)
     cfg=read_uow(copy)
     assert "mask-" in cfg["input"]["views"][0]["mask"]
-    masks=root/"замена"
+    masks=root/"交換"
     masks.mkdir()
     Image.new("L",(32,32),128).save(masks/"pre_1_end.png")
     result=shot(copy,*masks_btn,*apply,*apply,*save,
                 fields=dict(masks=masks,pattern="pre_{stem}_end.png"))
-    assert "Пропущено: 3".encode() in result and "Заменить: 1".encode() in result,result
+    assert message("import_report",0,1,3,1) in result,result
     assert read_uow(copy)["input"]["views"][1]["mask"].endswith("pre_1_end.png")
     shot(copy,*menu,*click(115,157),*click(288,186),*click(712,510))
     from PIL import ImageChops
