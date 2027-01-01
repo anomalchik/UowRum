@@ -61,7 +61,8 @@ void reconstruct(const fs::path& photos,const fs::path& run,bool fresh,Mode mode
         if (!file) throw std::runtime_error("Cannot write the result, storage may be full");
     };
     step(1,{"pairs","poses"},[&](const Progress& progress) {
-        matchStage(project,run,cfg,masks,progress,.95);
+        matchStage(project,run,cfg,masks,progress,.95,{exchange::earlierOf(run)});
+        fs::remove_all(exchange::earlierOf(run));
     });
     step(2,{"poses/sparse.ply"},[&](const Progress& progress) { sparseStage(project,run,cfg,progress); });
     step(3,{"dense"},[&](const Progress& progress) { denseStage(project,run,cfg,masks,DensePass::maps,progress); });
@@ -278,13 +279,14 @@ JNIEXPORT jobjectArray JNICALL Java_org_uowrum_app_Core_unpack(JNIEnv* env,jclas
 JNIEXPORT jstring JNICALL Java_org_uowrum_app_Core_parameters(JNIEnv* env,jclass,jstring mode) {
     return env->NewStringUTF(app::parameterList(exchange::modeOf(text(env,mode))).dump().c_str());
 }
+JNIEXPORT jstring JNICALL Java_org_uowrum_app_Core_presets(JNIEnv* env,jclass) { return env->NewStringUTF(app::presetList().dump().c_str()); }
 JNIEXPORT jstring JNICALL Java_org_uowrum_app_Core_quality(JNIEnv* env,jclass,jstring work) {
     try {
         return env->NewStringUTF(app::upgradeQuality(exchange::quality(text(env,work))).dump().c_str());
     } catch (const std::exception& e) { raise(env,e.what());return nullptr; }
 }
 JNIEXPORT jstring JNICALL Java_org_uowrum_app_Core_network(JNIEnv* env,jclass) {
-    return env->NewStringUTF(app::Json{{"url",app::objectNetwork.url},{"size",app::objectNetwork.size},{"ready",app::installed(app::objectNetwork)}}.dump().c_str());
+    return env->NewStringUTF(app::Json{{"name",app::objectNetwork.name},{"url",app::objectNetwork.url},{"size",app::objectNetwork.size},{"ready",app::installed(app::objectNetwork)}}.dump().c_str());
 }
 JNIEXPORT void JNICALL Java_org_uowrum_app_Core_models(JNIEnv* env,jclass,jstring folder) { setenv("UOWRUM_MODELS",text(env,folder).c_str(),1); }
 JNIEXPORT void JNICALL Java_org_uowrum_app_Core_install(JNIEnv* env,jclass,jstring source,jstring language) {

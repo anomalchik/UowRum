@@ -7,6 +7,8 @@
 #include <uowrum/pair_report.hpp>
 #include <uowrum/sfm.hpp>
 #include <uowrum/gpu.hpp>
+#include <algorithm>
+#include <cstring>
 
 namespace app {
 // Values of projects made before a parameter existed; for an empty object all defaults.
@@ -18,7 +20,7 @@ inline Json upgradeQuality(Json q,bool legacySurface=false,Mode mode=Mode::objec
     fill("pairNeighbours",mode==Mode::environment && q.at("pairMode")==1?20:5);
     fill("mesh",4);
     fill("lens",q.value("refineFocal",false)?1:2);
-    fill("matchRatio",84);fill("guided",true);
+    fill("matchRatio",84);fill("guided",true);fill("rematch",false);
     fill("sparseLimit",0);fill("sparseViews",2);
     fill("depthSide",1600);fill("depthSources",8);fill("depthRounds",2);
     fill("denseLimit",0);fill("denseViews",3);
@@ -51,6 +53,7 @@ inline Json runParameters(const Json& q,Mode mode,size_t count) {
     const size_t window=pairs==2?0:pairs==1?q.at("pairNeighbours").get<size_t>():automatic;
     Json result{{"pairWindow",window},{"pairing",2},{"meshQuality",q.value("mesh",4)}};
     for (auto [step,key]:parameterStages) if (!result.contains(key)) result[key]=q.at(key);
+    result["rematch"]=q.value("rematch",false);
     if (mode==Mode::environment) result["subject"]=false;
     return result;
 }
@@ -74,8 +77,39 @@ inline int usableStages(const Json& run,const Json& saved,const Json& chosen,Mod
 }
 // Parameters of the stages that are still to be calculated.
 inline void updateRun(Json& run,const Json& wanted) {
+    if (run.at("stage")==0) run["rematch"]=wanted.at("rematch");
     for (auto [step,key]:parameterStages)
         if (step>run.at("stage").get<int>() && !(run.contains("source") && step<5)) run[key]=wanted.at(key);
+}
+
+// Ready sets of the parameters that trade time and memory for quality. Everything else, such as the choice of pairs, stays.
+inline Json presetList() {
+    const Json fast{{"photoSide",1600},{"maxFeatures",4096},{"depthSide",1200},{"depthSources",4},{"depthRounds",1},
+        {"meshCell",150},{"maxFaces",500000},{"refine",0},{"refineSide",1024},{"texture",2048}};
+    const Json fine{{"photoSide",2400},{"maxFeatures",8192},{"depthSide",3200},{"depthSources",8},{"depthRounds",2},
+        {"meshCell",100},{"maxFaces",8000000},{"refine",1},{"refineSide",3072},{"texture",8192}};
+    const auto defaults=upgradeQuality({});
+    Json usual;
+    for (const auto& [key,value]:fast.items()) usual[key]=defaults.at(key);
+    Json list=Json::array();
+    list.push_back({{"title","preset_fast"},{"hint","preset_fast_hint"},{"values",fast}});
+    list.push_back({{"title","preset_usual"},{"hint","preset_usual_hint"},{"values",usual}});
+    list.push_back({{"title","preset_fine"},{"hint","preset_fine_hint"},{"values",fine}});
+    return list;
+}
+inline Json applyPreset(Json q,int preset) {
+    q.update(presetList().at(size_t(preset)).at("values"));
+    return q;
+}
+// -1: values of the user's own.
+inline int presetOf(const Json& q) {
+    const auto list=presetList();
+    for (size_t i=0;i<list.size();++i) {
+        bool same=true;
+        for (const auto& [key,value]:list[i].at("values").items()) same&=q.at(key)==value;
+        if (same) return int(i);
+    }
+    return -1;
 }
 
 // What the user may choose for a stage. Texts are keys of res/strings; numbers have limits, choices have values.
@@ -98,6 +132,7 @@ inline Json parameterList(Mode mode) {
     list.push_back(choice(1,"lens","lens_calibration",{0,1,2},{"no","lens_focal","lens_full"}));
     list.push_back(number(1,"matchRatio","match_ratio",50,95));
     list.push_back(flag(1,"guided","guided_search"));
+    list.push_back(flag(1,"rematch","match_again"));
     list.push_back(number(2,"sparseLimit","max_points",0,100000000));
     list.push_back(number(2,"sparseViews","min_views",2,10));
     list.push_back(pixels(3,"depthSide","photo_side",{800,1200,1600,2400,3200}));
@@ -120,8 +155,67 @@ inline Json parameterList(Mode mode) {
     return list;
 }
 
-// share: part of the progress taken by the matching.
-inline void matchStage(const Project& p,const fs::path& run,const Json& cfg,bool masks,const Progress& progress,double share=.65) {
+// Recognises a file by its content: names change on the way between devices.
+inline std::string fingerprint(const fs::path& file) {
+    std::ifstream in(file,std::ios::binary);
+    if (!in) return {};
+    uint64_t hash=14695981039346656037u,size=0;
+    std::vector<char> buffer(1<<18);
+    do {
+        in.read(buffer.data(),std::streamsize(buffer.size()));
+        const auto n=size_t(in.gcount());
+        std::fill(buffer.begin()+ptrdiff_t(n),buffer.begin()+ptrdiff_t(std::min(buffer.size(),(n+7)/8*8)),0);
+        for (size_t i=0;i<n;i+=8) {
+            uint64_t word;
+            std::memcpy(&word,buffer.data()+i,8);
+            hash=(hash^word)*1099511628211u;
+            hash^=hash>>32;
+        }
+        size+=n;
+    } while (in);
+    return std::to_string(size)+"-"+std::to_string(hash);
+}
+inline SearchOptions searchOptions(const Json& cfg) {
+    return {cfg.value("maxFeatures",0u),cfg.value("photoSide",0u),cfg.value("matchRatio",84)/100.,cfg.value("guided",true)};
+}
+// What the pairs were found from: pairs/inputs.json. Only pairs made the same way can be used again.
+inline Json pairInputs(const Project& p,const Json& cfg,bool masks) {
+    Json views=Json::array();
+    for (const auto& v:p.views) views.push_back({{"photo",fingerprint(v.photo)},{"mask",masks && v.mask?fingerprint(*v.mask):""}});
+    return {{"version",1},{"views",views},{"search",{{"maxFeatures",cfg.value("maxFeatures",8192)},{"photoSide",cfg.value("photoSide",2400)},
+        {"matchRatio",cfg.value("matchRatio",84)},{"guided",cfg.value("guided",true)}}}};
+}
+// Calculations made before the list existed.
+inline void describePairs(const fs::path& pairs,const Project& p,const Json& cfg) {
+    if (fs::exists(pairs/"pairs.csv") && !fs::exists(pairs/"inputs.json")) writeJson(pairs/"inputs.json",pairInputs(p,cfg,false));
+}
+// Pairs of photographs compared in an earlier calculation are taken from there, whatever became of its other stages.
+inline SeriesReport matchPairs(const Project& p,const fs::path& target,const Json& cfg,bool masks,const PairOptions& options,
+                               const std::vector<fs::path>& earlier,const Progress& progress) {
+    const auto inputs=pairInputs(p,cfg,masks);
+    EarlierPairs best;
+    ptrdiff_t most=1;
+    if (!cfg.value("rematch",false)) for (const auto& dir:earlier) {
+        if (!fs::exists(dir/"inputs.json") || !fs::exists(dir/"pairs.csv") || !fs::exists(dir/"observations.csv")) continue;
+        const auto old=readJson(dir/"inputs.json");
+        if (old.at("version")!=inputs.at("version") || old.at("search")!=inputs.at("search")) continue;
+        std::vector<int> index;
+        for (const auto& view:inputs.at("views")) {
+            const auto& list=old.at("views");
+            const auto found=std::ranges::find(list,view);
+            index.push_back(found==list.end() || view.at("photo")==""?-1:int(found-list.begin()));
+        }
+        const auto known=std::ranges::count_if(index,[](int i){return i>=0;});
+        if (known>most) { most=known;best={dir,std::move(index)}; }
+    }
+    const auto report=analyzeSeries(p,options,masks,target,MatchProfile::thorough,progress,searchOptions(cfg),best);
+    writeJson(target/"inputs.json",inputs); // the last file: the pairs are complete
+    return report;
+}
+
+// share: part of the progress taken by the matching; earlier: folders with pairs of former calculations.
+inline SeriesReport matchStage(const Project& p,const fs::path& run,const Json& cfg,bool masks,const Progress& progress,double share=.65,
+                       const std::vector<fs::path>& earlier={}) {
     const bool table=p.mode==Mode::turntable;
     PairOptions pairs{cfg.value("pairWindow",5u),table};
     if (!pairs.window.value()) {
@@ -129,8 +223,7 @@ inline void matchStage(const Project& p,const fs::path& run,const Json& cfg,bool
         if (table) pairs.window=std::max<size_t>(1,p.views.size()/2);
         else pairs.window.reset();
     }
-    const SearchOptions search{cfg.value("maxFeatures",0u),cfg.value("photoSide",0u),cfg.value("matchRatio",84)/100.,cfg.value("guided",true)};
-    analyzeSeries(p,pairs,masks,run/"pairs",MatchProfile::thorough,progress.range(0,share),search);
+    const auto report=matchPairs(p,run/"pairs",cfg,masks,pairs,earlier,progress.range(0,share));
     AlignOptions options;
     options.progress=progress.range(share,1);
     options.guideMasks=masks;
@@ -141,6 +234,7 @@ inline void matchStage(const Project& p,const fs::path& run,const Json& cfg,bool
     options.deferCloud=true;
     alignProject(p,run/"pairs",run/"poses",options);
     progress(1);
+    return report;
 }
 inline void sparseStage(const Project& p,const fs::path& run,const Json& cfg,const Progress& progress) {
     buildSparseCloud(p,run/"poses",progress,cfg.value("sparseLimit",0u),cfg.value("sparseViews",2u));

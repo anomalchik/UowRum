@@ -21,6 +21,8 @@ final class Core {
     /** What can be chosen for the stages, a list for the screen of parameters; quality: the present choice. Both are JSON. */
     static native String parameters(String mode);
     static native String quality(String work);
+    /** Ready sets of values, a JSON list. */
+    static native String presets();
     /** Masks for the chosen photographs: by the network, otherwise by the background of a turntable. They appear in target. */
     static native void mask(String photos,String work,String temp,String mode,String[] excluded,boolean neural,String target);
     /** The network that finds objects: address, size and whether it is installed, JSON. models: where networks are kept. */

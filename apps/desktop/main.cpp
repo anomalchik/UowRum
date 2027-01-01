@@ -124,7 +124,20 @@ fs::path reconstructProject(Document& job,Images p,fs::path run,int pause,StageP
         throw std::runtime_error("Incomplete set of masks");
     if (completed<1) {
         stage=1;
-        matchStage(*p,run,cfg,masks,stage.work(1));
+        std::vector<fs::path> earlier;
+        for (const auto& r:job.runs) {
+            const auto folder=local(job.work(),r.at("id"));
+            if (r.contains("source") || folder==run || !fs::is_directory(folder/"pairs")) continue;
+            // Without masks nothing but the parameters could have changed since.
+            if (r.value("stage",0)>0 && !r.value("masks",true)) {
+                Project old{p->mode,{}};
+                for (const auto& i:r.at("inputs")) old.views.push_back(job.photos->views.at(i.get<size_t>()));
+                describePairs(folder/"pairs",old,r);
+            }
+            earlier.push_back(folder/"pairs");
+        }
+        const auto report=matchStage(*p,run,cfg,masks,stage.work(1),.65,earlier);
+        job.runs.back()["reusedPairs"]=report.reused;
         job.checkpoint(1,p,run);
     }
     if (cancel) return {};
@@ -320,7 +333,7 @@ int main(int argc,char** argv) try {
         const auto item=[](const std::vector<int>& values,int index) {return values[std::clamp(index,0,int(values.size())-1)];};
         return {{"photoSide",item(photoSides,ui->get_q_photo_side())},{"maxFeatures",number(ui->get_q_max_features(),500,8192,8192)},
                 {"pairMode",ui->get_q_pair_mode()},{"pairNeighbours",number(ui->get_q_pair_neighbours(),1,100,5)},{"tableSolver",ui->get_q_table_solver()},{"lens",ui->get_q_lens()},
-                {"matchRatio",number(ui->get_q_match_ratio(),50,95,84)},{"guided",ui->get_q_guided()},
+                {"matchRatio",number(ui->get_q_match_ratio(),50,95,84)},{"guided",ui->get_q_guided()},{"rematch",ui->get_q_rematch()},
                 {"sparseLimit",parseLimit(ui->get_q_sparse_limit(),0)},{"sparseViews",number(ui->get_q_sparse_views(),2,10,2)},
                 {"depthSide",item(depthSides,ui->get_q_depth_side())},{"depthSources",number(ui->get_q_depth_sources(),2,8,8)},
                 {"depthRounds",number(ui->get_q_depth_rounds(),1,5,2)},
@@ -342,7 +355,7 @@ int main(int argc,char** argv) try {
         };
         ui->set_q_photo_side(position(photoSides,"photoSide"));ui->set_q_max_features(number("maxFeatures"));
         ui->set_q_pair_mode(q.at("pairMode"));ui->set_q_pair_neighbours(number("pairNeighbours"));ui->set_q_table_solver(q.at("tableSolver"));ui->set_q_lens(q.at("lens"));
-        ui->set_q_match_ratio(number("matchRatio"));ui->set_q_guided(q.at("guided"));
+        ui->set_q_match_ratio(number("matchRatio"));ui->set_q_guided(q.at("guided"));ui->set_q_rematch(q.at("rematch"));
         ui->set_q_sparse_limit(number("sparseLimit"));ui->set_q_sparse_views(number("sparseViews"));
         ui->set_q_depth_side(position(depthSides,"depthSide"));ui->set_q_depth_sources(number("depthSources"));
         ui->set_q_depth_rounds(number("depthRounds"));
@@ -354,12 +367,14 @@ int main(int argc,char** argv) try {
         ui->set_q_smooth(number("smooth"));ui->set_q_max_faces(number("maxFaces"));ui->set_q_min_faces(number("minFaces"));
         ui->set_q_photo_colors(q.at("photoColors"));ui->set_q_subject(q.at("subject"));
         ui->set_q_texture(position(textureSides,"texture"));ui->set_q_reduce_glare(q.at("reduceGlare"));
+        ui->set_q_preset(presetOf(q));
     };
     // Completed stages of a run that still match the chosen parameters.
     auto usable=[&](const Json& run) { return usableStages(run,doc.quality,readQuality(),project->mode); };
     bool refreshSteps=false;
     ui->on_quality_ok([&]{
         doc.quality=readQuality();
+        if (const int preset=ui->get_q_preset();ui->get_quality_step()==0 && preset>=0) doc.quality=applyPreset(doc.quality,preset);
         applyQuality(doc.quality);
         refreshSteps=true;
     });

@@ -8,7 +8,10 @@ import android.media.ExifInterface;
 import android.os.Bundle;
 import android.util.LruCache;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
 import android.widget.FrameLayout;
@@ -28,7 +31,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Photographs of the project: look at them, remove the bad ones. A long press starts a choice of several. */
+/** Photographs of the project: look at them, remove the bad ones. A long press starts a choice of several, moving on without lifting the finger extends it. */
 public final class ReviewActivity extends Activity {
     private final ExecutorService loader=Executors.newFixedThreadPool(3);
     private final LruCache<String,Bitmap> small=new LruCache<>(200);
@@ -57,7 +60,6 @@ public final class ReviewActivity extends Activity {
             describe(cell.badge,photos.get(i));
             cell.image.setAlpha(project.excluded.contains(photos.get(i).getName())?.48f:1);
             cell.badge.setOnClickListener(v -> { if (chosen.isEmpty()) use(photos.get(i));else toggle(i); });
-            cell.badge.setOnLongClickListener(v -> { toggle(i);return true; });
             return cell;
         }
     };
@@ -90,6 +92,90 @@ public final class ReviewActivity extends Activity {
             image.setScaleY(on?.86f:1);
             setActivated(on);
         }
+    }
+
+    /** Holding a photograph and moving chooses all up to the finger; a quick movement scrolls as usual. */
+    private final class Grid extends GridView {
+        private static final int HOLD=200; // ms, once the choice has begun
+        private final int slop=ViewConfiguration.get(ReviewActivity.this).getScaledTouchSlop();
+        private final Runnable hold=this::begin,roll=this::roll;
+        private final Set<File> before=new HashSet<>();
+        private boolean sweeping,adding;
+        private float x,y,downX,downY;
+        private int anchor,last;
+
+        Grid() { super(ReviewActivity.this); }
+
+        private void begin() {
+            anchor=pointToPosition((int)downX,(int)downY);
+            if (anchor==INVALID_POSITION) return;
+            // The photograph under the finger decides whether the others are added or taken back.
+            adding=!chosen.contains(photos.get(anchor));
+            before.clear();
+            before.addAll(chosen);
+            last=INVALID_POSITION;
+            sweeping=true;
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            MotionEvent stop=MotionEvent.obtain(0,0,MotionEvent.ACTION_CANCEL,x,y,0);
+            super.dispatchTouchEvent(stop);
+            stop.recycle();
+            extend();
+            roll();
+        }
+        private void extend() {
+            // The finger may leave the grid or stand between two photographs.
+            int i=pointToPosition((int)Math.max(0,Math.min(getWidth()-1,x)),(int)Math.max(0,Math.min(getHeight()-1,y)));
+            if (i==INVALID_POSITION || i==last) return;
+            last=i;
+            chosen.clear();
+            chosen.addAll(before);
+            List<File> range=photos.subList(Math.min(anchor,i),Math.max(anchor,i)+1);
+            if (adding) chosen.addAll(range);
+            else range.forEach(chosen::remove);
+            show();
+        }
+        /** Near the upper and the lower edge the grid moves by itself, the faster the closer. */
+        private void roll() {
+            if (!sweeping) return;
+            int edge=Ui.px(getContext(),72);
+            float beyond=y<edge?y-edge:y>getHeight()-edge?y-getHeight()+edge:0;
+            if (beyond!=0) {
+                scrollListBy(Math.round(Math.max(-1,Math.min(1,beyond/edge))*Ui.px(getContext(),14)));
+                extend();
+            }
+            postOnAnimation(roll);
+        }
+        private void finish() {
+            removeCallbacks(hold);
+            removeCallbacks(roll);
+            sweeping=false;
+        }
+
+        @Override public boolean dispatchTouchEvent(MotionEvent e) {
+            x=e.getX();y=e.getY();
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    finish();
+                    downX=x;downY=y;
+                    postDelayed(hold,chosen.isEmpty()?ViewConfiguration.getLongPressTimeout():HOLD);
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (sweeping) { extend();return true; }
+                    if (Math.hypot(x-downX,y-downY)>slop) removeCallbacks(hold);
+                    break;
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    removeCallbacks(hold);
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    boolean mine=sweeping;
+                    finish();
+                    if (mine) return true;
+                    break;
+            }
+            return sweeping || super.dispatchTouchEvent(e);
+        }
+        @Override protected void onDetachedFromWindow() { finish();super.onDetachedFromWindow(); }
     }
 
     @Override protected void onCreate(Bundle state) {
@@ -134,13 +220,12 @@ public final class ReviewActivity extends Activity {
         trash=Ui.icon(this,R.drawable.trash,Text.get(this,"remove"),() -> remove(new ArrayList<>(chosen)));
         for (ImageView v:new ImageView[]{cover,ready,all,trash}) top.addView(v,new LinearLayout.LayoutParams(key,key));
         page.addView(top);
-        GridView grid=new GridView(this);
+        GridView grid=new Grid();
         grid.setNumColumns(3);
         grid.setHorizontalSpacing(gap);
         grid.setVerticalSpacing(gap);
         grid.setAdapter(adapter);
         grid.setOnItemClickListener((parent,v,i,id) -> { if (chosen.isEmpty()) open(i);else toggle(i); });
-        grid.setOnItemLongClickListener((parent,v,i,id) -> { toggle(i);return true; });
         page.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
         root.addView(page);
 
@@ -152,7 +237,7 @@ public final class ReviewActivity extends Activity {
         large.addView(picture,new FrameLayout.LayoutParams(-1,-1));
         // The left and the right half of the picture go through the series.
         picture.setOnTouchListener((v,e) -> {
-            if (e.getAction()==android.view.MotionEvent.ACTION_UP) {
+            if (e.getAction()==MotionEvent.ACTION_UP) {
                 v.performClick();
                 open(shown+(e.getX()<v.getWidth()/2f?-1:1));
             }
@@ -205,8 +290,11 @@ public final class ReviewActivity extends Activity {
     }
 
     private void refresh() {
-        boolean choosing=!chosen.isEmpty();
         poses=project.poses();
+        show();
+    }
+    private void show() {
+        boolean choosing=!chosen.isEmpty();
         if (large.getVisibility()==View.VISIBLE && shown<photos.size()) describe(sign,photos.get(shown));
         cover.setVisibility(!choosing && (fresh || project.masked())?View.VISIBLE:View.GONE);
         cover.setAlpha(covered?1:.45f);

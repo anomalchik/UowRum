@@ -286,7 +286,8 @@ export component Viewer inherits Window {
     callback command(int);
     in-out property <int> dialog;
     in property <int> project-mode: 0;
-    in-out property <int> quality-step: 1;
+    in-out property <int> quality-step: 1; // 0: presets
+    in-out property <int> q-preset: 1;
     in-out property <int> q-photo-side: 2;
     in-out property <string> q-max-features: "8192";
     in-out property <int> q-pair-mode: 0;
@@ -298,6 +299,7 @@ export component Viewer inherits Window {
     in-out property <int> q-lens: 2;
     in-out property <string> q-match-ratio: "84";
     in-out property <bool> q-guided: true;
+    in-out property <bool> q-rematch;
     in-out property <string> q-sparse-limit: "0";
     in-out property <string> q-sparse-views: "2";
     in-out property <int> q-depth-side: 2;
@@ -321,7 +323,7 @@ export component Viewer inherits Window {
     callback quality-ok();
     callback quality-cancel();
     function open-quality(step: int) {
-        if !root.busy && root.running-step == 0 && step >= 1 && step <= 6 {
+        if !root.busy && root.running-step == 0 && step >= 0 && step <= 6 {
             Dropdowns.opened = "";
             root.quality-step = step;
             root.dialog = 6;
@@ -406,6 +408,7 @@ export component Viewer inherits Window {
             MenuText { label: S.processing; entries: [
                     root.cancellable ? (root.running-step==0 ? S.cancel : S.stop_after_stage) : S.run,
                     S.limit_volume,
+                    S.preset + "…",
                     S.params_matching + "…",
                     S.params_sparse + "…",
                     S.params_depth + "…",
@@ -413,7 +416,7 @@ export component Viewer inherits Window {
                     S.params_mesh + "…",
                     S.params_texture + "…"];
                 choose(i) => {
-                    if i >= 2 { root.open-quality(i - 1); }
+                    if i >= 2 { root.open-quality(i - 2); }
                     else if i == 1 { if root.editing { root.action(34); } else { root.tip = S.tip_select_points; } }
                     else if root.cancellable { root.cancel(); }
                     else if root.can-run || (root.goal >= 5 && root.editing && root.meshable) { root.build(root.goal); }
@@ -916,8 +919,23 @@ export component Viewer inherits Window {
             Command { x: 304px; y: 78px; width: 136px; primary: true; label: S.save + "…"; activate => {root.action(2);} }
         }
     }
+    if root.dialog==6 && root.quality-step==0: ParamWindow {
+        title: S.preset; box-height: 278px;
+        accept => { root.dialog = 0; root.quality-ok(); }
+        reject => { root.dialog = 0; root.quality-cancel(); }
+        for text[i] in [{title: S.preset_fast, hint: S.preset_fast_hint},{title: S.preset_usual, hint: S.preset_usual_hint},
+                        {title: S.preset_fine, hint: S.preset_fine_hint}]: Rectangle {
+            y: i * 56px; height: 50px; border-width: 1px; border-radius: 3px;
+            border-color: root.q-preset == i ? #89b2da : #36393e;
+            background: root.q-preset == i ? #354454 : preset-hit.has-hover ? #2f3236 : transparent;
+            Label { x: 12px; y: 5px; height: 20px; width: parent.width - 24px; text: text.title; }
+            Label { x: 12px; y: 25px; height: 20px; width: parent.width - 24px; text: text.hint; color: #a4a8ae; }
+            preset-hit := TouchArea { clicked => { root.q-preset = i; } }
+        }
+        if root.q-preset < 0: Label { x: 12px; y: 168px; height: 20px; width: parent.width - 24px; text: S.preset_own; color: #a4a8ae; }
+    }
     if root.dialog==6 && root.quality-step==1: ParamWindow {
-        title: S.params_matching; box-height: 382px + root.match-rows;
+        title: S.params_matching; box-height: 416px + root.match-rows;
         accept => { root.dialog = 0; root.quality-ok(); }
         reject => { root.dialog = 0; root.quality-cancel(); }
         SectionTitle { y: 0px; text: S.general; }
@@ -942,9 +960,10 @@ export component Viewer inherits Window {
         }
         SectionTitle { y: 180px + root.match-rows; text: S.advanced; }
         Rectangle {
-            y: 202px + root.match-rows; height: 80px; border-width: 1px; border-color: #36393e; border-radius: 3px; z: 1;
+            y: 202px + root.match-rows; height: 114px; border-width: 1px; border-color: #36393e; border-radius: 3px; z: 1;
             Label { x: 12px; y: 9px; height: 28px; width: 202px; text: S.match_ratio + ":"; }
             CheckOption { x: 12px; y: 45px; width: 416px; label: S.guided_search; checked <=> root.q-guided; }
+            CheckOption { x: 12px; y: 79px; width: 416px; label: S.match_again; checked <=> root.q-rematch; }
             Entry { x: 216px; y: 9px; width: 214px; height: 28px; value <=> root.q-match-ratio; }
         }
     }

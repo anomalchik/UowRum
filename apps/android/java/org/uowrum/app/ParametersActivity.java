@@ -16,6 +16,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Iterator;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -53,6 +54,7 @@ public final class ParametersActivity extends Activity {
     private void fill() throws JSONException {
         page.removeAllViews();
         JSONArray list=new JSONArray(Core.parameters(project.mode));
+        page.addView(presets());
         LinearLayout card=null;
         int stage=0;
         boolean changed=false;
@@ -77,6 +79,36 @@ public final class ParametersActivity extends Activity {
             project.quality().delete();
             try { chosen=new JSONObject(Core.quality(""));fill(); } catch (JSONException e) { throw new IllegalStateException(e); }
         }),Ui.below(this,20));
+    }
+
+    /** Ready sets of values; none is marked when the user has chosen values of his own. */
+    private View presets() throws JSONException {
+        JSONArray all=new JSONArray(Core.presets());
+        LinearLayout block=Ui.column(this),row=new LinearLayout(this);
+        TextView head=Ui.text(this,Text.get(this,"preset"),15,Ui.ACCENT);
+        head.setPadding(0,Ui.px(this,12),0,Ui.px(this,8));
+        block.addView(head);
+        String hint=Text.get(this,"preset_own");
+        for (int i=0;i<all.length();++i) {
+            JSONObject p=all.getJSONObject(i),values=p.getJSONObject("values");
+            boolean mine=true;
+            for (Iterator<String> k=values.keys();k.hasNext();) { String key=k.next();mine&=values.get(key).toString().equals(String.valueOf(chosen.opt(key))); }
+            if (mine) hint=Text.get(this,p.getString("hint"));
+            TextView button=Ui.button(this,Text.get(this,p.getString("title")),mine?Ui.PRIMARY:Ui.CARD,() -> {
+                if (!free()) return;
+                try { for (Iterator<String> k=values.keys();k.hasNext();) { String key=k.next();chosen.put(key,values.get(key)); } } catch (JSONException e) { throw new IllegalStateException(e); }
+                save();
+            });
+            button.setPadding(0,0,0,0);
+            LinearLayout.LayoutParams place=new LinearLayout.LayoutParams(0,-2,1);
+            if (i>0) place.leftMargin=Ui.px(this,8);
+            row.addView(button,place);
+        }
+        block.addView(row);
+        TextView words=Ui.text(this,hint,14,Ui.DIM);
+        words.setPadding(0,Ui.px(this,8),0,0);
+        block.addView(words);
+        return block;
     }
 
     private boolean same(String key) { return chosen.opt(key)!=null && chosen.opt(key).toString().equals(String.valueOf(usual.opt(key))); }
@@ -148,8 +180,11 @@ public final class ParametersActivity extends Activity {
     }
 
     private void set(String key,Object value) {
+        try { chosen.put(key,value); } catch (JSONException e) { throw new IllegalStateException(e); }
+        save();
+    }
+    private void save() {
         try {
-            chosen.put(key,value);
             File file=project.quality(),fresh=new File(file.getPath()+".tmp");
             file.getParentFile().mkdirs();
             Files.write(fresh.toPath(),chosen.toString().getBytes(StandardCharsets.UTF_8));

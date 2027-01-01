@@ -128,8 +128,30 @@ void desktopProject(const fs::path& dir) {
         const auto other=app::readUow(app::openPacked(package));
         const auto& r=other.at("runs").back();
         require(other.at("runs").size()==4 && r.at("source")=="11" && r.at("maxFaces")==5000 && other.at("quality").at("maxFaces")==5000,"surface with other parameters");
+        write(copy/"pairs/inputs.json","{}");
         require(exchange::prepare(now,copy,true).at("maxFaces")==5000 && !exchange::completed(copy) && !fs::exists(copy/"link.json"),"fresh calculation");
+        require(fs::exists(exchange::earlierOf(copy)/"inputs.json") && !fs::exists(copy/"pairs"),"pairs of the former calculation");
+        exchange::prepare(now,copy,false);
+        require(fs::exists(exchange::earlierOf(copy)/"inputs.json"),"pairs after an interrupted calculation");
     }
+    // Presets change the same parameters and stay within the limits of the screens.
+    const auto presets=app::presetList();
+    for (int i=0;i<int(presets.size());++i) {
+        auto own=app::upgradeQuality({});
+        own["pairMode"]=2;own["subject"]=false;
+        const auto q=app::applyPreset(own,i);
+        require(app::presetOf(q)==i && q.at("pairMode")==2 && !q.at("subject").get<bool>(),"preset");
+        require(presets[i].at("values").size()==presets[0].at("values").size(),"values of a preset");
+        for (const auto& item:app::parameterList(Mode::object)) {
+            const auto& value=q.at(item.at("key").get<std::string>());
+            if (item.contains("values")) require(std::ranges::count(item.at("values"),value)==1,"choice of a preset");
+            if (item.contains("low")) require(value>=item.at("low") && value<=item.at("high"),"limits of a preset");
+        }
+        own=q;own["maxFaces"]=12345;
+        require(app::presetOf(own)==-1,"own values");
+    }
+    require(app::presetOf(app::upgradeQuality({}))==1,"the defaults are a preset");
+
     // Which photographs are compared is a choice in every kind of project.
     const auto window=[](Mode mode,int pairs,size_t count) {
         auto chosen=app::upgradeQuality({});

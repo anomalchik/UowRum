@@ -7,6 +7,7 @@
 #include <cstring>
 #include <fstream>
 #include <iomanip>
+#include <map>
 #include <stdexcept>
 
 namespace ur {
@@ -80,6 +81,97 @@ void draw(const Prepared& left,const Prepared& right,const Verification& geometr
     std::memcpy(pixels.data(),rgba.data,pixels.size()*sizeof(uint32_t));
     writePreview(file,{uint32_t(canvas.cols),uint32_t(height)},pixels);
 }
+// Text of earlier results: lines of a pair of photographs.
+class PairStore {
+public:
+    struct Entry { std::string summary;std::streamoff begin=0,end=0; };
+    explicit PairStore(const EarlierPairs& source):index(source.index) {
+        if (index.empty()) return;
+        std::ifstream in(source.directory/"pairs.csv",std::ios::binary);
+        std::string line;
+        std::getline(in,line);
+        while (std::getline(in,line)) {
+            const auto [key,rest]=split(line);
+            entries[key].summary=line.substr(rest);
+        }
+        observations.open(source.directory/"observations.csv",std::ios::binary);
+        if (entries.empty() || !observations) throw std::runtime_error("Cannot read the earlier pairs");
+    }
+    // Numbers in the earlier series, in the order that it used.
+    const Entry* find(size_t i,size_t j,bool& swapped) const {
+        if (index.empty() || index.at(i)<0 || index.at(j)<0) return nullptr;
+        for (bool s:{false,true}) {
+            const auto found=entries.find({index[s?j:i],index[s?i:j]});
+            if (found!=entries.end()) { swapped=s;return &found->second; }
+        }
+        return nullptr;
+    }
+    // New pairs refer to features by number: those found again have to be the same. Otherwise nothing is reused.
+    bool open(const std::vector<Features>& views) {
+        if (index.empty()) return true;
+        std::map<int,const Features*> again;
+        for (size_t i=0;i<views.size();++i) if (index[i]>=0 && views[i].original.width) again[index[i]]=&views[i];
+        std::string line;
+        std::getline(observations,line);
+        auto at=std::streamoff(observations.tellg());
+        std::pair<int,int> previous{-1,-1};
+        while (std::getline(observations,line)) {
+            const auto [key,rest]=split(line);
+            auto& e=entries[key];
+            if (key!=previous) { e.begin=at;previous=key; }
+            at+=std::streamoff(line.size())+1;
+            e.end=at;
+            const auto f=fields(line);
+            for (int side=0;side<2;++side) {
+                const auto found=again.find(side?key.second:key.first);
+                if (found==again.end()) continue;
+                const auto& points=found->second->points;
+                const auto id=size_t(std::stoul(f.at(2+side)));
+                if (id>=points.size() || std::abs(points[id].x-std::stod(f.at(4+2*side)))>1e-3 ||
+                    std::abs(points[id].y-std::stod(f.at(5+2*side)))>1e-3) { index.clear();return false; }
+            }
+        }
+        observations.clear();
+        return true;
+    }
+    // Returns the state of the pair.
+    std::string copy(const Entry& e,size_t i,size_t j,bool swapped,std::ostream& summary,std::ostream& out) {
+        auto s=fields(e.summary);
+        if (swapped) std::swap(s.at(0),s.at(1));
+        summary<<i+1<<','<<j+1;
+        for (const auto& value:s) summary<<','<<value;
+        summary<<'\n';
+        observations.clear();
+        observations.seekg(e.begin);
+        std::string line;
+        for (auto at=e.begin;at<e.end && std::getline(observations,line);at+=std::streamoff(line.size())+1) {
+            auto f=fields(line);
+            if (swapped) { std::swap(f.at(2),f.at(3));std::swap(f.at(4),f.at(6));std::swap(f.at(5),f.at(7)); }
+            out<<i+1<<','<<j+1;
+            for (size_t k=2;k<f.size();++k) out<<','<<f[k];
+            out<<'\n';
+        }
+        return s.back();
+    }
+private:
+    static std::pair<std::pair<int,int>,size_t> split(const std::string& line) {
+        const auto a=line.find(','),b=line.find(',',a+1);
+        if (b==std::string::npos) throw std::runtime_error("Damaged list of pairs");
+        return {{std::stoi(line)-1,std::stoi(line.substr(a+1))-1},b+1};
+    }
+    static std::vector<std::string> fields(const std::string& line) {
+        std::vector<std::string> list;
+        for (size_t from=0;;) {
+            const auto to=line.find(',',from);
+            list.push_back(line.substr(from,to-from));
+            if (to==std::string::npos) return list;
+            from=to+1;
+        }
+    }
+    std::vector<int> index;
+    std::map<std::pair<int,int>,Entry> entries;
+    std::ifstream observations;
+};
 }
 
 PairReport analyzePair(const Project& project,size_t first,size_t second,bool useMasks,
@@ -108,18 +200,36 @@ PairReport analyzePair(const Project& project,size_t first,size_t second,bool us
 }
 
 SeriesReport analyzeSeries(const Project& project,PairOptions options,bool useMasks,
-                           const fs::path& output,MatchProfile profile,Progress progress,const SearchOptions& search) {
+                           const fs::path& output,MatchProfile profile,Progress progress,const SearchOptions& search,
+                           const EarlierPairs& earlier) {
     const auto count=project.views.size();
     if (count<2 || count>500) throw std::invalid_argument("Expected 2 to 500 frames");
     if (options.closedLoop && !options.window)
         throw std::invalid_argument("Full enumeration already includes the seam");
     if (fs::exists(output)) throw std::runtime_error("Choose a new result directory");
-    std::vector<Features> views;
-    views.reserve(count);
-    for (const auto& view : project.views) {
-        auto input=loadImage(view,useMasks);
-        views.push_back(sift(view.size,input.rgb,input.mask,profile,search));
-        progress(.4*views.size()/count);
+    if (!earlier.index.empty() && earlier.index.size()!=count) throw std::invalid_argument("Wrong list of earlier photographs");
+    PairStore store(earlier);
+    // Only photographs of new pairs are searched for features.
+    std::vector<char> needed(count,0);
+    visitPairs(count,options,[&](CandidatePair pair) {
+        bool swapped;
+        if (!store.find(pair.first,pair.second,swapped)) needed[pair.first]=needed[pair.second]=1;
+        return true;
+    });
+    std::vector<Features> views(count);
+    const auto detect=[&] {
+        size_t done=0;
+        const auto all=size_t(std::ranges::count(needed,1));
+        for (size_t i=0;i<count;++i) if (needed[i] && !views[i].original.width) {
+            auto input=loadImage(project.views[i],useMasks);
+            views[i]=sift(project.views[i].size,input.rgb,input.mask,profile,search);
+            progress(.4*double(++done)/double(all));
+        }
+    };
+    detect();
+    if (!store.open(views)) {
+        std::ranges::fill(needed,1);
+        detect();
     }
     if (!fs::create_directories(output)) throw std::runtime_error("Output directory exists");
     std::ofstream summary(output/"pairs.csv",std::ios::binary);
@@ -135,6 +245,14 @@ SeriesReport analyzeSeries(const Project& project,PairOptions options,bool useMa
     withMatcher([&](const MatchFunction& match){
         report.pairs=visitPairs(count,options,[&](CandidatePair pair){
             const auto i=pair.first,j=pair.second;
+            bool swapped=false;
+            if (const auto* known=store.find(i,j,swapped)) {
+                const auto state=store.copy(*known,i,j,swapped,summary,observations);
+                ++(state=="PLANAR_OR_ROTATION"?report.planar:state=="EPIPOLAR_SUPPORT"?report.epipolar:report.insufficient);
+                ++report.reused;
+                matching.count(++processed,total);
+                return true;
+            }
             const auto& a=views[i];
             const auto& b=views[j];
             const double ratio=search.ratio>0 ? search.ratio : profile==MatchProfile::thorough ? 0.84 : 0.78;

@@ -4,8 +4,6 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
-import android.content.pm.PackageInfo;
-import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.ImageDecoder;
 import android.graphics.Outline;
@@ -31,8 +29,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
-import java.text.DateFormat;
-import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -42,6 +38,7 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity {
     private final ExecutorService loader=Executors.newSingleThreadExecutor();
     private LinearLayout list;
+    private String language;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -51,15 +48,9 @@ public final class MainActivity extends Activity {
         root.setFitsSystemWindows(true);
         LinearLayout page=Ui.column(this);
         LinearLayout bar=Ui.bar(this,Ui.text(this,"UowRum",20,Ui.TEXT),false);
-        try {
-            // Builds of one version differ only by the time of installation.
-            PackageInfo info=getPackageManager().getPackageInfo(getPackageName(),0);
-            TextView version=Ui.text(this,info.versionName+"   ·   "+DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(new Date(info.lastUpdateTime)),13,Ui.DIM);
-            version.setPadding(0,0,Ui.px(this,12),0);
-            bar.addView(version);
-        } catch (PackageManager.NameNotFoundException e) {
-            throw new IllegalStateException(e);
-        }
+        bar.addView(Ui.icon(this,R.drawable.settings,Text.get(this,"settings"),() -> startActivity(new Intent(this,SettingsActivity.class))),
+            new LinearLayout.LayoutParams(Ui.px(this,48),Ui.px(this,48)));
+        language=Text.language(this);
         page.addView(bar);
         ScrollView scroll=new ScrollView(this);
         list=Ui.column(this);
@@ -148,6 +139,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (!Text.language(this).equals(language)) { recreate();return; }
         list.removeAllViews();
         List<Project> projects=Project.all(this);
         if (projects.isEmpty()) {

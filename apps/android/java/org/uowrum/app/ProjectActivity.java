@@ -25,20 +25,15 @@ import android.widget.Toast;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import org.json.JSONException;
-import org.json.JSONObject;
 
 /** One project: where to take photographs from, then the model with the list of stages above it. */
 public final class ProjectActivity extends Activity {
-    private static final int IMPORT=1,NETWORK=2;
+    private static final int IMPORT=1;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private Project project;
     private ModelView model;
@@ -167,53 +162,10 @@ public final class ProjectActivity extends Activity {
         WorkService.mask(this,now,neural);
     }
     private void network() {
-        JSONObject about;
-        try { about=new JSONObject(Core.network()); } catch (JSONException e) { throw new IllegalStateException(e); }
-        if (about.optBoolean("ready")) { startMasks(true);return; }
-        new AlertDialog.Builder(this).setTitle(Text.get(this,"network_file")).setMessage(Text.get(this,"network_needed",about.optLong("size")/1000000))
+        if (Network.ready(this)) { startMasks(true);return; }
+        new AlertDialog.Builder(this).setTitle(Text.get(this,"network_file")).setMessage(Text.get(this,"network_needed"))
             .setNegativeButton(Text.get(this,"cancel"),null)
-            .setNeutralButton(Text.get(this,"choose_file"),(d,w) ->
-                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),NETWORK))
-            .setPositiveButton(Text.get(this,"download"),(d,w) -> fetch(about.optLong("size"),() -> {
-                HttpURLConnection link=(HttpURLConnection)new URL(about.optString("url")).openConnection();
-                link.setConnectTimeout(15000);
-                link.setReadTimeout(30000);
-                if (link.getResponseCode()!=200) throw new IOException("HTTP "+link.getResponseCode());
-                return link.getInputStream();
-            })).show();
-    }
-    private interface Source { InputStream open() throws IOException; }
-    /** Brings the network from anywhere; the core checks it. */
-    private void fetch(long size,Source source) {
-        if (copying!=null) return;
-        copying=Text.get(this,"downloading",0);
-        new Thread(() -> {
-            File file=new File(getCacheDir(),"network.tmp");
-            String problem=null;
-            try (InputStream in=source.open();OutputStream out=Files.newOutputStream(file.toPath())) {
-                byte[] part=new byte[1<<16];
-                long got=0;
-                for (int n;(n=in.read(part))>0 && got<=size;) {
-                    out.write(part,0,n);
-                    got+=n;
-                    copying=Text.get(this,"downloading",Math.min(100,100*got/size));
-                }
-            } catch (IOException|RuntimeException e) {
-                problem=Text.get(this,"err_download",e.getMessage());
-            }
-            if (problem==null) try {
-                Core.install(file.getPath(),Text.language(this));
-            } catch (RuntimeException e) {
-                problem=e.getMessage();
-            }
-            file.delete();
-            copying=null;
-            String message=problem;
-            runOnUiThread(() -> {
-                if (message!=null) say(message);
-                else { say(Text.get(this,"model_installed"));startMasks(true); }
-            });
-        },"network").start();
+            .setPositiveButton(Text.get(this,"settings"),(d,w) -> startActivity(new Intent(this,SettingsActivity.class))).show();
     }
 
     private void rename() {
@@ -256,12 +208,6 @@ public final class ProjectActivity extends Activity {
 
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
-        if (request==NETWORK && result==RESULT_OK && data!=null && data.getData()!=null) {
-            long size;
-            try { size=new JSONObject(Core.network()).getLong("size"); } catch (JSONException e) { throw new IllegalStateException(e); }
-            fetch(size,() -> getContentResolver().openInputStream(data.getData()));
-            return;
-        }
         if (request!=IMPORT || result!=RESULT_OK || data==null || copying!=null) return;
         List<Uri> files=new ArrayList<>();
         ClipData many=data.getClipData();

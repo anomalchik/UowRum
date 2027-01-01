@@ -229,3 +229,12 @@ with tempfile.TemporaryDirectory() as td:
         assert names and all(crc(run,n)==crc(parent,n) for n in names)
         name=("dense","dense/dense.ply") if goal==4 else ("sparse","poses/sparse.ply")
         assert f"element vertex {count}\n".encode() in member(*name)
+    # Another calibration needs new poses, but the photographs are not compared again unless the user wants it.
+    total=len(member("matches","pairs/pairs.csv").splitlines())-1 if "pairs/pairs.csv" in str(limited["archives"]["matches"]) else 0
+    for again in (False,True):
+        limited["quality"].update(lens=0 if again else 1,rematch=again)
+        write_uow(project/filename,limited)
+        assert b"goal=1 completed=1" in window(click(110,72),play)
+        limited=config()
+        run=limited["runs"][-1]
+        assert run["stage"]==1 and total and run["reusedPairs"]==(0 if again else total),run

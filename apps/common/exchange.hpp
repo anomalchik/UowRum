@@ -16,6 +16,8 @@ inline Mode modeOf(const std::string& name) { return name=="turntable"?Mode::tur
 inline fs::path marker(const fs::path& run,int k) { return run/("done-"+std::to_string(k)); }
 inline fs::path originOf(const fs::path& run) { return run.parent_path()/"origin"; }
 inline fs::path orderOf(const fs::path& photos) { return photos.parent_path()/"order.json"; }
+// Pairs of the former calculation while the new one compares photographs.
+inline fs::path earlierOf(const fs::path& run) { return run.parent_path()/"earlier"; }
 // Parameters of the stages chosen by the user; empty for the defaults.
 inline fs::path qualityOf(const fs::path& run) { return run.parent_path()/"quality.json"; }
 inline Json quality(const fs::path& run) { return fs::exists(qualityOf(run))?app::readJson(qualityOf(run)):Json::object(); }
@@ -76,6 +78,21 @@ inline Json prepare(const Project& p,const fs::path& run,bool fresh) {
     const auto wanted=parameters(run,p);
     Json cfg=wanted;
     if (!done) {
+        const auto pairs=run/"pairs";
+        if (fs::exists(marker(run,1)) && fs::exists(run/"parameters.json") && !fs::exists(pairs/"inputs.json")) {
+            const auto old=loadProject(run/"input");
+            // The list was not kept yet. Files of photographs that are newer may be others under the same names.
+            const auto made=fs::last_write_time(marker(run,1));
+            if (std::ranges::all_of(old.views,[&](const View& v) {
+                std::error_code ec;
+                const auto time=fs::last_write_time(v.photo,ec);
+                return !v.mask && (ec || time<=made);
+            })) app::describePairs(pairs,old,app::readJson(run/"parameters.json"));
+        }
+        if (fs::exists(pairs/"inputs.json")) {
+            fs::remove_all(earlierOf(run));
+            fs::rename(pairs,earlierOf(run));
+        }
         fs::remove_all(run);
         fs::create_directories(run);
         saveProject(p,run/"input");

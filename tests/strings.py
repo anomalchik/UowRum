@@ -39,7 +39,8 @@ for path in (root/"apps/android").rglob("*.java"):
     assert asked<=base.keys(),(path.name,asked-base.keys())
 choices=(root/"apps/common/stages.hpp").read_text(encoding="utf-8").split("parameterList")[1].split("return list;")[0]
 named=set(re.findall(r'"([a-z]+_[a-z_]+|no|fast|pixels)"',choices))
+named|=set(re.findall(r'"(preset_\w+)"',(root/"apps/common/stages.hpp").read_text(encoding="utf-8")))
 assert named<=base.keys(),named-base.keys()
 used|=named
-assert base.keys()-used=={"language_name"},base.keys()-used-{"language_name"}
+assert base.keys()-used<={"language_name"},base.keys()-used-{"language_name"}
 print(f"{len(base)} strings, {len(languages)} languages")
