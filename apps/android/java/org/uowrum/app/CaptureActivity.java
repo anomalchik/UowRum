@@ -71,8 +71,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class CaptureActivity extends Activity implements SensorEventListener,TextureView.SurfaceTextureListener {
     private static final int AUTO=0,TIME=1,MANUAL=2;
     private static final long PAUSE=700,INTERVAL=2000; // milliseconds
-    private static final double BLUR=8,SHARP=3,STILL=.06,CALM=.1; // pixels of the photograph, allowed and wished; radians per second
-    private static final double SHORTEST=.008; // seconds of exposure
+    private static final double BLUR=8,STILL=.06,CALM=.1; // pixels of the photograph; radians per second
 
     private final Handler main=new Handler(Looper.getMainLooper());
     private Project project;
@@ -110,8 +109,8 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private CameraDevice device;
     private CameraCaptureSession session;
     private ImageReader reader;
-    // A separate photograph stops the video for 0.6 s. Full pictures without compression come all the
-    // time instead, and one of them is kept.
+    // Every photograph is a request of its own: only these get the full processing of the camera and
+    // their own exposure. Without compression it does not stop the video for 0.6 s as JPEG does.
     private boolean plain=true;
     private volatile double shotTime;
     private volatile int shotIso;
@@ -129,7 +128,10 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private double rate;
     private volatile double exposure=.02;
     private volatile int sensitivity; // zero if the camera does not tell it
-    private int most=1;
+    private volatile int boosted=100,flicker; // percent after the sensor; frequency of the mains in the light
+    private int least=1,most=1,boostMost=100;
+    private volatile double lit,shotLit; // brightness of the video now and at the last shot
+    private volatile double lift=1; // what photographs need to be as bright as the video
     private boolean manual;
     private double pace; // pixels per second at the last decision
     private volatile boolean focused;
@@ -455,11 +457,12 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             Integer turn=camera.get(CameraCharacteristics.SENSOR_ORIENTATION);
             float focal=lenses==null || lenses.length==0 || size==null || size.getWidth()<=0?.75f:lenses[0]/size.getWidth();
             Image.Plane plane=image.getPlanes()[0];
+            lit=brightness(plane.getBuffer(),image.getWidth(),image.getHeight(),plane.getRowStride());
+            dim=lit<16;
             if (project.table) {
                 turnTable(image,plane,turn==null?90:turn,focal,rotation,time);
                 return;
             }
-            dim=brightness(plane,image.getWidth(),image.getHeight())<16;
             float[] spot=aim;
             boolean now=spot!=null;
             if (now) { followed=(int)spot[2];if (aim==spot) aim=null; }
@@ -483,11 +486,10 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         }
     }
     private volatile boolean dim; // too dark to see details
-    private static double brightness(Image.Plane plane,int w,int h) {
-        ByteBuffer data=plane.getBuffer();
+    private static double brightness(ByteBuffer data,int w,int h,int stride) {
         long sum=0;
         int n=0;
-        for (int y=0;y<h;y+=16) for (int x=0;x<w;x+=16,++n) sum+=data.get(y*plane.getRowStride()+x)&255;
+        for (int y=0;y<h;y+=16) for (int x=0;x<w;x+=16,++n) sum+=data.get(y*stride+x)&255;
         return (double)sum/n;
     }
     // For tuning on a computer: input of the tracker, only if the folder "track" has been created by hand.
@@ -586,6 +588,9 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             manual=range!=null && abilities!=null && Arrays.stream(abilities).anyMatch(a -> a==CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR);
             // More only multiplies the noise.
             most=manual?Math.min(range.getUpper(),6400):1;
+            least=manual?range.getLower():1;
+            Range<Integer> after=camera.get(CameraCharacteristics.CONTROL_POST_RAW_SENSITIVITY_BOOST_RANGE);
+            boostMost=after==null?100:Math.min(after.getUpper(),400);
             StreamConfigurationMap map=camera.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             Size photo=largest(map.getOutputSizes(ImageFormat.JPEG),17000000);
             Size whole=largest(map.getOutputSizes(ImageFormat.YUV_420_888),17000000);
@@ -617,7 +622,6 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             stream.addTarget(surface);
             List<OutputConfiguration> outputs=new ArrayList<>(List.of(new OutputConfiguration(surface),new OutputConfiguration(reader.getSurface())));
             stream.addTarget(eyes.getSurface());
-            if (plain) stream.addTarget(reader.getSurface());
             outputs.add(new OutputConfiguration(eyes.getSurface()));
             // Stabilized pictures would not agree with the sensors.
             stream.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
@@ -667,6 +671,9 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             if (time!=null) exposure=time/1e9;
             Integer iso=result.get(CaptureResult.SENSOR_SENSITIVITY);
             if (iso!=null) sensitivity=iso;
+            Integer boost=result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST),lamp=result.get(CaptureResult.STATISTICS_SCENE_FLICKER);
+            boosted=boost==null?100:boost;
+            flicker=lamp==null?0:lamp==CaptureResult.STATISTICS_SCENE_FLICKER_50HZ?50:lamp==CaptureResult.STATISTICS_SCENE_FLICKER_60HZ?60:0;
             Integer focus=result.get(CaptureResult.CONTROL_AF_STATE);
             focused=focus==null || focus==CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED ||
                 focus==CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED || focus==CaptureResult.CONTROL_AF_STATE_INACTIVE;
@@ -683,10 +690,11 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private void decide() {
         long since=System.currentTimeMillis()-last;
         // The focal length of a phone camera is about 0.75 of the width of its photograph.
-        double moving=reader==null?1e9:(rate+speed)*.75*reader.getWidth()+turning*reader.getHeight(),blur=moving*shutterTime(moving);
+        double moving=reader==null?1e9:(rate+speed)*.75*reader.getWidth()+turning*reader.getHeight();
         pace=moving;
-        double time=shutterTime(moving);
-        light.setText(sensitivity==0?"":Ui.exposure(time,isoFor(time)));
+        Shutter plan=plan();
+        double blur=moving*(plan==null?exposure:plan.seconds);
+        light.setText(plan!=null?Ui.exposure(plan.seconds,plan.total()):sensitivity==0?"":Ui.exposure(exposure,sensitivity));
         int spot=mode==AUTO && running && (!project.table || spinning && visible)?guide.due():-1;
         if (spot<0) arrived=0;
         else if (arrived==0) arrived=System.currentTimeMillis();
@@ -724,15 +732,14 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private long told,arrived,calm;
     private volatile long streamed;
 
-    /** Seconds of exposure for a photograph when the picture moves by so many pixels per second. */
-    private double shutterTime(double moving) {
-        if (plain || !manual || sensitivity==0) return exposure;
-        double wished=Math.min(exposure,Math.max(SHORTEST,SHARP/Math.max(1,moving)));
-        // The lost light is replaced by sensitivity as far as the sensor allows.
-        return Math.max(wished,exposure*sensitivity/most);
+    /** Exposure of a photograph taken now, null if the camera chooses it. */
+    private Shutter plan() {
+        return !manual || sensitivity==0?null:Shutter.plan(exposure*sensitivity*boosted/100*lift,pace,flicker,least,most,boostMost);
     }
-
-    private int isoFor(double time) { return time<exposure*.95?(int)Math.min(most,Math.round(sensitivity*exposure/time)):sensitivity; }
+    private void best(CaptureRequest.Builder still,CaptureRequest.Key<Integer> key,CameraCharacteristics.Key<int[]> modes,int value) {
+        int[] all=camera.get(modes);
+        if (all!=null && Arrays.stream(all).anyMatch(m -> m==value)) still.set(key,value);
+    }
 
     private void show() {
         shutter.running(running);
@@ -744,30 +751,36 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private void take(int place) {
         if (session==null || saving || reader==null) return;
         try {
-            double time=shutterTime(pace);
-            shotTime=time;
-            shotIso=isoFor(time);
-            if (plain) wanted.set(true);
-            else {
-                CaptureRequest.Builder still=device.createCaptureRequest(CameraDevice.TEMPLATE_VIDEO_SNAPSHOT);
-                still.addTarget(reader.getSurface());
-                still.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
-                if (manual && sensitivity>0 && time<exposure*.95) {
-                    still.set(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_OFF);
-                    still.set(CaptureRequest.SENSOR_EXPOSURE_TIME,(long)(time*1e9));
-                    still.set(CaptureRequest.SENSOR_SENSITIVITY,isoFor(time));
-                }
+            Shutter plan=plan();
+            shotTime=plan==null?exposure:plan.seconds;
+            shotIso=plan==null?sensitivity:plan.total();
+            shotLit=lit;
+            CaptureRequest.Builder still=device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+            still.addTarget(reader.getSurface());
+            still.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+            best(still,CaptureRequest.NOISE_REDUCTION_MODE,CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY);
+            best(still,CaptureRequest.EDGE_MODE,CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES,CaptureRequest.EDGE_MODE_HIGH_QUALITY);
+            best(still,CaptureRequest.TONEMAP_MODE,CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES,CaptureRequest.TONEMAP_MODE_HIGH_QUALITY);
+            best(still,CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES,CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY);
+            if (plan!=null) {
+                still.set(CaptureRequest.CONTROL_ENABLE_ZSL,false); // a picture taken before would have another exposure
+                still.set(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_OFF);
+                still.set(CaptureRequest.SENSOR_EXPOSURE_TIME,(long)(plan.seconds*1e9));
+                still.set(CaptureRequest.SENSOR_SENSITIVITY,plan.iso);
+                if (boostMost>100) still.set(CaptureRequest.CONTROL_POST_RAW_SENSITIVITY_BOOST,plan.boost);
+            }
+            if (!plain) {
                 still.set(CaptureRequest.JPEG_QUALITY,(byte)96);
                 // All photographs keep the axes of the sensor; the turn is only written to EXIF.
                 still.set(CaptureRequest.JPEG_ORIENTATION,0);
-                wanted.set(true);
-                session.capture(still.build(),new CameraCaptureSession.CaptureCallback() {
-                    @Override public void onCaptureFailed(CameraCaptureSession s,CaptureRequest r,CaptureFailure f) { wanted.set(false);main.post(() -> saving=false); }
-                },background);
             }
+            wanted.set(true);
+            session.capture(still.build(),new CameraCaptureSession.CaptureCallback() {
+                @Override public void onCaptureFailed(CameraCaptureSession s,CaptureRequest r,CaptureFailure f) { wanted.set(false);main.post(() -> saving=false); }
+            },background);
             saving=true;
             last=System.currentTimeMillis();
-            Log.i("UowRum","Shot, mode "+mode+", place "+place+", exposure "+time+" of "+exposure+", sensitivity "+sensitivity+", speed "+speed+", rate "+rate);
+            Log.i("UowRum","Shot, mode "+mode+", place "+place+", exposure "+shotTime+" of "+exposure+", sensitivity "+shotIso+" of "+sensitivity+" x "+boosted+", flicker "+flicker+", speed "+speed+", rate "+rate);
             guide.shot(place);
             guide.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         } catch (CameraAccessException|IllegalStateException e) {
@@ -782,12 +795,19 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             if (image==null || !wanted.getAndSet(false)) return;
             int w=image.getWidth(),h=image.getHeight();
             byte[] bytes;
+            Log.i("UowRum","Photograph after "+(System.currentTimeMillis()-last)+" ms");
             boolean ready=image.getFormat()==ImageFormat.JPEG;
             if (ready) {
                 ByteBuffer data=image.getPlanes()[0].getBuffer();
                 bytes=new byte[data.remaining()];
                 data.get(bytes);
-            } else bytes=copy(image);
+            } else {
+                bytes=copy(image);
+                // The exposure alone does not tell how bright the processing makes a picture.
+                double got=brightness(ByteBuffer.wrap(bytes),w,h,w),wanted=shotLit;
+                if (manual && wanted>20 && wanted<200 && got>5) lift=Math.max(.5,Math.min(3,lift*Math.max(.5,Math.min(2,Math.pow(wanted/got,1.5)))));
+                Log.i("UowRum","Brightness "+got+" of "+wanted+", lift "+lift);
+            }
             new Handler(writer.getLooper()).post(() -> save(bytes,ready,w,h));
         } catch (RuntimeException e) {
             fail(e.getMessage());

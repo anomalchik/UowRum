@@ -1461,7 +1461,7 @@ int main(int argc,char** argv) try {
                 std::cout<<"goal="<<ui->get_goal()<<" completed="<<ui->get_completed()<<" stopped="<<ui->get_stopped_step()<<'\n';
                 std::cout<<"camera_scene="<<ui->get_camera_scene()<<" pins="<<(ui->get_pins()?ui->get_pins()->row_count():0)<<'\n';
                 std::cout<<"language="<<languages[activeLanguage].code<<" vsync="<<ui->get_vsync()<<'\n';
-                std::cout<<"dialog="<<ui->get_dialog()<<" quality_step="<<ui->get_quality_step()
+                std::cout<<"dialog="<<ui->get_dialog()<<" quality_step="<<ui->get_quality_step()<<" preset="<<(ui->get_quality_step()>0?stagePresetOf(readQuality(),ui->get_quality_step()):-1)
                          <<" notice="<<str(ui->get_notice())<<" message="<<str(ui->get_message())<<'\n';
                 std::cout<<"registered="<<registration.cams.size()<<" pairs="<<(ui->get_pairs()?ui->get_pairs()->row_count():0)<<'\n';
                 if (project) for (size_t i=0;i<project->views.size();++i) {

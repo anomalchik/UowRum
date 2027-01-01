@@ -156,6 +156,10 @@ else()
     endforeach()
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
+      find_program(JAVAC javac HINTS "${CMAKE_CURRENT_SOURCE_DIR}/.tools/jdk-21.0.13.1+2/bin")
+      if(JAVAC)
+        add_test(NAME shutter COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/shutter.py" "${JAVAC}")
+      endif()
       add_test(NAME import_cli COMMAND "${Python3_EXECUTABLE}"
                "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration.py" "$<TARGET_FILE:uowrum>")
       add_test(NAME visibility_cli COMMAND "${Python3_EXECUTABLE}"

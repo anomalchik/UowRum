@@ -150,6 +150,16 @@ void desktopProject(const fs::path& dir) {
         own=q;own["maxFaces"]=12345;
         require(app::presetOf(own)==-1,"own values");
     }
+    // A preset only fills in what the user sees and can choose.
+    for (auto mode:{app::Mode::object,app::Mode::turntable,app::Mode::environment}) {
+        const auto shown=app::parameterList(mode);
+        for (const auto& preset:app::presetList()) for (const auto& [key,value]:preset.at("values").items()) {
+            const auto p=std::ranges::find_if(shown,[&](const app::Json& one){return one.at("key")==key;});
+            require(p!=shown.end() && !p->contains("only"),"a preset has no hidden parameters");
+            require(p->contains("values")?std::ranges::find(p->at("values"),value)!=p->at("values").end():
+                value>=p->at("low") && value<=p->at("high"),"values of a preset can be chosen by hand");
+        }
+    }
     for (int stage=1;stage<=6;++stage) {
         const auto list=app::stagePresets(stage);
         require(list.size()==(stage==2 || stage==4?0u:stage==1?2u:3u),"presets of a stage");

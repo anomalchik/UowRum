@@ -81,52 +81,59 @@ public final class ParametersActivity extends Activity {
         }),Ui.below(this,20));
     }
 
-    /** Ready sets of values; none is marked when the user has chosen values of his own. */
+    /** Ready sets of values: a choice only fills in the parameters below. */
     private View presets() throws JSONException {
         JSONArray all=new JSONArray(Core.presets());
-        LinearLayout block=Ui.column(this),row=new LinearLayout(this);
-        TextView head=Ui.text(this,Text.get(this,"preset"),15,Ui.ACCENT);
-        head.setPadding(0,Ui.px(this,12),0,Ui.px(this,8));
-        block.addView(head);
-        String hint=Text.get(this,"preset_own");
-        for (int i=0;i<all.length();++i) {
+        String[] names=new String[all.length()];
+        int now=-1;
+        for (int i=0;i<names.length;++i) {
             JSONObject p=all.getJSONObject(i),values=p.getJSONObject("values");
+            names[i]=Text.get(this,p.getString("title"));
             boolean mine=true;
             for (Iterator<String> k=values.keys();k.hasNext();) { String key=k.next();mine&=values.get(key).toString().equals(String.valueOf(chosen.opt(key))); }
-            if (mine) hint=Text.get(this,p.getString("hint"));
-            TextView button=Ui.button(this,Text.get(this,p.getString("title")),mine?Ui.PRIMARY:Ui.CARD,() -> {
-                if (!free()) return;
-                try { for (Iterator<String> k=values.keys();k.hasNext();) { String key=k.next();chosen.put(key,values.get(key)); } } catch (JSONException e) { throw new IllegalStateException(e); }
-                save();
-            });
-            button.setPadding(0,0,0,0);
-            LinearLayout.LayoutParams place=new LinearLayout.LayoutParams(0,-2,1);
-            if (i>0) place.leftMargin=Ui.px(this,8);
-            row.addView(button,place);
+            if (mine) now=i;
         }
-        block.addView(row);
-        TextView words=Ui.text(this,hint,14,Ui.DIM);
-        words.setPadding(0,Ui.px(this,8),0,0);
-        block.addView(words);
+        String title=Text.get(this,"preset");
+        int current=now,gap=Ui.px(this,16);
+        LinearLayout block=Ui.column(this),row=line(title,now<0?Text.get(this,"preset_own"):names[now],now==1?Ui.DIM:Ui.ACCENT);
+        row.setBackground(Ui.plate(this,Ui.CARD,10));
+        row.setOnClickListener(v -> { if (free()) new AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(names,current,(d,i) -> {
+            d.dismiss();
+            JSONObject values=all.optJSONObject(i).optJSONObject("values");
+            try { for (Iterator<String> k=values.keys();k.hasNext();) { String key=k.next();chosen.put(key,values.get(key)); } } catch (JSONException e) { throw new IllegalStateException(e); }
+            save();
+        }).show(); });
+        block.addView(row,Ui.below(this,12));
+        if (now>=0) {
+            TextView words=Ui.text(this,Text.get(this,all.getJSONObject(now).getString("hint")),14,Ui.DIM);
+            words.setPadding(gap,Ui.px(this,8),gap,0);
+            block.addView(words);
+        }
         return block;
     }
 
     private boolean same(String key) { return chosen.opt(key)!=null && chosen.opt(key).toString().equals(String.valueOf(usual.opt(key))); }
 
-    private View row(JSONObject p) throws JSONException {
-        String key=p.getString("key"),title=Text.get(this,p.getString("title"));
+    private LinearLayout line(String title,String text,int color) {
         LinearLayout row=new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
         int gap=Ui.px(this,16);
         row.setPadding(gap,0,gap,0);
         row.setMinimumHeight(Ui.px(this,52));
         row.addView(Ui.text(this,title,15,Ui.TEXT),new LinearLayout.LayoutParams(0,-2,1));
-        if (p.has("values") || p.has("low")) {
-            TextView value=Ui.text(this,p.has("values")?name(p,index(p)):chosen.getString(key),15,same(key)?Ui.DIM:Ui.ACCENT);
-            value.setGravity(Gravity.END);
-            value.setPadding(gap,0,0,0);
-            value.setMaxWidth(Ui.px(this,170));
-            row.addView(value);
+        if (text==null) return row;
+        TextView value=Ui.text(this,text,15,color);
+        value.setGravity(Gravity.END);
+        value.setPadding(gap,0,0,0);
+        value.setMaxWidth(Ui.px(this,170));
+        row.addView(value);
+        return row;
+    }
+    private View row(JSONObject p) throws JSONException {
+        String key=p.getString("key"),title=Text.get(this,p.getString("title"));
+        boolean plain=p.has("values") || p.has("low");
+        LinearLayout row=line(title,!plain?null:p.has("values")?name(p,index(p)):chosen.getString(key),same(key)?Ui.DIM:Ui.ACCENT);
+        if (plain) {
             row.setOnClickListener(v -> { if (free()) try { if (p.has("values")) choose(p,title);else type(p,title); } catch (JSONException e) { throw new IllegalStateException(e); } });
         } else {
             Switch on=new Switch(this);

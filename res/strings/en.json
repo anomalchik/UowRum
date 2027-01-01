@@ -374,7 +374,7 @@
   "preset_fast_hint": "To check the photographs: small details are lost",
   "preset_usual_hint": "The default values",
   "preset_fine_hint": "Small details; takes much longer and more memory",
-  "preset_own": "Values of your own are chosen now",
+  "preset_own": "Custom",
   "language_system": "As in the system",
   "program": "Application",
   "version": "Version",

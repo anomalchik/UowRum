@@ -1,16 +1,11 @@
 """Exercise actual Slint/winit rendering, Vulkan and UTF-8 paths."""
 import ctypes
 import json
-import ctypes
 import os
-import ctypes
 import struct
 from pathlib import Path
-import ctypes
 import subprocess
-import ctypes
 import sys
-import ctypes
 import tempfile
 from PIL import Image, ImageChops
 
@@ -146,10 +141,15 @@ with tempfile.TemporaryDirectory() as temp:
     shot("настройки-пары",cloud,*click(145,13),*click(200,101),report=b"dialog=6 quality_step=1")
     opened=shot("список-пар",cloud,*click(145,13),*click(200,101),*click(745,372))
     assert opened.getpixel((825,405))==(0x35,0x44,0x54),"a field covers the open list"
-    # A preset fills the values of its stage only.
-    usual=shot("обычные",cloud,*click(145,13),*click(200,101))
-    fast=shot("быстрые",cloud,*click(145,13),*click(200,101),*click(520,250),report=b"dialog=6 quality_step=1")
+    # A preset fills the values of its stage; a value changed by hand makes it the user's own.
+    matching=click(145,13)+click(200,101)
+    quick=click(745,238)+click(745,268)
+    usual=shot("обычные",cloud,*matching,report=b"quality_step=1 preset=1")
+    fast=shot("быстрые",cloud,*matching,*quick,report=b"quality_step=1 preset=0")
     assert ImageChops.difference(usual,fast).crop((636,294,800,320)).getbbox()
+    own=shot("свои",cloud,*matching,*quick,*click(745,306),*click(745,388),report=b"quality_step=1 preset=-1")
+    assert ImageChops.difference(own,fast).crop((636,228,820,250)).getbbox()
+    shot("снова-обычные",cloud,*matching,*quick,*click(745,238),*click(745,294),report=b"quality_step=1 preset=1")
     shot("настройки-двойной",cloud,*click(950,72),*click(950,72),report=b"dialog=6 quality_step=5")
     # A concave outline captures the two neighbours but leaves the centre out.
     radius=int((h-142)*.47*.75)
