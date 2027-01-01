@@ -10,7 +10,7 @@ import numpy as np
 from PIL import Image
 
 root=Path(__file__).resolve().parents[1]
-model=root/"out/isnet-general-use.uwm"
+model=root/".tools/keep/isnet-general-use.uwm"
 if not model.exists():
     sys.exit(77)
 with tempfile.TemporaryDirectory() as td:
