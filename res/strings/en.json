@@ -376,7 +376,6 @@
   "language_system": "As in the system",
   "program": "Application",
   "version": "Version",
-  "installed_at": "Installed",
   "megabytes": "{0} MB",
   "network_hint": "Finds the object on photographs, needed only for automatic masks. Works on the phone, without the internet.",
   "match_again": "Match all photographs again",

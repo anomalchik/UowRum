@@ -14,9 +14,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
-import java.text.DateFormat;
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.List;
 
 /** Language, the neural network and the version. */
@@ -47,10 +45,8 @@ public final class SettingsActivity extends Activity {
         network=section("neural_section");
         card=section("program");
         try {
-            // Builds of one version differ only by the time of installation.
             PackageInfo info=getPackageManager().getPackageInfo(getPackageName(),0);
             row(card,Text.get(this,"version"),info.versionName);
-            row(card,Text.get(this,"installed_at"),DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(new Date(info.lastUpdateTime)));
         } catch (PackageManager.NameNotFoundException e) {
             throw new IllegalStateException(e);
         }
