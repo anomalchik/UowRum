@@ -26,7 +26,7 @@ void photo(const fs::path& file,int seed) {
 std::map<std::string,std::string> tree(const fs::path& dir) {
     std::map<std::string,std::string> files;
     for (const auto& e:fs::recursive_directory_iterator(dir))
-        if (e.is_regular_file() && e.path().filename()!="project.json") files[utf8(e.path().lexically_relative(dir))]=
+        if (e.is_regular_file() && e.path().filename()!="input.uow") files[utf8(e.path().lexically_relative(dir))]=
             e.path().filename()=="cameras.json"?app::readJson(e.path()).dump():read(e.path());
     return files;
 }
@@ -44,8 +44,7 @@ void desktopProject(const fs::path& dir) {
         for (auto& v:scanDirectory(options).views) if (v.photo.filename()==s.filename()) p.views.push_back(v);
     }
     require(p.views.size()==4,"test photographs");
-    saveProject(p,dir/"input");
-    Json doc{{"input",app::readJson(dir/"input/project.json")},{"disabled",{false,false,false,false}},{"revision",3},{"runs",Json::array()},{"layers",Json::array()}};
+    Json doc{{"input",Json::from_msgpack(encodeProject(p,dir))},{"disabled",{false,false,false,false}},{"revision",3},{"runs",Json::array()},{"layers",Json::array()}};
     app::Bundle::Files files;
     for (size_t i=0;i<4;++i) {
         const auto key="images/"+std::to_string(i)+"/"+utf8(shots[i].filename());
@@ -81,7 +80,7 @@ void desktopProject(const fs::path& dir) {
     doc["quality"]=q;
     app::Bundle bundle;
     bundle.publish(dir/"project/Yard.uow",doc,files);
-    const auto package=dir/"Yard.uowz",photos=dir/"phone/photos",run=dir/"phone/run";
+    const auto package=dir/"Yard.uwz",photos=dir/"phone/photos",run=dir/"phone/run";
     app::packProject(dir/"project/Yard.uow",package);
 
     const auto got=exchange::unpack(package,photos,run);
@@ -217,14 +216,14 @@ int main() try {
     const auto photos=temp.dir/"photos",run=temp.dir/"run";
     for (int i=1;i<5;++i) photo(photos/("IMG_"+std::to_string(i)+".png"),i);
     const std::vector<std::string> excluded{"IMG_3.png"};
-    saveProject(exchange::chosen(photos,Mode::turntable,excluded),run/"input");
+    exchange::saveInput(exchange::chosen(photos,Mode::turntable,excluded),run);
     write(run/"pairs/pairs.csv","a,b\n");
     write(run/"poses/cameras.json","{\"cameras\":[]}");
     write(run/"poses/sparse.ply","ply\nformat ascii 1.0\nelement vertex 7\nend_header\n");
     write(run/"dense/frame-1.pfm",std::string(200000,'d'));
     write(run/"dense/dense.ply","unfinished");
     for (int k=1;k<4;++k) write(run/("done-"+std::to_string(k)),std::to_string(10*k)+"\n");
-    const auto package=temp.dir/pathFromUtf8("\xD0\xA1\xD1\x82\xD1\x83\xD0\xBB 1.uowz");
+    const auto package=temp.dir/pathFromUtf8("\xD0\xA1\xD1\x82\xD1\x83\xD0\xBB 1.uwz");
     std::vector<double> progress;
     exchange::pack(photos,run,Mode::turntable,excluded,package,{[&](double p){progress.push_back(p);}});
     require(std::ranges::is_sorted(progress) && progress.back()==1,"progress");
@@ -259,13 +258,25 @@ int main() try {
     returned.erase("parameters.json");
     returned.erase("link.json");
     require(returned==expected,"results differ");
-    require(exchange::names(loadProject(temp.dir/"back/run/input"))==exchange::names(exchange::chosen(temp.dir/"back/photos",Mode::turntable,excluded)),
+    require(exchange::names(exchange::loadInput(temp.dir/"back/run"))==exchange::names(exchange::chosen(temp.dir/"back/photos",Mode::turntable,excluded)),
             "the calculation would begin anew");
 
     desktopProject(temp.dir/"pc");
 
     // Names that leave the folder, a foreign archive and a damaged one.
-    const auto bad=temp.dir/"bad.uowz";
+    // A project of an earlier version keeps its description.
+    const auto former=temp.dir/"former";
+    fs::create_directories(former);
+    app::Json described{{"name","\xD0\xA1\xD1\x82\xD1\x83\xD0\xBB"},{"mode","object"},{"excluded",{"a.jpg"}}};
+    app::writeJson(former/"project.json",described);
+    const auto list=exchange::chosen(photos,Mode::turntable,excluded);
+    fs::create_directories(former/"run/input");
+    app::writeJson(former/"run/input/project.json",app::Json::from_msgpack(encodeProject(list,fs::absolute(former/"run/input"))));
+    for (int i=0;i<2;++i) exchange::modernize(former,former/"run");
+    described["schema"]=3;
+    require(app::readUow(former/"project.uow")==described && !fs::exists(former/"project.json"),"earlier description");
+    require(exchange::loadInput(former/"run").views.front().photo==list.views.front().photo.lexically_normal() && !fs::exists(former/"run/input"),"earlier photographs");
+    const auto bad=temp.dir/"bad.uwz";
     const auto refused=[&] {
         try { app::unpackProject(bad,temp.dir/("bad-"+app::serial())); } catch (const std::runtime_error&) { return true; }
         return false;

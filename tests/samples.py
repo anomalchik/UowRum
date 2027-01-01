@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 from PIL import Image, ImageChops
+from uow_file import read_project, write_project
 
 exe = Path(sys.argv[1]).resolve()
 samples = Path(__file__).resolve().parents[1] / "samples"
@@ -16,7 +17,7 @@ with tempfile.TemporaryDirectory() as temp:
     for name, count in (("shurik", 97), ("shtangel", 20), ("nivaref", 24)):
         folder = root / name
         subprocess.run([exe, "import", samples / name, folder], check=True)
-        views = json.loads((folder / "project.json").read_bytes())["views"]
+        views = read_project(folder)["views"]
         assert len(views) == count
         assert all("mask" not in v and v["photo"].lower().endswith(".jpg") for v in views)
         for v in views:
@@ -33,7 +34,7 @@ with tempfile.TemporaryDirectory() as temp:
 
     folder = root / "active"
     subprocess.run([exe, "import", samples / "shurik", folder, "--use-masks"], check=True)
-    views = json.loads((folder / "project.json").read_bytes())["views"]
+    views = read_project(folder)["views"]
     assert len({v["mask"] for v in views}) == len(views) == 97
     for v in views:
         assert Path(v["mask"]).stem == Path(v["photo"]).stem + "_msk"
@@ -58,11 +59,9 @@ with tempfile.TemporaryDirectory() as temp:
                 y = int(float(r[f"y{number}"]) + 0.5)
                 assert mask.getpixel((x, y)) >= 128
 
-    # Keep the original paths relative to the same project directory.
-    manifest = folder / "project.json"
-    subset = json.loads(manifest.read_bytes())
+    subset = read_project(folder)
     subset["views"] = views[48:52]
-    manifest.write_text(json.dumps(subset), encoding="utf8")
+    write_project(folder,subset)
     series, sparse = root / "series", root / "sparse"
     subprocess.run([exe, "match-series", folder, series, "--all", "--use-masks"], check=True)
     subprocess.run([exe, "align", folder, series, sparse], check=True)

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 from PIL import Image, ImageChops
+from uow_file import make_uow,stored
 
 def shot(name,*args,scale="1",ok=True,report=None):
     target=root/(name+".png")
@@ -32,11 +33,11 @@ with tempfile.TemporaryDirectory() as temp:
     area=(w//5,h//4,w//2,h*3//4)
     assert ImageChops.difference(a,b).crop(area).getbbox()
     Image.new("RGB",(200,200),(17,151,55)).save(root/"кадр.png")
-    (root/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=[
-        dict(photo="кадр.png",width=200,height=200,metadata=dict(orientation=1))])))
+    project=root/"Проект.uow"
+    make_uow(project,[dict(photo="кадр.png",width=200,height=200,metadata=dict(orientation=1))])
     # A scaled window is clamped when the screen is too small for it.
     fits=os.name!="nt" or (ctypes.windll.user32.GetSystemMetrics(0)>=w*1.5 and ctypes.windll.user32.GetSystemMetrics(1)>=h*1.5)
-    photo=shot("проект",root,scale="1.5",report=b"checked=1 included=0 selected=1 rows=2")
+    photo=shot("проект",project,scale="1.5",report=b"checked=1 included=0 selected=1 rows=2")
     assert not fits or (photo.width>=w*1.4 and photo.height>=h*1.4)
     assert photo.getpixel((photo.width*3//5,photo.height//2))==(17,151,55)
     empty=shot("пусто")
@@ -53,9 +54,9 @@ with tempfile.TemporaryDirectory() as temp:
         mask.save(root/f"m{i}.png")
         views.append(dict(photo="деталь.png",mask=f"m{i}.png",width=200,height=200,
                           metadata=dict(model=f"Модель {i%2}",orientation=1,equivalent_35mm=35)))
-    (root/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=views)))
-    raw=shot("снимок",root,"--shot","4",report=b"checked=4 included=3 selected=4 rows=6")
-    overlay=shot("маска",root,"--shot","4","--masks","--exclude","2",
+    make_uow(project,views)
+    raw=shot("снимок",project,"--shot","4",report=b"checked=4 included=3 selected=4 rows=6")
+    overlay=shot("маска",project,"--shot","4","--masks","--exclude","2",
                  report=b"checked=4 included=2 selected=4 rows=6")
     assert raw.getpixel((w//2,h//2))==(25,165,70)
     assert overlay.getpixel((w//2,h//2))==(116,75,46)
@@ -66,51 +67,51 @@ with tempfile.TemporaryDirectory() as temp:
         return ["--drag",str(x),str(y),str(a),str(b)]
     def click(x,y):
         return drag(x,y,x,y)
-    shot("галочка",root,*click(306,655),report=b"checked=4 included=2")
-    shot("подпись",root,*click(306,680),report=b"checked=4 included=3")
-    shot("размеры",root,"--settings",layout,*drag(266,400,326,400),
+    shot("галочка",project,*click(306,655),report=b"checked=4 included=2")
+    shot("подпись",project,*click(306,680),report=b"checked=4 included=3")
+    shot("размеры",project,"--settings",layout,*drag(266,400,326,400),
          *drag(640,h-269,640,h-319),*drag(120,h-264,120,h-304))
     assert layout.read_text().split()==["1","1","0","324","276","296","1","ru"],layout.read_text()
-    restored=shot("восстановлено",root,"--settings",layout)
+    restored=shot("восстановлено",project,"--settings",layout)
     assert restored.getpixel((326,300))==(31,32,34)
     layout.write_text("1 0 1 324 276 296")
-    right=shot("справа",root,"--settings",layout)
+    right=shot("справа",project,"--settings",layout)
     assert right.getpixel((w-326,300))==(31,32,34)
     assert right.getpixel((w//3,h-100))!=raw.getpixel((w//3,h-100))
     # Old layout files have no language. Change it live, then reopen; Cancel changes nothing.
     settings=click(315,13)
     english=click(751,436)+click(690,492)
-    shot("отмена-настроек",root,"--settings",layout,*settings,*english,*click(690,557),report=b"language=ru vsync=1")
-    shot("язык",root,"--settings",layout,*settings,*english,*click(440,360),*click(594,557),
+    shot("отмена-настроек",project,"--settings",layout,*settings,*english,*click(690,557),report=b"language=ru vsync=1")
+    shot("язык",project,"--settings",layout,*settings,*english,*click(440,360),*click(594,557),
          report=b"language=en vsync=0")
     assert layout.read_text().split()==["1","0","1","324","276","296","0","en"],layout.read_text()
-    shot("english",root,"--settings",layout,report=b"message=Project opened")
-    shot("english-status",root,"--settings",layout,report=b"Accepted No majority")
-    shot("сторона",root,"--settings",layout,*settings,*click(751,326),*click(751,356),*click(594,557),
+    shot("english",project,"--settings",layout,report=b"message=Project opened")
+    shot("english-status",project,"--settings",layout,report=b"Accepted No majority")
+    shot("сторона",project,"--settings",layout,*settings,*click(751,326),*click(751,356),*click(594,557),
          report=b"message=Settings applied")
     assert layout.read_text().split()[2]=="0"
     shot("ось","--demo",*click(w-92,225),report=b"yaw=1.5708")
     shot("куб","--demo",*drag(w-72,168,w-42,183),report=b"yaw=0.5")
-    shot("профиль",root,report="Нет большинства".encode())
+    shot("профиль",project,report="Нет большинства".encode())
     for v in views[:3]:
         v["metadata"].update(model="A",focal_mm=20)
     views[2]["metadata"]["focal_mm"]=20.04
-    (root/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=views)))
-    shot("большинство",root,report="Отличие: Модель камеры".encode())
-    (root/"cameras.json").write_text(json.dumps(dict(cameras=[
-        dict(file="деталь.png",registered=i==0,R=[1,0,0,0,1,0,0,0,1],t=[1,2,3]) for i in range(4)])))
-    shot("привязка",root,report=b"registered=1 pairs=0")
-    shot("устарело",root,"--exclude","1",report=b"0: 2 ")
-    (root/"cameras.json").unlink()
+    make_uow(project,views)
+    shot("большинство",project,report="Отличие: Модель камеры".encode())
+    poses=json.dumps(dict(cameras=[
+        dict(file="деталь.png",registered=i==0,R=[1,0,0,0,1,0,0,0,1],t=[1,2,3]) for i in range(4)])).encode()
+    make_uow(project,views,{"poses/cameras.json":poses})
+    shot("привязка",project,report=b"registered=1 pairs=0")
+    shot("устарело",project,"--exclude","1",report=b"0: 2 ")
     image.save(root/"bad.jpg")
     for name in ("bad.jpg","деталь.png"):
         bad=root/("cut"+Path(name).suffix)
         bad.write_bytes((root/name).read_bytes()[:-2])
         views[-1]["photo"]=bad.name
-        (root/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=views)))
-        shot("обрыв"+bad.suffix,root,report="Повреждён файл".encode())
+        make_uow(project,views)
+        shot("обрыв"+bad.suffix,project,report="Повреждён файл".encode())
     views[-1]["photo"]="деталь.png"
-    (root/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=views)))
+    make_uow(project,views)
     cloud=root/"dense.ply"
     cloud.write_text("ply\nformat ascii 1.0\nelement vertex 5\n"+
                      "".join(f"property double {k}\n" for k in "xyz")+
@@ -168,42 +169,39 @@ with tempfile.TemporaryDirectory() as temp:
     shot("сдвиг-с-выбором",cloud,*combined,"--middle",*drag(cx,cy,cx+70,cy+80),report=b"marked=3 removed=0")
     shot("заменить",cloud,*combined,*select,report=b"marked=1 removed=0")
     assert cloud.read_bytes()==original
-    (root/"sparse.ply").write_bytes(original)
-    (root/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=views*9)))
-    shot("дерево",root,*click(110,128),report=b"layers=2")
-    shot("свернуть",root,*click(13,178),report=b"rows=11")
-    shot("раскрыть",root,*click(13,178),*click(13,178),report=b"rows=38")
-    shot("прокрутка",root,*click(w-22,h-250),*click(340,h-200),
+    make_uow(project,views*9,{"poses/sparse.ply":original,"dense/dense.ply":original},[("poses/sparse.ply",5),("dense/dense.ply",5)],stage=4)
+    shot("дерево",project,*click(110,128),report=b"layers=2")
+    shot("свернуть",project,*click(13,178),report=b"rows=11")
+    shot("раскрыть",project,*click(13,178),*click(13,178),report=b"rows=38")
+    shot("прокрутка",project,*click(w-22,h-250),*click(340,h-200),
          report=b"checked=36 included=27 selected=9")
     # Rebuild from an edited plane, checking both the source and the hole in the result.
     plane=root/"плоскость"
     plane.mkdir()
-    cameras=[]
+    cameras,files=[],{}
     for i in range(2):
-        folder=plane/f"frame-{i+1}"
-        folder.mkdir()
         Image.new("RGB",(160,160),(120,130,140)).save(plane/f"{i}.png")
         cam=dict(frame=i+1,registered=True,file=f"{i}.png",width=160,height=160,
                  fx=400,fy=400,cx=80,cy=80,R=[1,0,0,0,1,0,0,0,1],t=[.01*i,0,0])
         cameras.append(cam)
-        (folder/"depth.json").write_text(json.dumps(dict(schema=1,reference=i+1,**cam)))
-        (folder/"depth.pfm").write_bytes(b"Pf\n160 160\n-1.0\n"+struct.pack("<f",4)*160**2)
-    (plane/"cameras.json").write_text(json.dumps(dict(schema=1,cameras=cameras)))
-    (plane/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=[
-        dict(photo=c["file"],width=160,height=160,metadata=dict(orientation=1)) for c in cameras])))
-    (plane/"dense.json").write_text(json.dumps(dict(schema=1,maps=2,detail=False,use_masks=False,points=141**2)))
+        files[f"dense/frame-{i+1}/depth.json"]=json.dumps(dict(schema=1,reference=i+1,**cam)).encode()
+        files[f"dense/frame-{i+1}/depth.pfm"]=b"Pf\n160 160\n-1.0\n"+struct.pack("<f",4)*160**2
+    files["poses/cameras.json"]=json.dumps(dict(schema=1,cameras=cameras)).encode()
+    files["dense/dense.json"]=json.dumps(dict(schema=1,maps=2,detail=False,use_masks=False,points=141**2)).encode()
     header=original.split(b"end_header")[0].replace(b"\r\n",b"\n").replace(b"vertex 5",b"vertex 19881")
     data=header+b"end_header\n"+"".join(f"{x/100} {y/100} 4 30 90 170\n"
         for x in range(-70,71) for y in range(-70,71)).encode()
-    (plane/"dense.ply").write_bytes(data)
-    shot("перестроить",plane,plane/"dense.ply","--exercise-edit","--mesh-after-edit")
-    result,=plane.glob("surface-*")
-    mesh=json.loads((result/"mesh/mesh.json").read_bytes())
+    files["dense/dense.ply"]=data
+    flat=make_uow(plane/"Плоскость.uow",[dict(photo=c["file"],width=160,height=160,metadata=dict(orientation=1)) for c in cameras],
+                  files,[("dense/dense.ply",141**2)],stage=4)
+    shot("перестроить",flat,*click(85,129),"--exercise-edit","--mesh-after-edit")
+    mesh=json.loads(stored(flat,"/mesh/mesh.json"))
     assert mesh["excluded"]>0 and mesh["points"]+mesh["excluded"]==141**2
-    vertices=(result/"mesh/mesh.ply").read_bytes().split(b"end_header\n",1)[1][:15*mesh["vertices"]]
+    vertices=stored(flat,"/mesh/mesh.ply").split(b"end_header\n",1)[1][:15*mesh["vertices"]]
     assert all(x*x+y*y>.06**2 for x,y,*_ in struct.iter_unpack("<fffBBB",vertices))
-    assert (result/"export/model.glb").read_bytes()[:4]==b"glTF"
-    model=result/"export/model.glb"
+    model=root/"model.glb"
+    model.write_bytes(stored(flat,"/export/model.glb"))
+    assert model.read_bytes()[:4]==b"glTF"
     areas=click(342,48)+drag(cx-160,cy-100,cx,cy+100)+["--ctrl"]+drag(cx,cy-100,cx+160,cy+100)
     chosen=shot("грани",model,*areas)
     cleared=shot("снять-грани",model,*areas,"--shift",*drag(cx-170,cy-110,cx+170,cy+110),report=b"marked=0")
@@ -212,7 +210,7 @@ with tempfile.TemporaryDirectory() as temp:
     outlined=shot("лассо-модель",model,*polygon)
     assert not ImageChops.difference(chosen,outlined).crop((cx-150,cy-90,cx+150,cy+90)).getbbox()
     shot("снять-лассо",model,*areas,*click(408,48),"--shift",*polygon[-2:],report=b"marked=0")
-    assert (plane/"dense.ply").read_bytes()==data
+    assert stored(flat,"/dense/dense.ply")==data
     bad=root/"broken.ply"
     bad.write_bytes(b"invalid")
     shot("bad",bad,ok=False)

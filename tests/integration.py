@@ -1,11 +1,11 @@
 """Black-box CLI tests; generated fixtures only, no project photos required."""
-import json
 import struct
 import subprocess
 import sys
 import tempfile
 import zlib
 from pathlib import Path
+from uow_file import read_project, read_uow, write_project
 
 exe = Path(sys.argv[1]).resolve()
 
@@ -41,9 +41,9 @@ with tempfile.TemporaryDirectory() as temp:
     run("import", photos, dest, "--use-masks", ok=False)
     assert not dest.exists()
     run("import", photos, dest)
-    manifest = dest / "project.json"
+    manifest = dest / "проект.uow"
     original = manifest.read_bytes()
-    assert all("mask" not in v for v in json.loads(original)["views"])
+    assert all("mask" not in v for v in read_uow(manifest)["input"]["views"])
     run("import", photos, dest, ok=False)
     assert original == manifest.read_bytes()
     assert run("pairs", dest, "--loop").splitlines() == ["first,second,source", "1,2,sequence"]
@@ -51,16 +51,16 @@ with tempfile.TemporaryDirectory() as temp:
     run("pairs", dest, "--window", "0", ok=False)
     run("pairs", dest, "--window", "3", "--all", ok=False)
     run("pairs", dest, "--all", "--loop", ok=False)
-    doc = json.loads(original)
+    doc = read_project(dest)
     assert doc["schema"] == 2
     assert "focal length in pixels unknown" in run("cameras", dest)
     doc["views"][0]["metadata"]["orientation"] = 65537
-    manifest.write_text(json.dumps(doc), encoding="utf8")
+    write_project(manifest.parent,doc)
     run("cameras", dest, ok=False)
     doc["schema"] = 1
     for v in doc["views"]:
         del v["metadata"]
-    manifest.write_text(json.dumps(doc), encoding="utf8")
+    write_project(manifest.parent,doc)
     assert "unknown camera" in run("cameras", dest)
     manifest.write_bytes(original)
     args = ["--masks-dir", masks, "--template", "mask_{stem}.png"]
@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory() as temp:
     run("import", photos, root / "without-masks", *args)
     png(masks / "mask_вид.02.png", 13, 11)
     run("import", photos, root / "ok", *args, "--use-masks", "--mode", "turntable")
-    data = json.loads((root / "ok/project.json").read_bytes())
+    data = read_project(root/"ok")
     assert data["mode"] == "turntable" and len(data["views"]) == 2
     for v in data["views"]:
         assert (root / "ok" / v["mask"]).is_file()

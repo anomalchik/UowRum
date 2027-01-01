@@ -22,6 +22,7 @@ import org.json.JSONObject;
 
 /** Photographs and a description in the shared data folder, results of the calculation in the private one. */
 final class Project {
+    private static final String FILE="project.uow";
     final String id;
     String name;
     final String mode; // as in the files of the desktop: object, turntable or environment
@@ -134,7 +135,7 @@ final class Project {
         erase(folder);
         folder.mkdirs();
         String title=name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]","-").replaceAll("^[. ]+|[. ]+$","");
-        File target=new File(folder,(title.isEmpty()?"UowRum":title)+".uowz");
+        File target=new File(folder,(title.isEmpty()?"UowRum":title)+".uwz");
         Core.pack(photos().getPath(),work().getPath(),mode,excluded.toArray(new String[0]),target.getPath(),c.getCacheDir().getPath(),Text.language(c));
         return target;
     }
@@ -142,13 +143,16 @@ final class Project {
     static Project find(Context c,String id) {
         // The identifier arrives in an intent and becomes a part of a path.
         if (id==null || !id.matches("[0-9]+")) return null;
+        File file=new File(new File(root(c),id),FILE);
+        if (!file.exists()) return null;
         try {
-            JSONObject o=new JSONObject(new String(Files.readAllBytes(new File(new File(root(c),id),"project.json").toPath()),StandardCharsets.UTF_8));
+            JSONObject o=new JSONObject(new String(Core.read(file.getPath()),StandardCharsets.UTF_8));
             Project p=new Project(c,id,o.getString("name"),o.getString("mode"));
             JSONArray without=o.optJSONArray("excluded");
             for (int i=0;without!=null && i<without.length();++i) p.excluded.add(without.getString(i));
             return p;
-        } catch (IOException|JSONException e) {
+        } catch (RuntimeException|JSONException e) {
+            android.util.Log.w("UowRum","Project",e);
             return null;
         }
     }
@@ -167,11 +171,9 @@ final class Project {
 
     void save() {
         try {
-            File file=new File(folder,"project.json"),fresh=new File(folder,"project.json.tmp");
             JSONObject o=new JSONObject().put("name",name).put("mode",mode).put("excluded",new JSONArray(excluded));
-            Files.write(fresh.toPath(),o.toString().getBytes(StandardCharsets.UTF_8));
-            if (!fresh.renameTo(file)) throw new IOException(file.getPath());
-        } catch (IOException|JSONException e) {
+            Core.write(new File(folder,FILE).getPath(),o.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
     }
@@ -183,8 +185,15 @@ final class Project {
         f.delete();
     }
 
-    /** Versions before projects kept a single series and its results. */
+    /** Brings what older versions left to the present form. */
     static void adopt(Context c) {
+        String[] ids=root(c).list();
+        if (ids!=null) for (String id:ids) try {
+            Core.modernize(new File(root(c),id).getPath(),new File(new File(c.getFilesDir(),"projects"),id+"/run").getPath());
+        } catch (RuntimeException e) {
+            android.util.Log.w("UowRum","Project "+id,e);
+        }
+        // Versions before projects kept a single series and its results.
         File photos=c.getExternalFilesDir("photos"),run=new File(c.getFilesDir(),"run");
         String[] names=photos.list();
         if (names==null || names.length==0) return;

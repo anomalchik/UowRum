@@ -12,7 +12,12 @@ final class Core {
     /** mode: object, turntable or environment. Continues an interrupted run of the same photographs unless a fresh one is requested. excluded: names of files to leave out. */
     static native void start(String photos,String work,String temp,boolean fresh,String mode,String[] excluded);
     static native int stage();
-    /** Writes the project with its results as NAME.uowz, unpack reads one into empty folders. They return when all is done. */
+    /** Contents of a .uow file; here it is JSON in UTF-8. */
+    static native byte[] read(String path);
+    static native void write(String path,byte[] json);
+    /** Converts the description left by a version before 0.7.2. */
+    static native void modernize(String folder,String work);
+    /** Writes the project with its results as NAME.uwz, unpack reads one into empty folders. They return when all is done. */
     static native void pack(String photos,String work,String mode,String[] excluded,String target,String temp,String language);
     /** Returns the name, the mode and the names of the photographs left out. */
     static native String[] unpack(String source,String photos,String work,String temp,String language);

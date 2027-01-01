@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
+from uow_file import write_project
 
 
 def main(root):
@@ -35,7 +36,7 @@ def main(root):
     text += "".join("%.6f %.6f %.6f 90 120 60\n" % tuple(p) for p in points)
     (root/"dense.ply").write_text(text, newline="\n")
     (root/"dense.json").write_text(json.dumps(dict(schema=1, maps=3, points=len(points), detail=False, use_masks=False)))
-    (root/"project.json").write_text(json.dumps(dict(schema=2, mode="object", views=views)))
+    write_project(root,dict(schema=2, mode="object", views=views))
     (root/"cameras.json").write_text(json.dumps(dict(schema=1, cameras=cams)))
     def mesh(name, *extra):
         p = subprocess.run([sys.argv[1], "mesh", root, root, root, root/name, "--poisson", *extra], capture_output=True)

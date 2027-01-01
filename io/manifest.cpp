@@ -1,6 +1,5 @@
 #include <uowrum/io.hpp>
 #include <nlohmann/json.hpp>
-#include <fstream>
 #include <stdexcept>
 
 namespace ur {
@@ -39,9 +38,7 @@ Metadata decodeMetadata(const Json& data) {
     return m;
 }
 }
-void saveProject(const Project& project, const fs::path& directory,bool allowEmpty) {
-    if (!allowEmpty && project.views.empty()) throw std::runtime_error("Empty project");
-    const auto root = fs::absolute(directory).lexically_normal();
+std::vector<uint8_t> encodeProject(const Project& project,const fs::path& root) {
     auto link = [&](const fs::path& source) {
         auto relative = source.lexically_relative(root);
         return utf8(relative.empty() ? source : relative);
@@ -55,26 +52,10 @@ void saveProject(const Project& project, const fs::path& directory,bool allowEmp
     }
     Json doc{{"schema",2},{"mode",project.mode==Mode::object ? "object" : project.mode==Mode::environment ? "environment" : "turntable"},
              {"views",std::move(frames)}};
-    if (!fs::create_directories(root)) throw std::runtime_error("Choose a new project directory");
-    auto temp = root/"project.json.tmp";
-    try {
-        std::ofstream stream(temp,std::ios::binary);
-        stream.exceptions(std::ios::badbit | std::ios::failbit);
-        stream << doc.dump(2) << '\n';
-        stream.close();
-        fs::rename(temp,root/"project.json");
-    } catch (...) {
-        std::error_code ec;
-        fs::remove(temp,ec);
-        fs::remove(root,ec);
-        throw;
-    }
+    return Json::to_msgpack(doc);
 }
-Project loadProject(const fs::path& directory,bool allowEmpty) {
-    auto root=fs::absolute(directory);
-    std::ifstream stream(root/"project.json",std::ios::binary);
-    if (!stream) throw std::runtime_error("Cannot open project.json");
-    const auto doc=Json::parse(stream);
+Project decodeProject(std::span<const uint8_t> document,const fs::path& root,bool allowEmpty) {
+    const auto doc=Json::from_msgpack(document.begin(),document.end());
     const auto& views=doc.at("views");
     const auto schema=positiveInteger(doc.at("schema"),2);
     if (!views.is_array() || (!allowEmpty && views.empty()))

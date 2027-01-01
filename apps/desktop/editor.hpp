@@ -169,38 +169,6 @@ struct Layers {
         add({poses/"sparse.ply"});
         return add({dense/"dense.ply",poses,dense,std::move(p)});
     }
-    static std::vector<Layer> discover(const fs::path& dir,Images p) {
-        std::vector<Layer> items;
-        auto add=[&](Layer layer) {
-            if (!fs::is_regular_file(layer.file)) return;
-            layer.inspectCount();
-            items.push_back(std::move(layer));
-        };
-        auto results=[&](const fs::path& poses,const fs::path& dense,Images input) {
-            add({poses/"sparse.ply"});
-            add({dense/"dense.ply",poses,dense,std::move(input)});
-        };
-        results(dir,dir,p);
-        std::vector<fs::path> folders;
-        for (auto& e:fs::directory_iterator(dir)) {
-            auto path=e.path();
-            if (utf8(path.filename()).starts_with("surface-") || utf8(path.filename()).starts_with("run-"))
-                folders.push_back(path);
-        }
-        std::sort(folders.begin(),folders.end());
-        for (const auto& path:folders) {
-            auto input=p;
-            if (fs::exists(path/"input/project.json")) input=std::make_shared<Project>(loadProject(path/"input"));
-            results(path/"poses",path/"dense",input);
-            add({path/"mesh/mesh.ply"});
-            if (fs::exists(path/"export/model.glb")) {
-                Layer glb{path/"export/model.glb"};
-                if (!items.empty()) glb.count=items.back().count;
-                add(std::move(glb));
-            }
-        }
-        return items;
-    }
 };
 inline fs::path settingsPath() {
 #ifdef _WIN32

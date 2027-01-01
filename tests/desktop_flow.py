@@ -155,11 +155,8 @@ with tempfile.TemporaryDirectory() as td:
         del run["pipeline"]
         if run["stage"]>=4:
             run["stage"]-=1
-    filename="project.json"
-    (project/filename).write_text(json.dumps(legacy))
-    form.write_text(json.dumps(dict(target=project/"converted.uow"),default=str))
+    write_uow(project/filename,legacy)
     assert b"completed=6" in window(menu,save)
-    filename="converted.uow"
     assert [r["stage"] for r in config()["runs"]]==[4,6]
     # Toggling a shot off invalidates completed stages; toggling it back restores all 6 without recomputation.
     assert b"completed=0" in window(click(290,655))

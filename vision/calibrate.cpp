@@ -72,7 +72,7 @@ void rectify(const View& source,const View& dest,const Lens& lens) {
 }
 }
 
-void calibrate(const Project& project,const fs::path& dir,const fs::path& output) {
+Project calibrate(const Project& project,const fs::path& dir,const fs::path& output) {
 #ifdef __MINGW32__
     cv::setNumThreads(1);
 #endif
@@ -131,7 +131,7 @@ void calibrate(const Project& project,const fs::path& dir,const fs::path& output
             e["t"]={c.t[0],c.t[1],c.t[2]};
         }
     }
-    saveProject(corrected,root);
+    if (!fs::create_directories(root)) throw std::runtime_error("Choose a new calibration directory");
     for (size_t i=0;i<entries.size();++i) rectify(project.views[i],corrected.views[i],s.lens(i));
     std::ofstream cloud(root/"sparse.ply",std::ios::binary),csv(root/"tracks.csv",std::ios::binary);
     cloud.exceptions(std::ios::failbit|std::ios::badbit);csv.exceptions(std::ios::failbit|std::ios::badbit);
@@ -157,5 +157,6 @@ void calibrate(const Project& project,const fs::path& dir,const fs::path& output
     result.exceptions(std::ios::failbit|std::ios::badbit);
     result<<report.dump(2)<<'\n';
     result.close();
+    return corrected;
 }
 }

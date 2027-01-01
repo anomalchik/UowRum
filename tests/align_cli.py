@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 from PIL import Image
+from uow_file import write_project
 
 exe = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as temp:
@@ -19,7 +20,7 @@ with tempfile.TemporaryDirectory() as temp:
         Image.new("RGB", (720, 480), (31 + i, 83, 100)).save(root / name)
         views.append(dict(photo=name, width=720, height=480,
                           metadata=dict(orientation=1, equivalent_35mm=36)))
-    (root / "project.json").write_text(json.dumps(dict(schema=2, mode="object", views=views)))
+    write_project(root,dict(schema=2, mode="object", views=views))
     rng = random.Random(103)
     points = [(rng.uniform(-0.8, 0.8), rng.uniform(-0.6, 0.6), rng.uniform(4, 7))
               for _ in range(80)]
@@ -56,7 +57,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert report["focal_scale"] == 1 and report["seed_attempts"] == 1
     subprocess.run([*command[:-1], root / "short", "--refine-focal"], check=True)
     assert json.loads((root / "short/cameras.json").read_bytes())["focal_scale"] == 1
-    manifest = root / "project.json"
+    manifest = root / "project.uow"
     original = manifest.read_bytes()
     assert "mask_warnings" not in report
     result = subprocess.run([*command, "--check-masks"], capture_output=True)
@@ -66,7 +67,7 @@ with tempfile.TemporaryDirectory() as temp:
     for i, view in enumerate(views):
         view["mask"] = f"mask{i}.png"
         Image.new("L", (720, 480), 0 if i == 1 else 255).save(root / view["mask"])
-    manifest.write_text(json.dumps(dict(schema=2, mode="object", views=views)))
+    write_project(manifest.parent,dict(schema=2, mode="object", views=views))
     skip = root / "exclude.csv"
     skip.write_text("frame1,frame2\n1,2\n")
     subprocess.run([*command[:-1], root / "checked", "--exclude-pairs", skip, "--check-masks"], check=True)
@@ -75,6 +76,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert checked["mask_warnings"] == 1
     assert [c["outside_mask"] for c in checked["cameras"]] == [0, 80, 0]
     Image.new("L", (720, 480), 255).save(root / views[1]["mask"])
+    write_project(root,dict(schema=2, mode="object", views=views))
     subprocess.run([*command[:-1], root / "guided", "--guide-masks"], check=True)
     guided = json.loads((root / "guided/cameras.json").read_bytes())
     assert guided["mask_guided"] and guided["mask_warnings"] == guided["rejected_pairs"] == 0
@@ -84,7 +86,7 @@ with tempfile.TemporaryDirectory() as temp:
         result = subprocess.run([*command, "--exclude-pairs", skip], capture_output=True)
         assert result.returncode != 0 and not command[-1].exists()
     views[1]["metadata"]["model"] = "other"
-    manifest.write_text(json.dumps(dict(schema=2, mode="object", views=views)))
+    write_project(manifest.parent,dict(schema=2, mode="object", views=views))
     result = subprocess.run([*command, "--refine-focal"], capture_output=True)
     assert result.returncode != 0 and b"single camera profile" in result.stderr
     manifest.write_bytes(original)
@@ -114,7 +116,7 @@ with tempfile.TemporaryDirectory() as temp:
             if 0 <= a < 719 and 0 <= b < 479:
                 seen[j] = (a, b)
         pixels.append(seen)
-    (root / "project.json").write_text(json.dumps(dict(schema=2, mode="object", views=views)))
+    write_project(root,dict(schema=2, mode="object", views=views))
     with (root / "pairs.csv").open("w") as pairs, (root / "observations.csv").open("w") as obs:
         pairs.write("frame1,frame2,features1,features2,mutual,f_inliers,h_inliers,status\n")
         obs.write("frame1,frame2,id1,id2,x1,y1,x2,y2,f_inlier,h_inlier\n")

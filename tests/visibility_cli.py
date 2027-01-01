@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from uow_file import write_project
 
 
 def run(out, ok=True):
@@ -36,6 +37,7 @@ with tempfile.TemporaryDirectory() as temp:
     untested = ["100 0 5 1 2 3", "0 0 -1 1 2 3"]
     for i in range(5):
         name = f"cam{i}.jpg"
+        (root/name).write_bytes(b"not read")
         views.append(dict(photo=name,width=w,height=h,metadata=dict(orientation=1)))
         cameras.append(dict(frame=i+1,file=name,registered=True,**intrinsics,
                             R=[1,0,0,0,1,0,0,0,1],t=[-i/8,0,0]))
@@ -53,7 +55,7 @@ with tempfile.TemporaryDirectory() as temp:
                     if v>=0 or dx==dy==0:
                         z[(h-1-7-dy)*w+7*j+8-i+dx] = abs(v)
         (folder/"depth.pfm").write_bytes(f"Pf\n{w} {h}\n-1.0\n".encode()+struct.pack(f"<{w*h}f",*z))
-    (root/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=views)))
+    write_project(root,dict(schema=2,mode="object",views=views))
     (root/"cameras.json").write_text(json.dumps(dict(schema=1,cameras=cameras)))
     count = len(vertices)+len(untested)
     (dense/"dense.json").write_text(json.dumps(dict(schema=1,points=count,maps=5)))

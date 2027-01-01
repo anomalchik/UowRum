@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 from texture_cli import validate
+from uow_file import write_project
 
 W=160
 F=120.
@@ -64,7 +65,7 @@ def scene(root,glossy):
     (root/"mesh.ply").write_bytes(ply)
     (root/"mesh.json").write_text(json.dumps(dict(schema=1,vertices=GRID**2,faces=2*(GRID-1)**2,maps=9)))
     (root/"dense.json").write_text(json.dumps(dict(schema=1,maps=9,detail=False,use_masks=False)))
-    (root/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=views)))
+    write_project(root,dict(schema=2,mode="object",views=views))
     (root/"cameras.json").write_text(json.dumps(dict(schema=1,cameras=cams)))
 
 def bake(root,name,*options):

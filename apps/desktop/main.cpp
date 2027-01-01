@@ -107,7 +107,6 @@ fs::path reconstructProject(Document& job,Images p,fs::path run,int pause,StageP
     const auto completed=cfg.at("stage").get<int>();
     if (!completed) {
         if (!fs::create_directory(run)) throw std::runtime_error("Cannot create result folder");
-        saveProject(*p,run/"input");
     } else {
         job.inherit(run);
         if (job.managed()) {
@@ -419,8 +418,8 @@ int main(int argc,char** argv) try {
         if (path.empty() || build.valid() || loading.valid() || opening.valid() || saving.valid()) return;
         try {
             path=fs::absolute(path);
-            if (fs::is_directory(path)) path/=fs::exists(path/"project.json")?"project.json":"mesh.ply";
-            if (isProjectFile(path) || isPackedProject(path) || path.filename()=="project.json") {
+            if (fs::is_directory(path)) path/="mesh.ply";
+            if (isProjectFile(path) || isPackedProject(path)) {
                 openedPercent=0;cancel=false;interactiveOpen=interactive;
                 opening=std::async(std::launch::async,[path,&openedPercent,&cancel] {
                     Document next;
@@ -432,7 +431,6 @@ int main(int argc,char** argv) try {
                         const auto file=openPacked(path,progress.range(0,.5));
                         next.load(file,progress.range(.5,1));
                     } else next.load(path,progress);
-                    if (!next.managed()) next.layers=Layers::discover(next.location,next.photos);
                     Registration poses;
                     poses.readProject(next);
                     return std::pair{std::move(next),std::move(poses)};
@@ -441,7 +439,6 @@ int main(int argc,char** argv) try {
                 ui->set_message(tr(S::opening_project));
                 return;
             } else {
-                if (path.extension()==".json") throw std::runtime_error(tr(S::err_choose_project));
                 ui->set_message(tr(S::reading_model)); ui->set_busy(true);
                 openingFile=true;
                 pendingFile=path;
@@ -513,7 +510,7 @@ int main(int argc,char** argv) try {
         const auto wanted=runParameters(q,project->mode,inputs.size());
         bool resume=false;
         int parent=-1,kept=0;
-        if ((doc.managed() || doc.draft()) && !job.runs.empty()) {
+        if (!job.runs.empty()) {
             for (int i=int(job.runs.size())-1;i>=0;--i) {
                 const auto& prev=job.runs[i];
                 if (prev.contains("source") || prev.value("revision",0u)!=doc.revision || prev.at("inputs")!=inputs) continue;
@@ -676,7 +673,7 @@ int main(int argc,char** argv) try {
     auto meshFrom=[&](Layer& source,int goal,int resumeIndex,int parent=-1){
         if (ui->get_busy()) return;
         if (!source.input) return;
-        if (doc.managed() || doc.draft()) for (const auto& run:doc.runs)
+        for (const auto& run:doc.runs)
             if (run.at("id")==utf8(source.dense.parent_path().filename()) && run.value("revision",0u)!=doc.revision) {
                 error(std::runtime_error(tr(S::err_inputs_changed)));return;
             }
@@ -902,7 +899,7 @@ int main(int argc,char** argv) try {
         if (!project && (id==2 || id==3 || id==6)) throw std::runtime_error(tr(S::err_need_project));
         if (id==2 || id==3) {
             fs::path dest;
-            if (id==2 && isProjectFile(doc.store.manifest)) dest=doc.store.manifest;
+            if (id==2 && doc.managed()) dest=doc.store.manifest;
             else if (!snapshot.empty() && !form.empty()) {
                 dest=pathFromUtf8(readJson(form).value("target",""));
                 if (fs::exists(dest)) throw std::runtime_error("Test output already exists");
@@ -1037,7 +1034,7 @@ int main(int argc,char** argv) try {
         return fetching.valid() || masking.valid() || build.valid() || loading.valid() || saving.valid() || opening.valid() || protectDraft(43)?
             slint::CloseRequestResponse::KeepWindowShown:slint::CloseRequestResponse::HideWindow;
     });
-    fs::path initial,extra,dense,settings;
+    fs::path initial,extra,settings;
     bool stopAtCloud=false,exercise=false,meshAfterEdit=false;
     bool timing=false;
     fs::path progressSnapshot;
@@ -1058,7 +1055,6 @@ int main(int argc,char** argv) try {
         else if (arg=="--progress-snapshot" && i+1<argc) progressSnapshot=argv[++i];
         else if (arg=="--build") automate=true;
         else if (arg=="--cloud-only") automate=stopAtCloud=true;
-        else if (arg=="--dense" && i+1<argc) dense=fs::absolute(argv[++i]);
         else if (arg=="--settings" && i+1<argc) settings=argv[++i];
         else if (arg=="--form" && i+1<argc) form=argv[++i];
         else if (arg=="--exercise-edit") exercise=true;
@@ -1181,7 +1177,6 @@ int main(int argc,char** argv) try {
                         return;
                     }
                     if (!interactiveOpen) {
-                        if (!dense.empty()) layers.results(directory,dense,project);
                         if (!extra.empty()) open(extra);
                         if (requestedMasks) ui->set_masks(ui->get_has_masks());
                         if (selectedShot>=0) ui->invoke_select_shot(selectedShot);
@@ -1281,12 +1276,10 @@ int main(int argc,char** argv) try {
                     ui->set_cancellable(false);
                     auto applyJob=[&] {
                         doc.store=job.store;doc.runs=job.runs;
-                        if (doc.managed() || doc.draft()) {
-                            auto active=layers.active<0?fs::path{}:layers.items[layers.active].file;
-                            layers.items=std::move(job.layers);layers.active=-1;
-                            for (size_t i=0;i<layers.items.size();++i) if (layers.items[i].file==active) layers.active=int(i);
-                            layers.refresh();
-                        }
+                        auto active=layers.active<0?fs::path{}:layers.items[layers.active].file;
+                        layers.items=std::move(job.layers);layers.active=-1;
+                        for (size_t i=0;i<layers.items.size();++i) if (layers.items[i].file==active) layers.active=int(i);
+                        layers.refresh();
                     };
                     fs::path dir;
                     try {dir=build.get();} catch (...) {ui->set_stopped_step(current);applyJob();throw;}
@@ -1309,8 +1302,7 @@ int main(int argc,char** argv) try {
                             pendingFile=dir/"export/model.glb";
                             loading=std::async(std::launch::async,[file=pendingFile]{return std::make_shared<PreviewMesh>(Glb(file).load());});
                             ui->set_busy(true);
-                            ui->set_message((doc.draft() || (doc.managed() && !isProjectFile(doc.store.manifest)))?Text(tr(S::model_done_unsaved)):
-                                doc.managed()?Text(tr(S::model_done_saved)):Text(tr(S::model_done_file,utf8(dir/"export/model.glb"))));
+                            ui->set_message(tr(doc.managed()?S::model_done_saved:S::model_done_unsaved));
                         }
                     }
                 }
@@ -1318,12 +1310,8 @@ int main(int argc,char** argv) try {
             if (ready(loading)) {
                 auto data=loading.get();
                 auto folder=pendingFile.parent_path();
-                if (project && pendingFile.filename()=="dense.ply" && fs::exists(directory/"cameras.json") &&
-                    fs::exists(folder/"dense.json")) layers.active=layers.add({pendingFile,directory,folder,project});
-                else {
-                    Layer layer{pendingFile};layer.count=data->triangles.empty()?data->vertices.size():data->triangles.size();
-                    layers.active=layers.add(std::move(layer));
-                }
+                Layer layer{pendingFile};layer.count=data->triangles.empty()?data->vertices.size():data->triangles.size();
+                layers.active=layers.add(std::move(layer));
                 if (layers.active<0) throw std::runtime_error(tr(S::err_model_missing));
                 layers.refresh();
                 setModel(data); ui->set_busy(build.valid());

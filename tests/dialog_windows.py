@@ -62,8 +62,8 @@ def run(folder,clicks,target,current=None):
             p.wait()
 
 if __name__=="__main__":
-    import json
     from PIL import Image
+    from uow_file import make_uow
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
         save=[(20,12),(70,102)]
@@ -82,22 +82,21 @@ if __name__=="__main__":
             folder=root/name
             folder.mkdir()
             Image.new("RGB",(16,16)).save(folder/"a.png")
-            target=folder/"project.json"
-            target.write_text(json.dumps(dict(schema=2,mode="object",views=[
-                dict(photo="a.png",width=16,height=16,metadata=dict(orientation=1))])))
+            views=[dict(photo="a.png",width=16,height=16,metadata=dict(orientation=1))]
+            target=make_uow(folder/"Сцена.uow",views)
             assert b"checked=1" in run(root,clicks,target)
             assert b"checked=1" in run(root,clicks,None,target)
-            broken=folder/"bad"/"project.json"
+            broken=folder/"bad"/"bad.uow"
             broken.parent.mkdir()
             broken.write_text("{")
             result=run(root,clicks,broken,target)
-            assert b"checked=1" in result and b"parse_error" in result,result
+            assert b"checked=1" in result and "Неверный заголовок".encode() in result,result
         corrupt=root/"битый.uow"
         corrupt.write_bytes(project.read_bytes()[:-1])
         result=run(root,[(22,48)],corrupt,target)
         assert b"checked=1" in result and "Повреждён файл проекта".encode() in result,result
         # A malformed pose file must fail before replacing the currently open project.
-        (folder/"cameras.json").write_text("{")
+        make_uow(target,views,{"poses/cameras.json":b"{"})
         result=run(root,[(22,48)],target,project)
         assert b"checked=0" in result and b"parse_error" in result,result
         # Test register-uow.ps1 against an isolated HKCU test key and clean it up.
@@ -107,7 +106,7 @@ if __name__=="__main__":
         try:
             subprocess.run(["powershell","-NoProfile","-ExecutionPolicy","Bypass","-File",str(script),
                             "-Executable",sys.argv[1],"-RegistryRoot",f"HKCU:\\{subkey}"],check=True,timeout=30)
-            for ext in ("uow","uowz"):
+            for ext in ("uow","uwz"):
                 with winreg.OpenKey(winreg.HKEY_CURRENT_USER,rf"{subkey}\.{ext}") as k:
                     assert winreg.QueryValue(k,"")=="UowRum.Project"
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER,rf"{subkey}\UowRum.Project\shell\open\command") as k:

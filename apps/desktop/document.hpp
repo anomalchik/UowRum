@@ -41,7 +41,7 @@ struct Document {
         }
         runs.back()["stage"]=step;
         runs.back()["status"]=step==6?"done":"checkpoint";
-        if (isProjectFile(store.manifest)) save(store.manifest);
+        if (managed()) save(store.manifest);
     }
     // A run with changed parameters links the unaffected stages of its parent.
     void inherit(const fs::path& run) {
@@ -77,19 +77,13 @@ struct Document {
     }
     fs::path location;
     bool managed() const {return !store.manifest.empty();}
-    fs::path name() const {return isProjectFile(store.manifest)?store.manifest.stem():location.filename();}
+    fs::path name() const {return store.manifest.stem();}
     bool draft() const {return location.empty() && photos!=nullptr;}
-    fs::path work() const {return managed() || draft()?store.work():location;}
+    fs::path work() const {return store.work();}
     void load(fs::path source,Progress progress={}) {
         location=source.parent_path();
-        store.config=isProjectFile(source)?readUow(source):readJson(source);
+        store.config=readUow(source);
         const auto& config=store.config;
-        if (config.at("schema")!=3) {
-            photos=std::make_shared<Project>(loadProject(location));
-            store.config=Json::object();
-            progress(1);
-            return;
-        }
         store.manifest=source;
         auto dir=store.work();
         const auto& manifest=config.at("input");
@@ -115,8 +109,7 @@ struct Document {
             store.restore(group,{},range);
             done=end;
         }
-        writeJson(dir/"project.json",manifest);
-        photos=std::make_shared<Project>(loadProject(dir,true));
+        photos=std::make_shared<Project>(decodeProject(Json::to_msgpack(manifest),dir,true));
         for (auto& v:photos->views) if (!fs::is_regular_file(v.photo) || (v.mask && !fs::is_regular_file(*v.mask)))
             throw std::runtime_error(tr(S::err_archive_shot));
         disabled=config.at("disabled").get<std::vector<bool>>();
@@ -194,28 +187,14 @@ struct Document {
         if (!photos) throw std::runtime_error(tr(S::err_need_project));
         auto dir=store.work();
         TempFolder staging;
-        auto input=staging.dir/"manifest";
-        saveProject(*photos,input,true);
-        auto manifest=readJson(input/"project.json");
         Bundle::Files files;
-        for (size_t i=0;i<photos->views.size();++i) {
-            const auto& view=photos->views[i];
-            auto& row=manifest["views"][i];
-            row["id"]=i;
-            auto add=[&](std::string group,const fs::path& file){
-                std::string key=group+"/"+std::to_string(i)+"/"+utf8(file.filename());
-                files[group][key]=file;return key;
-            };
-            row["photo"]=add("images",view.photo);
-            if (view.mask) row["mask"]=add("masks",*view.mask);
-        }
+        const auto manifest=inputOf(*photos,files);
         Json doc{{"input",manifest},{"disabled",disabled},{"revision",revision},{"runs",runs},{"layers",Json::array()}};
         if (!quality.empty()) doc["quality"]=quality;
         auto collect=[&](const fs::path& folder,const std::string& key) {
             if (!fs::is_directory(folder)) return;
             for (auto& e:fs::recursive_directory_iterator(folder)) if (!e.is_symlink() && e.is_regular_file()) {
                 auto rel=e.path().lexically_relative(folder);
-                if (*rel.begin()=="input") continue;
                 files[category(e.path())][key+"/"+utf8(rel)]=e.path();
             }
         };
@@ -265,7 +244,7 @@ struct Document {
                 if (managed()) for (const auto& old:store.config.at("layers"))
                     if (old.at("id")==layer.id && old.contains("cloud_crc")) rec["cloud_crc"]=old.at("cloud_crc");
                 auto rel="edits/"+layer.id+".bin";
-                auto temp=input/(layer.id+".bin");
+                auto temp=staging.dir/(layer.id+".bin");
                 std::ofstream f(temp,std::ios::binary); f.exceptions(std::ios::badbit|std::ios::failbit);
                 for (bool bit:layer.edits.erased) f.put(char(bit));
                 f.close();

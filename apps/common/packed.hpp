@@ -2,11 +2,11 @@
 #include "archive.hpp"
 
 namespace app {
-// NAME.uowz: an ordinary ZIP with NAME.uow and the archives of its "cache" folder.
+// NAME.uwz: an ordinary ZIP with NAME.uow and the archives of its "cache" folder.
 inline bool isPackedProject(const fs::path& path) {
     auto ext=utf8(path.extension());
     for (auto& c:ext) if (c>='A' && c<='Z') c+='a'-'A';
-    return ext==".uowz";
+    return ext==".uwz";
 }
 class Package {
     mz_zip_archive zip{};

@@ -17,7 +17,7 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-            <!-- Android does not know the type of .uowz, the name is checked after opening. -->
+            <!-- Android does not know the type of .uwz, the name is checked after opening. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>

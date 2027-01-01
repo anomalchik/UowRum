@@ -116,7 +116,6 @@ Project subtractBackground(Project project,const fs::path& output,const std::opt
         progress(.2+.8*(i+1)/project.views.size());
     }
     log.close();
-    saveProject(project,dest/"project");
     return project;
 }
 }

@@ -7,6 +7,7 @@ import subprocess
 from time import perf_counter
 import numpy as np
 from PIL import Image
+from uow import read_project
 
 def descriptor(path):
     with Image.open(path) as im:
@@ -24,7 +25,7 @@ def descriptor(path):
     return hist/max(1.,np.linalg.norm(hist))
 
 def run(exe,project,series,root):
-    views=json.loads((project/"project.json").read_bytes())["views"]
+    views=read_project(project)["views"]
     n=len(views)
     with (series/"pairs.csv").open() as stream:
         pairs={(int(row["frame1"]),int(row["frame2"])):row for row in csv.DictReader(stream)}

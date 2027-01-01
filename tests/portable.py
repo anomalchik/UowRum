@@ -1,7 +1,7 @@
 """Slint project creation, portable copy, selection and corrupt archive handling."""
 from pathlib import Path
 from PIL import Image
-from uow_file import read_uow
+from uow_file import make_uow,read_uow
 import json,os,subprocess,sys,tempfile,zipfile,shutil
 
 def click(x,y):
@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory() as td:
                               fields=dict(photos=photos,target=saved))
     assert b"checked=4" in shot(saved)
     # A packed copy leaves the project unsaved and opens from a folder of its own.
-    packed=root/"Передача.uowz"
+    packed=root/"Передача.uwz"
     shot(saved,*menu,*click(70,130),fields=dict(target=packed))
     with zipfile.ZipFile(packed) as z:
         assert z.testzip() is None
@@ -85,7 +85,6 @@ with tempfile.TemporaryDirectory() as td:
     assert "Не удалось сохранить проект".encode() in failure and b"checked=4" in failure
     assert dest.read_bytes()==prior
     shot(dest,*menu,*click(65,130),fields=dict(target=copy))
-    assert not (root/"project.json").exists()
     assert read_uow(copy)["archives"]["images"]["file"]!=info["archives"]["images"]["file"]
     dest.unlink()
     for archive in info["archives"].values():
@@ -130,22 +129,19 @@ with tempfile.TemporaryDirectory() as td:
     current=read_uow(copy)
     assert current["layers"][0]["id"]!=current["layers"][1]["id"]
     assert current["archives"]["images"]==cfg["archives"]["images"]
-    # Save As migrates schema 2 without writing to its sources.
-    old=root/"legacy"
-    old.mkdir()
+    # Only .uow and .uwz are projects.
+    foreign=root/"console"
+    foreign.mkdir()
+    (foreign/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=[])))
+    shot(foreign/"project.json",ok=False)
+    shot(foreign,ok=False)
     image=Image.new("RGB",(20,20))
     image.putpixel((0,0),(255,255,255))
-    image.save(old/"a.png")
-    legacy=json.dumps(dict(schema=2,mode="object",views=[dict(photo="a.png",width=20,height=20,
-                      metadata=dict(orientation=1,equivalent_35mm=35))]))
-    (old/"project.json").write_text(legacy)
-    dest=root/"migrated.uow"
-    shot(old,*menu,*click(65,130),fields=dict(target=dest))
-    assert (old/"project.json").read_text()==legacy and not (old/"cache").exists()
-    shutil.rmtree(old)
-    assert b"checked=1 included=1" in shot(dest)
-    shot(dest,"--exclude","1",*save)
-    assert b"checked=1 included=0" in shot(dest)
+    image.save(root/"a.png")
+    single=make_uow(root/"single.uow",[dict(photo="a.png",width=20,height=20,metadata=dict(orientation=1,equivalent_35mm=35))])
+    assert b"checked=1 included=1" in shot(single)
+    shot(single,"--exclude","1",*save)
+    assert b"checked=1 included=0" in shot(single)
     broken=root/"cache"/cfg["archives"]["images"]["file"]
     broken.write_bytes(broken.read_bytes()[:-32])
     shot(copy,ok=False)

@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 from texture_cli import validate
+from uow_file import read_project
 
 
 def create(folder):
@@ -92,7 +93,7 @@ def check(root):
         subprocess.run([sys.argv[1],*args],check=True)
     create(photos)
     run("import",photos,project,"--mode","turntable","--use-masks")
-    assert json.loads((project/"project.json").read_bytes())["mode"]=="turntable"
+    assert read_project(project)["mode"]=="turntable"
     run("match-series",project,pairs,"--window","2","--loop","--use-masks")
     run("align",project,pairs,align,"--guide-masks")
     alignment=json.loads((align/"cameras.json").read_bytes())

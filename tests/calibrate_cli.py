@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 from PIL import Image, ImageDraw
+from uow_file import read_project, write_project
 
 
 def run(source, dest, ok=True):
@@ -53,7 +54,7 @@ with tempfile.TemporaryDirectory() as tmp:
     views.append(dict(views[0],photo="unused.png"))
     mask.convert("RGB").save(root/"unused.png")
     cameras.append(dict(frame=13,file="unused.png",registered=False,width=w,height=h,fx=f,fy=f,cx=cx,cy=cy))
-    (root/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=views)))
+    write_project(root,dict(schema=2,mode="object",views=views))
     (root/"cameras.json").write_text(json.dumps(dict(schema=1,seed=[1,2],points=len(points),cameras=cameras)))
     header = (f"ply\nformat ascii 1.0\nelement vertex {len(points)}\nproperty double x\n"
               "property double y\nproperty double z\nproperty uchar red\nproperty uchar green\n"
@@ -61,7 +62,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (root/"sparse.ply").write_text(header+"".join(points))
     csv = root/"tracks.csv"
     csv.write_text("point,frame,feature,x,y\n"+"".join(tracks))
-    originals = {p:p.read_bytes() for p in root.iterdir()}
+    originals = {p:p.read_bytes() for p in root.iterdir() if p.is_file()}
     dest = root/"rectified"
     run(root,dest)
     result = json.loads((dest/"cameras.json").read_bytes())
@@ -72,10 +73,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert cal["cost_after"]<.02*cal["cost_before"]
     assert statistics.pstdev(cal["log_focal_offsets"])>.004
     assert result["median_raw_error_px"]<.05
-    new = json.loads((dest/"project.json").read_bytes())["views"]
+    new = read_project(dest)["views"]
     assert len(new)==len(views)
     for view,cam in zip(new,result["cameras"]):
-        assert view["photo"]==cam["file"]
+        assert Path(view["photo"]).name==cam["file"]
         with Image.open(dest/view["photo"]) as photo, Image.open(dest/view["mask"]) as m:
             assert photo.size==m.size==(w,h)
             assert photo.getchannel(0).tobytes()==m.tobytes()!=mask.tobytes()

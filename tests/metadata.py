@@ -1,5 +1,4 @@
 """JPEG metadata, including malformed APP1, and an independent EXIF orientation oracle."""
-import json
 import struct
 import subprocess
 import sys
@@ -7,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 from PIL import Image, ImageOps
+from uow_file import read_project
 
 exe = Path(sys.argv[1]).resolve()
 
@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory() as temp:
         image.save(photos / "b.jpg", exif=exif(">", 9))
         result = subprocess.run([exe, "import", photos, project], capture_output=True, check=True)
         assert b"Truncated EXIF" in result.stderr and b"Invalid EXIF orientation" in result.stderr
-        views = json.loads((project / "project.json").read_bytes())["views"]
+        views = read_project(project)["views"]
         for tag, view in enumerate(views[:8], 1):
             m = view["metadata"]
             assert m["orientation"] == tag and m["model"] == "Cam"

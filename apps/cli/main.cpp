@@ -1,3 +1,4 @@
+#include "../common/series.hpp"
 #include <uowrum/segment.hpp>
 #include <uowrum/gpu.hpp>
 #include <uowrum/io.hpp>
@@ -19,6 +20,11 @@
 #endif
 
 namespace {
+// Photographs are unpacked for the time of the command.
+ur::Project load(const std::string& path) {
+    static std::vector<app::Series> opened;
+    return opened.emplace_back(app::openSeries(ur::pathFromUtf8(path))).project;
+}
 void help() {
     std::cout << R"(UowRum 0.1 | Vulkan photogrammetry toolkit
   uowrum probe
@@ -44,7 +50,8 @@ void help() {
   uowrum import PHOTOS NEW_PROJECT [--mode object|turntable]
                 [--masks-dir DIR] [--template "mask_{stem}.png"] [--use-masks]
   uowrum preview PROJECT FRAME_NUMBER NEW_FILE.png [--invert]
-Frame numbers start at 1. Import references the originals. Masks are opt-in.
+PROJECT is a .uow file or its folder. Frame numbers start at 1. Import copies the photos into the cache
+folder of the project. Masks are opt-in.
 )";
 }
 void device(const ur::DeviceInfo& d) {
@@ -106,7 +113,7 @@ void pairs(const std::vector<std::string>& args) {
             specified=true;
         } else throw std::invalid_argument("Invalid or conflicting pair options");
     }
-    const auto p=ur::loadProject(ur::pathFromUtf8(args[1]));
+    const auto p=load(args[1]);
     if (p.views.size()<2) throw std::invalid_argument("Need at least two views");
     if (series) {
         const auto report=ur::analyzeSeries(p,opts,masks,ur::pathFromUtf8(args[2]),profile,{},search);
@@ -133,20 +140,27 @@ int run(const std::vector<std::string>& args) {
     const auto& cmd=args[0];
     if (cmd=="segment" && args.size()==4) {
         const auto dest=ur::pathFromUtf8(args[2]);
-        const auto project=ur::segmentPhotos(ur::loadProject(ur::pathFromUtf8(args[1])),dest,ur::pathFromUtf8(args[3]));
-        ur::saveProject(project,dest/"project");
+        const auto project=ur::segmentPhotos(load(args[1]),dest,ur::pathFromUtf8(args[3]));
+        app::saveSeries(project,dest/"project");
         std::cout<<"Masked project: "<<args[2]<<"/project\n";
         return 0;
     }
     if (cmd=="background" && (args.size()==3 || (args.size()==5 && args[3]=="--empty"))) {
         std::optional<ur::fs::path> empty;
         if (args.size()==5) empty=ur::pathFromUtf8(args[4]);
-        ur::subtractBackground(ur::loadProject(ur::pathFromUtf8(args[1])),ur::pathFromUtf8(args[2]),empty);
+        const auto dest=ur::pathFromUtf8(args[2]);
+        app::saveSeries(ur::subtractBackground(load(args[1]),dest,empty),dest/"project");
         std::cout<<"Masked project: "<<args[2]<<"/project\n";
         return 0;
     }
     if (cmd=="calibrate" && args.size()==4) {
-        ur::calibrate(ur::loadProject(ur::pathFromUtf8(args[1])),ur::pathFromUtf8(args[2]),ur::pathFromUtf8(args[3]));
+        const auto dest=ur::pathFromUtf8(args[3]);
+        const auto corrected=ur::calibrate(load(args[1]),ur::pathFromUtf8(args[2]),dest);
+        app::saveSeries(corrected,dest,true);
+        for (const auto& v:corrected.views) {
+            ur::fs::remove(v.photo);
+            if (v.mask) ur::fs::remove(*v.mask);
+        }
         return 0;
     }
     if (cmd=="mesh" && args.size()>=5) {
@@ -181,7 +195,7 @@ int run(const std::vector<std::string>& args) {
             else if (flag=="--refine" && !options.refine) options.refine=int(positiveNumber(value));
             else throw std::invalid_argument("Invalid mesh option");
         }
-        const auto r=ur::reconstructMesh(ur::loadProject(ur::pathFromUtf8(args[1])),ur::pathFromUtf8(args[2]),
+        const auto r=ur::reconstructMesh(load(args[1]),ur::pathFromUtf8(args[2]),
                                          ur::pathFromUtf8(args[3]),ur::pathFromUtf8(args[4]),options);
         std::cout<<"Voxel: "<<r.voxel<<"\nVertices: "<<r.vertices<<"\nFaces: "<<r.faces
                  <<"\nComponents: "<<r.components<<'\n';
@@ -195,7 +209,7 @@ int run(const std::vector<std::string>& args) {
             else if (args[i]=="--size" && !size && i+1<args.size()) size=positiveNumber(args[++i]);
             else throw std::invalid_argument("Invalid texture option");
         }
-        const auto r=ur::textureMesh(ur::loadProject(ur::pathFromUtf8(args[1])),ur::pathFromUtf8(args[2]),
+        const auto r=ur::textureMesh(load(args[1]),ur::pathFromUtf8(args[2]),
             ur::pathFromUtf8(args[3]),ur::pathFromUtf8(args[4]),ur::pathFromUtf8(args[5]),
             size?size:4096,{},glare);
         std::cout<<"Faces: "<<r.faces<<"\nPhoto texels: "<<r.photographic<<" / "<<r.texels;
@@ -212,7 +226,7 @@ int run(const std::vector<std::string>& args) {
             else if (args[i]=="--limit" && !limit && i+1<args.size()) limit=positiveNumber(args[++i]);
             else throw std::invalid_argument("Invalid refinement option");
         }
-        const auto r=ur::refineSeries(ur::loadProject(ur::pathFromUtf8(args[1])),ur::pathFromUtf8(args[2]),
+        const auto r=ur::refineSeries(load(args[1]),ur::pathFromUtf8(args[2]),
                                       ur::pathFromUtf8(args[3]),ur::pathFromUtf8(args[4]),masks,limit?limit:12);
         std::cout<<"Selected frames: "<<r.frames<<"\nAdded: "<<r.added<<"\nTotal: "<<r.input+r.added<<'\n';
         return 0;
@@ -226,25 +240,25 @@ int run(const std::vector<std::string>& args) {
             return n;
         };
         const ur::DepthRegion roi{number(5),number(6),number(7),number(8)};
-        const auto count=ur::refineGaps(ur::loadProject(ur::pathFromUtf8(args[1])),ur::pathFromUtf8(args[2]),
+        const auto count=ur::refineGaps(load(args[1]),ur::pathFromUtf8(args[2]),
                     ur::pathFromUtf8(args[3]),ur::pathFromUtf8(args[4]),args.size()==10,roi);
         std::cout<<"Refined points: "<<count<<'\n';
         return 0;
     }
     if (cmd=="refine-gaps" && (args.size()==5 || (args.size()==6 && args[5]=="--use-masks"))) {
-        const auto count=ur::refineGaps(ur::loadProject(ur::pathFromUtf8(args[1])),ur::pathFromUtf8(args[2]),
+        const auto count=ur::refineGaps(load(args[1]),ur::pathFromUtf8(args[2]),
                                         ur::pathFromUtf8(args[3]),ur::pathFromUtf8(args[4]),args.size()==6);
         std::cout<<"Additional points: "<<count<<'\n';
         return 0;
     }
     if (cmd=="filter-visibility" && args.size()==5) {
-        const auto r=ur::filterVisibility(ur::loadProject(ur::pathFromUtf8(args[1])),ur::pathFromUtf8(args[2]),
+        const auto r=ur::filterVisibility(load(args[1]),ur::pathFromUtf8(args[2]),
                                           ur::pathFromUtf8(args[3]),ur::pathFromUtf8(args[4]));
         std::cout<<"Kept: "<<r.kept<<" / "<<r.input<<"\nNo votes: "<<r.unobserved<<'\n';
         return 0;
     }
     if (cmd=="filter-hull" && args.size()==6 && args[5]=="--use-masks") {
-        const auto r=ur::filterHull(ur::loadProject(ur::pathFromUtf8(args[1])),ur::pathFromUtf8(args[2]),
+        const auto r=ur::filterHull(load(args[1]),ur::pathFromUtf8(args[2]),
                                     ur::pathFromUtf8(args[3]),ur::pathFromUtf8(args[4]));
         std::cout<<"Kept: "<<r.kept<<" / "<<r.input<<"\nInsufficient views: "<<r.untested<<'\n';
         return 0;
@@ -266,7 +280,7 @@ int run(const std::vector<std::string>& args) {
             else if (args[i]=="--shadows" && !shadows) shadows=true;
             else throw std::invalid_argument("Invalid depth option");
         }
-        const auto project=ur::loadProject(ur::pathFromUtf8(args[1]));
+        const auto project=load(args[1]);
         if (cmd=="dense") {
             const auto r=ur::reconstructDense(project,ur::pathFromUtf8(args[2]),ur::pathFromUtf8(args[3]),
                                               masks,detail,slanted,guide,patchmatch,shadows,ur::DensePass::all,{},0,stereo);
@@ -298,7 +312,7 @@ int run(const std::vector<std::string>& args) {
                 options.excludePairs=ur::pathFromUtf8(args[++i]);
             else throw std::invalid_argument("Invalid align option");
         }
-        const auto project=ur::loadProject(ur::pathFromUtf8(args[1]));
+        const auto project=load(args[1]);
         const auto model=ur::alignProject(project,ur::pathFromUtf8(args[2]),ur::pathFromUtf8(args[3]),options);
         if (model.table) std::cout<<"Turntable: "<<model.table->reason<<'\n';
         const auto registered=std::count_if(model.poses.begin(),model.poses.end(),
@@ -316,7 +330,7 @@ int run(const std::vector<std::string>& args) {
         return 0;
     }
     if (cmd=="match" && (args.size()==5 || (args.size()==6 && args[5]=="--use-masks"))) {
-        auto project=ur::loadProject(ur::pathFromUtf8(args[1]));
+        auto project=load(args[1]);
         const bool useMasks=args.size()==6;
         const auto report=ur::analyzePair(project,positiveNumber(args[2])-1,
             positiveNumber(args[3])-1,useMasks,ur::pathFromUtf8(args[4]));
@@ -335,7 +349,7 @@ int run(const std::vector<std::string>& args) {
         return 0;
     }
     if (cmd=="cameras" && args.size()==2) {
-        cameras(ur::loadProject(ur::pathFromUtf8(args[1])).views);
+        cameras(load(args[1]).views);
         return 0;
     }
     if (cmd=="probe" && args.size()==1) {
@@ -353,7 +367,7 @@ int run(const std::vector<std::string>& args) {
         return 0;
     }
     if (cmd=="preview" && (args.size()==4 || (args.size()==5 && args[4]=="--invert"))) {
-        auto p=ur::loadProject(ur::pathFromUtf8(args[1]));
+        auto p=load(args[1]);
         const auto frame=positiveNumber(args[2]);
         if (frame>p.views.size()) throw std::invalid_argument("Invalid frame number");
         const auto& v=p.views[frame-1];
@@ -401,8 +415,8 @@ int run(const std::vector<std::string>& args) {
         return 0;
     }
     auto project=ur::selectPhotos(std::move(scan),mode,masks);
-    ur::saveProject(project,ur::pathFromUtf8(args[2]));
-    std::cout << "Project: " << args[2] << " | masks " << (masks?"enabled":"disabled") << '\n';
+    const auto file=app::saveSeries(project,ur::pathFromUtf8(args[2]));
+    std::cout << "Project: " << ur::utf8(file) << " | masks " << (masks?"enabled":"disabled") << '\n';
     return 0;
 }
 }
@@ -414,6 +428,7 @@ int wmain(int argc, wchar_t** argv) {
 int main(int argc, char** argv) {
 #endif
     try {
+        app::activeLanguage=app::findLanguage("en");
         std::vector<std::string> args;
         for (int i=1;i<argc;++i) {
 #ifdef _WIN32

@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 from PIL import Image
+from uow_file import write_project
 
 w, h, f = 320, 140, 335
 cx, cy = (w-1)/2, (h-1)/2
@@ -46,7 +47,7 @@ def scene(root, masked):
                             fx=f, fy=f, cx=cx, cy=cy, R=[1,0,0,0,1,0,0,0,1], t=[-offset,0,0]))
     points = [(math.sin(a/10), y/10, 5-math.cos(a/10))
               for a in range(-9,10) for y in (-4,2,4)]
-    (root/"project.json").write_text(json.dumps(dict(schema=2, mode="object", views=views)))
+    write_project(root,dict(schema=2, mode="object", views=views))
     (root/"cameras.json").write_text(json.dumps(dict(schema=1, cameras=cameras, points=len(points))))
     with (root/"sparse.ply").open("w") as ply, (root/"tracks.csv").open("w") as tracks:
         ply.write(f"ply\nformat ascii 1.0\nelement vertex {len(points)}\n"
@@ -117,8 +118,13 @@ def check_hull(root):
     source.write_bytes(original.replace(b"vertex 29", b"vertex 29 extra"))
     assert subprocess.run(cmd, capture_output=True).returncode != 0
     source.write_bytes(original)
-    (root/"mask0.png").unlink()
+    pack(root,masked=range(1,len(offsets)))
     assert subprocess.run(cmd, capture_output=True).returncode != 0
+
+
+def pack(root,masked=range(len(offsets))):
+    write_project(root,dict(schema=2,mode="object",views=[dict(photo=f"{i}.png",width=w,height=h,metadata=dict(orientation=1),
+                  **(dict(mask=f"mask{i}.png") if i in masked else {})) for i in range(len(offsets))]))
 
 
 def check_gaps(root):
@@ -138,6 +144,7 @@ def check_gaps(root):
     with Image.open(src) as image:
         image.paste((100,100,100), (0,21,w,50))
         image.save(src)
+    pack(root)
     cmd = [sys.argv[1],"refine-gaps",root,root,folder,root/"gaps"]
     assert subprocess.run(cmd,capture_output=True).returncode != 0
     subprocess.run(cmd+["--use-masks"],check=True)
@@ -201,6 +208,7 @@ def check_gaps(root):
     (root/"cameras.json").write_text(json.dumps(poses))
     for prefix in ("","mask"):
         (root/f"{prefix}3.png").write_bytes((root/f"{prefix}0.png").read_bytes())
+    pack(root)
     duplicate = dense/"frame-4"
     duplicate.mkdir()
     (duplicate/"depth.json").write_text(json.dumps(dict(meta,reference=4,sources=[2,3])))

@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 import numpy as np
 from PIL import Image
+from uow_file import write_project
 
 angles=np.deg2rad([0,12,29,41,62,80,94,116])
 axis=np.array([.12,1.,-.17])
@@ -29,7 +30,7 @@ def scene(root,wobble=0,static=False):
         name=f"{i}.png"
         Image.new("RGB",(720,480)).save(root/name)
         views.append(dict(photo=name,width=720,height=480,metadata=dict(orientation=1,equivalent_35mm=36)))
-    (root/"project.json").write_text(json.dumps(dict(schema=2,mode="turntable",views=views)))
+    write_project(root,dict(schema=2,mode="turntable",views=views))
     with (root/"pairs.csv").open("w") as pairs,(root/"observations.csv").open("w") as obs:
         pairs.write("frame1,frame2,features1,features2,mutual,f_inliers,h_inliers,status\n")
         obs.write("frame1,frame2,id1,id2,x1,y1,x2,y2,f_inlier,h_inlier\n")

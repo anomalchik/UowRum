@@ -21,7 +21,7 @@ inline fs::path saveDialog(const Document& doc) {
     if (suggested.size()<name.size()) std::copy(suggested.begin(),suggested.end(),name.begin());
     OPENFILENAMEW d{};
     d.lStructSize=sizeof(d);d.hwndOwner=GetActiveWindow();
-    const auto title=wide(S::save_as),filter=fileFilter(L"UowRum (*.uow)",L"*.uow")+fileFilter(wide(S::packed_project)+L" (*.uowz)",L"*.uowz");
+    const auto title=wide(S::save_as),filter=fileFilter(L"UowRum (*.uow)",L"*.uow")+fileFilter(wide(S::packed_project)+L" (*.uwz)",L"*.uwz");
     d.lpstrTitle=title.c_str();
     d.lpstrFilter=filter.c_str();
     d.lpstrDefExt=L"uow";
@@ -32,7 +32,7 @@ inline fs::path saveDialog(const Document& doc) {
         fs::path chosen=name.data();
         if (d.nFilterIndex!=2 || isPackedProject(chosen)) return chosen;
         // The dialog has asked about another name.
-        chosen.replace_extension(L".uowz");
+        chosen.replace_extension(L".uwz");
         if (fs::exists(chosen) && MessageBoxW(d.hwndOwner,pathFromUtf8(tr(S::replace_file,utf8(chosen.filename()))).c_str(),
                                               title.c_str(),MB_YESNO|MB_ICONWARNING)!=IDYES) return {};
         return chosen;
@@ -40,7 +40,7 @@ inline fs::path saveDialog(const Document& doc) {
     if (CommDlgExtendedError()) throw std::runtime_error(tr(S::err_save_dialog));
     return {};
 #else
-    auto dialog=popen("zenity --file-selection --save --confirm-overwrite --file-filter='*.uow *.uowz'","r");
+    auto dialog=popen("zenity --file-selection --save --confirm-overwrite --file-filter='*.uow *.uwz'","r");
     if (!dialog) throw std::runtime_error(tr(S::err_save_dialog));
     std::string result;
     char buf[1024];
@@ -76,7 +76,7 @@ inline std::vector<fs::path> choose(int command) {
         OPENFILENAMEW d{};
         d.lStructSize=sizeof(d);d.hwndOwner=GetActiveWindow();
         d.lpstrFile=buf.data();d.nMaxFile=DWORD(buf.size());
-        const auto filter=command==51?fileFilter(wide(S::network_file)+L" (*.uwm)",L"*.uwm"):command==1?fileFilter(L"UowRum (*.uow; *.uowz; project.json)",L"*.uow;*.uowz;project.json"):
+        const auto filter=command==51?fileFilter(wide(S::network_file)+L" (*.uwm)",L"*.uwm"):command==1?fileFilter(L"UowRum (*.uow; *.uwz)",L"*.uow;*.uwz"):
             command==7 || command==15?fileFilter(wide(S::shots),L"*.jpg;*.jpeg;*.png"):fileFilter(wide(S::model_or_cloud),L"*.ply;*.glb");
         const auto title=command==51?wide(S::network_file):std::wstring{};
         if (!title.empty()) d.lpstrTitle=title.c_str();

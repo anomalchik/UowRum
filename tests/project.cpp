@@ -33,13 +33,14 @@ int main() try {
         std::chrono::steady_clock::now().time_since_epoch().count()));
     Project p{Mode::turntable,{{root/"abc.jpg",root/"abc_msk.png",{4096,3072}}}};
     p.views[0].metadata={"Maker","Model","Lens","2026:12:18 12:00:00",5.59,24.,1.0222,6};
-    saveProject(p,root);
-    rejects([&]{saveProject(p,root);});
-    auto loaded=loadProject(root);
+    const auto packed=encodeProject(p,root);
+    auto loaded=decodeProject(packed,root);
     require(loaded.mode==p.mode && loaded.views.size()==1 && loaded.views[0].mask==p.views[0].mask
             && loaded.views[0].size==p.views[0].size
             && loaded.views[0].metadata==p.views[0].metadata,"round trip");
-    fs::remove_all(root);
+    rejects([&]{decodeProject(std::span(packed).first(packed.size()/2),root);});
+    rejects([&]{decodeProject(encodeProject({}),root);});
+    require(decodeProject(encodeProject({}),root,true).views.empty(),"empty project");
     return 0;
 } catch(const std::exception& e) {
     std::cerr<<e.what()<<'\n';

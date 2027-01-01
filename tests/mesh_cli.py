@@ -8,6 +8,7 @@ import sys
 import tempfile
 import zlib
 from pathlib import Path
+from uow_file import write_project
 
 
 def run(name, *extra, ok=True, sparse=False):
@@ -71,6 +72,7 @@ with tempfile.TemporaryDirectory() as tmp:
             points.append((ix/100,iy/100,z))
     for i in range(2):
         file = f"{i}.png"
+        (root/file).write_bytes(b"not read")
         views.append(dict(photo=file,width=w,height=h,metadata=dict(orientation=1)))
         pose = dict(R=[1,0,0,0,1,0,0,0,1],t=[i*.04,0,0])
         cameras.append(dict(frame=i+1,file=file,registered=True,**pose,**k))
@@ -83,7 +85,7 @@ with tempfile.TemporaryDirectory() as tmp:
             u,v = round((x+i*.04)*400/z+90),round(y*400/z+60)
             zmap[(h-1-v)*w+u] = z
         (folder/"depth.pfm").write_bytes(f"Pf\n{w} {h}\n-1.0\n".encode()+struct.pack(f"<{w*h}f",*zmap))
-    (root/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=views)))
+    write_project(root,dict(schema=2,mode="object",views=views))
     (root/"cameras.json").write_text(json.dumps(dict(schema=1,cameras=cameras)))
     (dense/"dense.json").write_text(json.dumps(dict(schema=1,points=len(points),maps=2,detail=False)))
     ply = (f"ply\nformat ascii 1.0\nelement vertex {len(points)}\n"
@@ -143,6 +145,7 @@ with tempfile.TemporaryDirectory() as tmp:
         (root/view["photo"]).write_bytes(b"\x89PNG\r\n\x1a\n"+
             chunk(b"IHDR",struct.pack(">IIBBBBB",w,h,8,2,0,0,0))+
             chunk(b"IDAT",zlib.compress(row*h))+chunk(b"IEND",b""))
+    write_project(root,dict(schema=2,mode="object",views=views))
     run("invalid","--photo-colors","--photo-colors",ok=False)
     paint, painted = run("paint","--photo-colors","--adaptive","--voxel",".025")
     assert paint["photo_colors"] and not adapted["photo_colors"]

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
+from uow_file import write_project
 
 W, H, F = 320, 240, 400.
 rng = np.random.default_rng(5)
@@ -59,7 +60,7 @@ def scene(root):
         (folder/"normals.raw").write_bytes(np.round(n*127).astype(np.int8).tobytes())
         points.append(np.stack([a*depth-tx, b*depth-ty, depth], -1)[ok])
     p = np.concatenate(points)
-    (root/"project.json").write_text(json.dumps(dict(schema=2, mode="object", views=views)))
+    write_project(root,dict(schema=2, mode="object", views=views))
     (root/"cameras.json").write_text(json.dumps(dict(schema=1, cameras=cams)))
     (root/"dense.json").write_text(json.dumps(dict(schema=1, maps=7, points=len(p), detail=False, use_masks=False)))
     rows = "".join("%.6f %.6f %.6f 90 90 90\n" % tuple(q) for q in p)

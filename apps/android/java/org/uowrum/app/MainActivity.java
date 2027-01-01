@@ -84,7 +84,7 @@ public final class MainActivity extends Activity {
             Log.w("UowRum","Name of "+source,e);
         }
         if (name==null) name=source.getLastPathSegment();
-        if (name==null || !name.toLowerCase(Locale.ROOT).endsWith(".uowz")) { say(Text.get(this,"err_choose_uowz"));return; }
+        if (name==null || !name.toLowerCase(Locale.ROOT).endsWith(".uwz")) { say(Text.get(this,"err_choose_uwz"));return; }
         bringing=true;
         AlertDialog dialog=new AlertDialog.Builder(this).setMessage(Text.get(this,"unpacking",0)).setCancelable(false).show();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -97,7 +97,7 @@ public final class MainActivity extends Activity {
             }
         });
         new Thread(() -> {
-            File copy=new File(getCacheDir(),"import.uowz");
+            File copy=new File(getCacheDir(),"import.uwz");
             Project found=null;
             String problem=null;
             try (InputStream in=getContentResolver().openInputStream(source)) {

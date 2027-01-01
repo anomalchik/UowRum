@@ -391,4 +391,21 @@ struct Bundle {
     }
     std::set<fs::path> created;
 };
+// List of photographs for a project file; the photographs and masks themselves go to its archives.
+inline Json inputOf(const Project& project,Bundle::Files& files) {
+    auto input=Json::from_msgpack(encodeProject(project));
+    for (size_t i=0;i<project.views.size();++i) {
+        const auto& view=project.views[i];
+        auto& row=input["views"][i];
+        row["id"]=i;
+        auto add=[&](const std::string& group,const fs::path& file) {
+            const auto key=group+"/"+std::to_string(i)+"/"+utf8(file.filename());
+            files[group][key]=file;
+            return key;
+        };
+        row["photo"]=add("images",view.photo);
+        if (view.mask) row["mask"]=add("masks",*view.mask);
+    }
+    return input;
+}
 }

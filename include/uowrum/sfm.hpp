@@ -69,6 +69,6 @@ SparseModel alignProject(const Project&,const fs::path& matches,const fs::path& 
 void buildSparseCloud(const Project&,const fs::path& alignment,Progress progress={},size_t maxPoints=0,size_t minViews=2);
 // Views with the lens correction recorded by the alignment.
 Project withLenses(Project,const fs::path& alignment);
-void calibrate(const Project&,const fs::path& alignment,const fs::path& output);
+Project calibrate(const Project&,const fs::path& alignment,const fs::path& output);
 Project subtractBackground(Project,const fs::path& output,const std::optional<fs::path>& empty,Progress progress={});
 }

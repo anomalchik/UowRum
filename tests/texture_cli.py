@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 from PIL import Image
+from uow_file import write_project
 
 
 def validate(folder):
@@ -60,7 +61,7 @@ def plane(root):
         (d/"depth.json").write_text(json.dumps(dict(schema=1,reference=i+1,**cam)))
         (d/"depth.pfm").write_bytes(b"Pf\n128 128\n-1.0\n"+struct.pack("<f",4)*w*w)
     (root/"dense.json").write_text(json.dumps(dict(schema=1,maps=2,detail=False,use_masks=True)))
-    (root/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=views)))
+    write_project(root,dict(schema=2,mode="object",views=views))
     (root/"cameras.json").write_text(json.dumps(dict(schema=1,cameras=cams)))
     (root/"mesh.json").write_text(json.dumps(dict(schema=1,vertices=4,faces=2,maps=2)))
     ply = (b"ply\nformat binary_little_endian 1.0\nelement vertex 4\n"

@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 
 from PIL import Image
+from uow_file import write_project
 
 exe = Path(sys.argv[1]).resolve()
 w, h, focal, z = 155, 97, 140, 5
@@ -55,7 +56,7 @@ with tempfile.TemporaryDirectory() as temp:
         cameras.append(dict(frame=i+1, registered=i<4, file=name, width=w, height=h,
                             fx=focal, fy=focal, cx=cx, cy=cy, R=[0,-1,0,1,0,0,0,0,1],
                             t=[-shift*z/focal,0,1]))
-    (root / "project.json").write_text(json.dumps(dict(schema=2, mode="object", views=views)))
+    write_project(root,dict(schema=2, mode="object", views=views))
     coords = [(x, y) for x in range(56, 125, 10) for y in range(18, 82, 10)]
     doc = dict(schema=1, cameras=cameras, points=len(coords))
     (root / "cameras.json").write_text(json.dumps(doc))
@@ -125,7 +126,7 @@ with tempfile.TemporaryDirectory() as temp:
     # region should pass the adaptive contrast test. A flat strip stays empty.
     with tempfile.TemporaryDirectory() as other:
         dark = Path(other)
-        for file in ("project.json","cameras.json","sparse.ply","tracks.csv"):
+        for file in ("cameras.json","sparse.ply","tracks.csv"):
             (dark/file).write_bytes((root/file).read_bytes())
         noise = random.Random(37)
         weak = Image.frombytes("L",texture.size,bytes(20+noise.randrange(7) for _ in range((w+64)*h)))
@@ -134,6 +135,7 @@ with tempfile.TemporaryDirectory() as temp:
         for view,shift in zip(views,shifts):
             weak.crop((32+shift,0,32+shift+w,h)).convert("RGB").save(dark/view["photo"])
             (dark/view["mask"]).write_bytes((root/view["mask"]).read_bytes())
+        write_project(dark,dict(schema=2,mode="object",views=views))
         run("depth",dark,dark,"1",dark/"bad","--shadows","--shadows",ok=False)
         for name,args in [("base",[]),("lift",["--shadows"])]:
             run("depth",dark,dark,"1",dark/name,"--use-masks",*args)
@@ -157,7 +159,7 @@ with tempfile.TemporaryDirectory() as temp:
     # continuous across the step so that the mask cannot reveal the boundary.
     with tempfile.TemporaryDirectory() as other:
         step = Path(other)
-        for file in ("project.json","cameras.json","sparse.ply","tracks.csv"):
+        for file in ("cameras.json","sparse.ply","tracks.csv"):
             (step/file).write_bytes((root/file).read_bytes())
         front = Image.frombytes("RGB", texture.size, bytes(rng.randrange(256) for _ in range((w+64)*h*3)))
         for i,shift in enumerate(shifts):
@@ -166,6 +168,7 @@ with tempfile.TemporaryDirectory() as temp:
             im.paste(front.crop((32+80,0,32+w+disparity,h)),(80-disparity,0))
             im.save(step/views[i]["photo"])
             Image.new("L",(w,h),255).save(step/views[i]["mask"])
+        write_project(step,dict(schema=2,mode="object",views=views))
         run("depth",step,step,"1",step/"result","--patchmatch","--use-masks")
         measured = pfm(step/"result/depth.pfm")
         for left,right,expected in ((50,77,z),(83,120,z*10/11)):
@@ -196,7 +199,7 @@ with tempfile.TemporaryDirectory() as temp:
             m.save(scene/mask)
             poses.append(cam)
             shifted.append(dict(views[0],photo=photo,mask=mask))
-        (scene/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=shifted)))
+        write_project(scene,dict(schema=2,mode="object",views=shifted))
         (scene/"cameras.json").write_text(json.dumps(dict(doc,cameras=poses)))
         (scene/"sparse.ply").write_bytes((root/"sparse.ply").read_bytes())
         with (scene/"tracks.csv").open("w") as tracks:
@@ -208,6 +211,7 @@ with tempfile.TemporaryDirectory() as temp:
         for mode in ("plain","guided","one-side"):
             if mode=="one-side":
                 Image.new("L",(w,h),255).save(scene/"m5.png")
+                write_project(scene,dict(schema=2,mode="object",views=shifted))
             dest = scene/mode
             options = [] if mode=="plain" else ["--guide-depth"]
             run("depth",scene,scene,"1",dest,"--use-masks",*options)
@@ -251,7 +255,7 @@ with tempfile.TemporaryDirectory() as temp:
         for item in (cam,view):
             item.update(width=w*scale,height=h*scale)
         cam.update(fx=focal*scale,fy=focal*scale,cx=(cx+.5)*scale-.5,cy=(cy+.5)*scale-.5)
-    (root / "project.json").write_text(json.dumps(dict(schema=2, mode="object", views=views)))
+    write_project(root,dict(schema=2, mode="object", views=views))
     (root / "cameras.json").write_text(json.dumps(doc))
     high = root / "high"
     # A coarse 640px map must sample the original 775px images on the
@@ -272,6 +276,7 @@ with tempfile.TemporaryDirectory() as temp:
     for view,shift in zip(views,shifts):
         left = (32+shift)*scale
         native.crop((left,0,left+w*scale,h*scale)).convert("RGB").save(root/view["photo"])
+    write_project(root,dict(schema=2,mode="object",views=views))
     run("refine-gaps",root,root,low,root/"gaps","--use-masks")
     recovered = read_cloud(root/"gaps/additional.ply")
     print("Native resolution:",len(recovered))
@@ -302,6 +307,7 @@ with tempfile.TemporaryDirectory() as temp:
     for view,shift in zip(views,shifts):
         left = (32+shift)*scale
         weak.crop((left,0,left+w*scale,h*scale)).convert("RGB").save(root/view["photo"])
+    write_project(root,dict(schema=2,mode="object",views=views))
     sizes=[]
     for enabled in (False,True):
         settings=dict(low_info)
@@ -326,6 +332,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert json.loads((root/"empty/gaps.json").read_bytes())["points"]==0
     for view,original in zip(views,originals):
         (root/view["photo"]).write_bytes(original)
+    write_project(root,dict(schema=2,mode="object",views=views))
     run("depth", root, root, "1", high, "--detail", "--use-masks")
     info = json.loads((high / "depth.json").read_bytes())
     assert info["refinement_planes"] == 25 and info["fallback_planes"] == 191
@@ -351,6 +358,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert len(errors)>150000 and statistics.median(errors)<0.005
     track_file.write_bytes(original_tracks)
     Image.new("RGB", (w*scale,h*scale), "gray").save(root / "img0.png")
+    write_project(root,dict(schema=2,mode="object",views=views))
     assert b"No reliable depths" in run("depth", root, root, "1", root / "flat", ok=False).stderr
     assert b"No reliable depths" in run("depth", root, root, "1", root/"flat-pm", "--patchmatch", ok=False).stderr
     cameras[0]["file"] = "different.png"

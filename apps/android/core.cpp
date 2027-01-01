@@ -252,6 +252,26 @@ struct Eye {
 }
 
 extern "C" {
+JNIEXPORT jbyteArray JNICALL Java_org_uowrum_app_Core_read(JNIEnv* env,jclass,jstring path) {
+    try {
+        const auto json=app::readUow(text(env,path)).dump();
+        const auto result=env->NewByteArray(jsize(json.size()));
+        env->SetByteArrayRegion(result,0,jsize(json.size()),reinterpret_cast<const jbyte*>(json.data()));
+        return result;
+    } catch (const std::exception& e) { raise(env,e.what());return nullptr; }
+}
+JNIEXPORT void JNICALL Java_org_uowrum_app_Core_write(JNIEnv* env,jclass,jstring path,jbyteArray json) {
+    try {
+        std::string data(size_t(env->GetArrayLength(json)),0);
+        env->GetByteArrayRegion(json,0,jsize(data.size()),reinterpret_cast<jbyte*>(data.data()));
+        auto doc=app::Json::parse(data);
+        doc["schema"]=3;
+        app::writeUow(text(env,path),doc);
+    } catch (const std::exception& e) { raise(env,e.what()); }
+}
+JNIEXPORT void JNICALL Java_org_uowrum_app_Core_modernize(JNIEnv* env,jclass,jstring folder,jstring work) {
+    try { exchange::modernize(text(env,folder),text(env,work)); } catch (const std::exception& e) { raise(env,e.what()); }
+}
 JNIEXPORT jint JNICALL Java_org_uowrum_app_Core_packed(JNIEnv*,jclass) { return packed; }
 JNIEXPORT void JNICALL Java_org_uowrum_app_Core_pack(JNIEnv* env,jclass,jstring photos,jstring work,jstring mode,jobjectArray excluded,
                                                      jstring target,jstring temp,jstring language) {

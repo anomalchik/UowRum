@@ -21,6 +21,28 @@ inline fs::path earlierOf(const fs::path& run) { return run.parent_path()/"earli
 // Parameters of the stages chosen by the user; empty for the defaults.
 inline fs::path qualityOf(const fs::path& run) { return run.parent_path()/"quality.json"; }
 inline Json quality(const fs::path& run) { return fs::exists(qualityOf(run))?app::readJson(qualityOf(run)):Json::object(); }
+// Photographs of the present calculation; they stay where they are.
+inline fs::path inputOf(const fs::path& run) { return run/"input.uow"; }
+inline void saveInput(const Project& p,const fs::path& run) {
+    fs::create_directories(run);
+    app::writeUow(inputOf(run),{{"schema",3},{"input",Json::from_msgpack(encodeProject(p,fs::absolute(run).lexically_normal()))}});
+}
+inline Project loadInput(const fs::path& run) {
+    return decodeProject(Json::to_msgpack(app::readUow(inputOf(run)).at("input")),fs::absolute(run));
+}
+// Phones kept descriptions as JSON before version 0.7.2. folder: of the project.
+inline void modernize(const fs::path& folder,const fs::path& run) {
+    if (const auto old=folder/"project.json";fs::exists(old)) {
+        auto doc=app::readJson(old);
+        doc["schema"]=3;
+        if (!fs::exists(folder/"project.uow")) app::writeUow(folder/"project.uow",doc);
+        fs::remove(old);
+    }
+    if (const auto old=run/"input/project.json";fs::exists(old)) {
+        if (!fs::exists(inputOf(run))) saveInput(decodeProject(Json::to_msgpack(app::readJson(old)),fs::absolute(run/"input")),run);
+        fs::remove_all(run/"input");
+    }
+}
 inline int completed(const fs::path& run) {
     int k=0;
     while (k<stages && fs::exists(marker(run,k+1))) ++k;
@@ -73,14 +95,14 @@ inline Json parameters(const fs::path& run,const Project& p) {
 // Before a calculation: the results to go on from and the parameters of the remaining stages.
 inline Json prepare(const Project& p,const fs::path& run,bool fresh) {
     int done=fresh?0:completed(run);
-    if (done && names(loadProject(run/"input"))!=names(p)) done=0;
+    if (done && names(loadInput(run))!=names(p)) done=0;
     if (done) done=current(run);
     const auto wanted=parameters(run,p);
     Json cfg=wanted;
     if (!done) {
         const auto pairs=run/"pairs";
         if (fs::exists(marker(run,1)) && fs::exists(run/"parameters.json") && !fs::exists(pairs/"inputs.json")) {
-            const auto old=loadProject(run/"input");
+            const auto old=loadInput(run);
             // The list was not kept yet. Files of photographs that are newer may be others under the same names.
             const auto made=fs::last_write_time(marker(run,1));
             if (std::ranges::all_of(old.views,[&](const View& v) {
@@ -95,7 +117,7 @@ inline Json prepare(const Project& p,const fs::path& run,bool fresh) {
         }
         fs::remove_all(run);
         fs::create_directories(run);
-        saveProject(p,run/"input");
+        saveInput(p,run);
     } else {
         if (fs::exists(run/"parameters.json")) cfg=app::readJson(run/"parameters.json");
         cfg["stage"]=done;
@@ -182,8 +204,7 @@ inline void pack(const fs::path& photos,const fs::path& run,Mode mode,const std:
     auto& archives=bundle.config["archives"];
     archives.erase("images");
     const Project all{mode,ordered(photos)};
-    saveProject(all,temp.dir/"input");
-    auto input=app::readJson(temp.dir/"input/project.json");
+    auto input=Json::from_msgpack(encodeProject(all));
     app::Bundle::Files files;
     std::vector<bool> disabled;
     std::vector<size_t> enabled;
@@ -251,7 +272,7 @@ inline void pack(const fs::path& photos,const fs::path& run,Mode mode,const std:
     std::vector<size_t> inputs;
     std::vector<std::string> labels;
     bool known=done>0,masks=false,current=true;
-    if (known) for (const auto& v:loadProject(run/"input").views) {
+    if (known) for (const auto& v:loadInput(run).views) {
         const auto it=std::ranges::find(all.views,v.photo.filename(),[](const View& x){return x.photo.filename();});
         known&=it!=all.views.end();
         if (!known) break;
@@ -473,7 +494,7 @@ inline Imported unpack(const fs::path& source,const fs::path& photos,const fs::p
         fs::remove(app::local(origin/"cache",doc.at("archives").at(group).at("file").get<std::string>()));
     if (stage) {
         const auto project=chosen(photos,mode,result.excluded);
-        saveProject(project,run/"input");
+        saveInput(project,run);
         std::vector<std::string> labels;
         for (auto i:enabled) labels.push_back(called[i]);
         for (const auto& item:items) if (item.target.filename()=="cameras.json") {

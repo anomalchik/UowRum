@@ -1,10 +1,10 @@
-import json
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 import numpy as np
 from PIL import Image
+from uow_file import read_project, write_project
 
 with tempfile.TemporaryDirectory() as tmp:
     root=Path(tmp)
@@ -23,13 +23,13 @@ with tempfile.TemporaryDirectory() as tmp:
         name=f"{i}.png"
         Image.fromarray(image).save(root/name)
         views.append(dict(photo=name,width=240,height=160,metadata=dict(orientation=1)))
-    (root/"project.json").write_text(json.dumps(dict(schema=2,mode="turntable",views=views)))
+    write_project(root,dict(schema=2,mode="turntable",views=views))
     for tag,args in [("series",[]),("plate",["--empty",root/"empty.png"])]:
         dest=root/tag
         cmd=[sys.argv[1],"background",root,dest,*args]
         subprocess.run(cmd,check=True)
         assert subprocess.run(cmd,capture_output=True).returncode!=0
-        data=json.loads((dest/"project/project.json").read_bytes())
+        data=read_project(dest/"project")
         for i,v in enumerate(data["views"]):
             mask=np.asarray(Image.open(dest/"project"/v["mask"]))>0
             truth=np.roll(obj,i%5-2,axis=1)

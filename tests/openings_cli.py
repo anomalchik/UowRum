@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
+from uow_file import write_project
 
 W, H, F, Z = 480, 360, 600., 4.
 HOLE, SHADOW, PAINT, TRIM = (-.7, 0), (.35, .1), (-.1, -.55), (-.35, .45)
@@ -42,7 +43,7 @@ with tempfile.TemporaryDirectory() as tmp:
         (folder/"normals.raw").write_bytes(np.tile(np.array([0, 0, -127], np.int8), W*H).tobytes())
         points.append(np.stack([x, y, np.full_like(x, Z)], -1).reshape(-1, 3))
     p = np.concatenate(points)
-    (root/"project.json").write_text(json.dumps(dict(schema=2, mode="object", views=views)))
+    write_project(root,dict(schema=2, mode="object", views=views))
     (root/"cameras.json").write_text(json.dumps(dict(schema=1, cameras=cams)))
     (root/"dense.json").write_text(json.dumps(dict(schema=1, maps=5, points=len(p), detail=False, use_masks=False)))
     (root/"dense.ply").write_text(f"ply\nformat ascii 1.0\nelement vertex {len(p)}\n"

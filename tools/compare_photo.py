@@ -10,6 +10,7 @@ from pathlib import Path
 import struct
 import numpy as np
 import cv2
+from uow import read_project
 
 
 def read_glb(path):
@@ -130,7 +131,7 @@ def main():
     parser.add_argument("--side", type=int, default=1600)
     parser.add_argument("--crop", action="store_true", help="show the model area only")
     o = parser.parse_args()
-    views = json.loads((o.project/"project.json").read_text(encoding="utf-8"))["views"]
+    views = read_project(o.project)["views"]
     cams = json.loads((o.align/"cameras.json").read_text(encoding="utf-8"))["cameras"]
     active = [i for i, c in enumerate(cams) if c["registered"]]
     chosen = [int(i)-1 for i in o.frames.split(",")] if o.frames else active[::max(1, len(active)//6)][:6]
