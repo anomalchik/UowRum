@@ -264,18 +264,6 @@ int main() try {
     desktopProject(temp.dir/"pc");
 
     // Names that leave the folder, a foreign archive and a damaged one.
-    // A project of an earlier version keeps its description.
-    const auto former=temp.dir/"former";
-    fs::create_directories(former);
-    app::Json described{{"name","\xD0\xA1\xD1\x82\xD1\x83\xD0\xBB"},{"mode","object"},{"excluded",{"a.jpg"}}};
-    app::writeJson(former/"project.json",described);
-    const auto list=exchange::chosen(photos,Mode::turntable,excluded);
-    fs::create_directories(former/"run/input");
-    app::writeJson(former/"run/input/project.json",app::Json::from_msgpack(encodeProject(list,fs::absolute(former/"run/input"))));
-    for (int i=0;i<2;++i) exchange::modernize(former,former/"run");
-    described["schema"]=3;
-    require(app::readUow(former/"project.uow")==described && !fs::exists(former/"project.json"),"earlier description");
-    require(exchange::loadInput(former/"run").views.front().photo==list.views.front().photo.lexically_normal() && !fs::exists(former/"run/input"),"earlier photographs");
     const auto bad=temp.dir/"bad.uwz";
     const auto refused=[&] {
         try { app::unpackProject(bad,temp.dir/("bad-"+app::serial())); } catch (const std::runtime_error&) { return true; }

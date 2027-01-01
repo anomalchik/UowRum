@@ -269,9 +269,6 @@ JNIEXPORT void JNICALL Java_org_uowrum_app_Core_write(JNIEnv* env,jclass,jstring
         app::writeUow(text(env,path),doc);
     } catch (const std::exception& e) { raise(env,e.what()); }
 }
-JNIEXPORT void JNICALL Java_org_uowrum_app_Core_modernize(JNIEnv* env,jclass,jstring folder,jstring work) {
-    try { exchange::modernize(text(env,folder),text(env,work)); } catch (const std::exception& e) { raise(env,e.what()); }
-}
 JNIEXPORT jint JNICALL Java_org_uowrum_app_Core_packed(JNIEnv*,jclass) { return packed; }
 JNIEXPORT void JNICALL Java_org_uowrum_app_Core_pack(JNIEnv* env,jclass,jstring photos,jstring work,jstring mode,jobjectArray excluded,
                                                      jstring target,jstring temp,jstring language) {

@@ -184,23 +184,4 @@ final class Project {
         if (inside!=null) for (File child:inside) erase(child);
         f.delete();
     }
-
-    /** Brings what older versions left to the present form. */
-    static void adopt(Context c) {
-        String[] ids=root(c).list();
-        if (ids!=null) for (String id:ids) try {
-            Core.modernize(new File(root(c),id).getPath(),new File(new File(c.getFilesDir(),"projects"),id+"/run").getPath());
-        } catch (RuntimeException e) {
-            android.util.Log.w("UowRum","Project "+id,e);
-        }
-        // Versions before projects kept a single series and its results.
-        File photos=c.getExternalFilesDir("photos"),run=new File(c.getFilesDir(),"run");
-        String[] names=photos.list();
-        if (names==null || names.length==0) return;
-        Project p=create(c,"object");
-        p.photos().delete();
-        if (!photos.renameTo(p.photos())) { p.delete();return; }
-        p.results.mkdirs();
-        if (run.exists()) run.renameTo(p.work());
-    }
 }

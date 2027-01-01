@@ -30,19 +30,6 @@ inline void saveInput(const Project& p,const fs::path& run) {
 inline Project loadInput(const fs::path& run) {
     return decodeProject(Json::to_msgpack(app::readUow(inputOf(run)).at("input")),fs::absolute(run));
 }
-// Phones kept descriptions as JSON before version 0.7.2. folder: of the project.
-inline void modernize(const fs::path& folder,const fs::path& run) {
-    if (const auto old=folder/"project.json";fs::exists(old)) {
-        auto doc=app::readJson(old);
-        doc["schema"]=3;
-        if (!fs::exists(folder/"project.uow")) app::writeUow(folder/"project.uow",doc);
-        fs::remove(old);
-    }
-    if (const auto old=run/"input/project.json";fs::exists(old)) {
-        if (!fs::exists(inputOf(run))) saveInput(decodeProject(Json::to_msgpack(app::readJson(old)),fs::absolute(run/"input")),run);
-        fs::remove_all(run/"input");
-    }
-}
 inline int completed(const fs::path& run) {
     int k=0;
     while (k<stages && fs::exists(marker(run,k+1))) ++k;

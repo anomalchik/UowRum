@@ -129,12 +129,6 @@ with tempfile.TemporaryDirectory() as td:
     current=read_uow(copy)
     assert current["layers"][0]["id"]!=current["layers"][1]["id"]
     assert current["archives"]["images"]==cfg["archives"]["images"]
-    # Only .uow and .uwz are projects.
-    foreign=root/"console"
-    foreign.mkdir()
-    (foreign/"project.json").write_text(json.dumps(dict(schema=2,mode="object",views=[])))
-    shot(foreign/"project.json",ok=False)
-    shot(foreign,ok=False)
     image=Image.new("RGB",(20,20))
     image.putpixel((0,0),(255,255,255))
     image.save(root/"a.png")

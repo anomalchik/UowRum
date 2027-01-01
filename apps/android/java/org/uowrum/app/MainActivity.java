@@ -42,7 +42,6 @@ public final class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        Project.adopt(this);
         FrameLayout root=new FrameLayout(this);
         root.setBackgroundColor(Ui.BACK);
         root.setFitsSystemWindows(true);
