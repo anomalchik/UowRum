@@ -6,6 +6,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.ImageDecoder;
 import android.graphics.ImageFormat;
 import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
@@ -47,6 +48,7 @@ import android.view.TextureView;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
@@ -97,7 +99,11 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private int turned;
     private double speed; // of the camera around the object, radians per second
     private GuideView guide;
-    private TextView hint,automatic,light;
+    private static final int DARK=0xff202224;
+    private TextView hint,light;
+    private ImageView gallery;
+    private int pictures; // number of the last thumbnail
+    private boolean peeking; // the photographs are looked at, the camera will go on
     private SensorManager sensors;
     private HandlerThread thread,writer;
     private Handler background;
@@ -116,7 +122,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private int mode;
     private volatile boolean running;
     private boolean paused;
-    private View shutter;
+    private ShutterView shutter;
     private boolean closing;
     private boolean saving;
     private long last;
@@ -140,7 +146,10 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         root.setFitsSystemWindows(true);
         preview=new TextureView(this);
         int width=getResources().getDisplayMetrics().widthPixels;
-        frame=new FrameLayout.LayoutParams(width,width*4/3,Gravity.CENTER);
+        int edge=Ui.px(this,16),row=Ui.px(this,84),bar=Ui.px(this,48),panel=row+bar+2*edge;
+        // The picture stands on the buttons, the advice has the place above it.
+        frame=new FrameLayout.LayoutParams(width,width*4/3,Gravity.BOTTOM);
+        frame.bottomMargin=panel;
         root.addView(preview,frame);
         guide=new GuideView(this,this::pick);
         root.addView(guide,frame);
@@ -153,20 +162,32 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         light=Ui.text(this,"",15,Ui.TEXT);
         light.setShadowLayer(6,0,0,0xff000000);
         FrameLayout.LayoutParams low=new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
-        low.bottomMargin=Ui.px(this,104);
+        low.bottomMargin=panel+Ui.px(this,8);
         root.addView(light,low);
-        shutter=new View(this);
+        int small=Ui.px(this,56),side=Ui.px(this,40);
+        gallery=new ImageView(this);
+        gallery.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        gallery.setBackground(Ui.plate(this,DARK,10));
+        gallery.setClipToOutline(true);
+        gallery.setContentDescription(Text.get(this,"shots"));
+        gallery.setOnClickListener(v -> browse());
+        place(gallery,small,Gravity.START,side,bar+edge+(row-small)/2);
+        shutter=new ShutterView(this);
         shutter.setContentDescription(Text.get(this,"shoot"));
         shutter.setOnClickListener(v -> press());
-        place(root,shutter,Ui.px(this,72),Ui.px(this,72),Gravity.CENTER_HORIZONTAL);
-        automatic=Ui.button(this,Text.get(this,"pairs_auto"),Ui.CARD,() -> {
-            mode=mode==AUTO?project.table?TIME:MANUAL:mode==TIME?MANUAL:AUTO;
-            running=false;
+        place(shutter,row,Gravity.CENTER_HORIZONTAL,0,bar+edge);
+        ImageView ready=Ui.icon(this,R.drawable.check,Text.get(this,"ready"),this::complete);
+        ready.setBackground(Ui.plate(this,DARK,28));
+        place(ready,small,Gravity.END,side,bar+edge+(row-small)/2);
+        int[] modes=project.table?new int[]{MANUAL,AUTO,TIME}:new int[]{MANUAL,AUTO};
+        String[] names=new String[modes.length];
+        for (int k=0;k<modes.length;++k) names[k]=Text.get(this,modes[k]==MANUAL?"manual":modes[k]==TIME?"by_time":project.table?"by_angle":"pairs_auto");
+        root.addView(new ModeBar(this,names,1,k -> {
+            mode=modes[k];
+            running=paused=false;
             picked=0;
             show();
-        });
-        place(root,automatic,-2,-2,Gravity.START);
-        place(root,Ui.button(this,Text.get(this,"ready"),Ui.CARD,() -> { if (!closing) review(); }),-2,-2,Gravity.END);
+        }),new FrameLayout.LayoutParams(-1,bar,Gravity.BOTTOM));
         setContentView(root);
         show();
         if (checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)
@@ -187,14 +208,36 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         guide.begin();
     }
 
-    /** The series is over: look at the photographs. */
-    private void review() {
+    /** The series is over: back to the project. */
+    private void complete() {
         closing=true;
         running=false;
         // The last photograph may still be on its way.
-        if (saving) { main.postDelayed(this::review,100);return; }
-        if (count>0) startActivity(new Intent(this,ReviewActivity.class).putExtra("project",project.id));
+        if (saving) { main.postDelayed(this::complete,100);return; }
         finish();
+    }
+
+    /** Photographs taken so far; the object and its places stay for the return. */
+    private void browse() {
+        if (closing || count==0) return;
+        if (running) { running=false;paused=true;show(); }
+        peeking=true;
+        startActivity(new Intent(this,ReviewActivity.class).putExtra("project",project.id).putExtra("camera",true));
+    }
+
+    private void thumbnail(File photo) {
+        int number=++pictures;
+        new Thread(() -> {
+            Bitmap b=null;
+            try {
+                if (photo!=null) b=ImageDecoder.decodeBitmap(ImageDecoder.createSource(photo),(decoder,info,source) ->
+                    decoder.setTargetSampleSize(Math.max(1,Math.min(info.getSize().getWidth(),info.getSize().getHeight())/200)));
+            } catch (IOException e) {
+                Log.w("UowRum",photo.getName(),e);
+            }
+            Bitmap ready=b;
+            main.post(() -> { if (number==pictures) gallery.setImageBitmap(ready); });
+        },"thumbnail").start();
     }
 
     private void choose(float x,float y,boolean outlined) {
@@ -240,10 +283,9 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         },"outline").start();
     }
 
-    private void place(FrameLayout root,View v,int w,int h,int side) {
-        FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(w,h,Gravity.BOTTOM|side);
-        int gap=Ui.px(this,20);
-        p.setMargins(gap,0,gap,h>0?gap:gap+Ui.px(this,12));
+    private void place(View v,int size,int side,int margin,int bottom) {
+        FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(size,size,Gravity.BOTTOM|side);
+        p.setMargins(margin,0,margin,bottom);
         root.addView(v,p);
     }
 
@@ -260,11 +302,24 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         background=new Handler(thread.getLooper());
         writer=new HandlerThread("writer");
         writer.start();
+        List<File> photos=project.list();
+        count=photos.size();
+        thumbnail(photos.isEmpty()?null:photos.get(photos.size()-1));
+        running=false;
+        if (follower==null) startFollower();
+        peeking=false;
+        show();
+        Sensor gyroscope=sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+        if (gyroscope!=null) sensors.registerListener(this,gyroscope,SensorManager.SENSOR_DELAY_GAME);
+        if (preview.isAvailable()) open();
+        else preview.setSurfaceTextureListener(this);
+    }
+
+    private void startFollower() {
         Sensor turn=sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
         if (turn==null) turn=sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
-        running=false;
         picked=0;
-        show();
+        paused=false;
         guide.forget();
         // Its own thread: saving a photograph must not delay the rotation.
         senses=new HandlerThread("senses");
@@ -276,15 +331,12 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         stand=null;
         aimed=false;
         aim=null;
-        Sensor gyroscope=sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
-        if (gyroscope!=null) sensors.registerListener(this,gyroscope,SensorManager.SENSOR_DELAY_GAME);
-        if (preview.isAvailable()) open();
-        else preview.setSurfaceTextureListener(this);
     }
 
-    @Override protected void onPause() { pauseCamera();super.onPause(); }
+    @Override protected void onPause() { pauseCamera();if (!peeking) stopFollower();super.onPause(); }
+    @Override protected void onDestroy() { stopFollower();super.onDestroy(); }
     private void pauseCamera() {
-        if (sensors!=null) { sensors.unregisterListener(this);sensors.unregisterListener(history); }
+        if (sensors!=null) sensors.unregisterListener(this);
         session=null;
         before=null;
         if (device!=null) { device.close();device=null; }
@@ -296,8 +348,21 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             writer.quitSafely();
             try { writer.join(3000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         }
+        if (eyes!=null) {
+            ImageReader old=eyes;
+            eyes=null;
+            old.setOnImageAvailableListener(null,null);
+            if (follower!=null) new Handler(follower.getLooper()).post(old::close);
+            else old.close();
+        }
+        if (reader!=null) { reader.close();reader=null; }
+        saving=false;
+        wanted.set(false);
+    }
+    private void stopFollower() {
         if (follower!=null) {
-            follower.quit();
+            sensors.unregisterListener(history);
+            follower.quitSafely();
             try { follower.join(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             follower=null;
             try { if (tape!=null) tape.close(); } catch (IOException e) { Log.w("UowRum","Tape",e); }
@@ -307,10 +372,6 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             if (spinner!=0) Core.halt(spinner);
             tracker=spinner=0;
         }
-        if (eyes!=null) { eyes.close();eyes=null; }
-        if (reader!=null) { reader.close();reader=null; }
-        saving=false;
-        wanted.set(false);
     }
 
     private void frame(GuideView.State state) {
@@ -330,8 +391,8 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         else if (!aimed) {
             // Nothing to hold on to in this picture, try the next one. The phone has moved: only the middle is known.
             if (state.pick==picked) choose(.5f,.5f,false);
-            hint.setText(Text.get(this,"hint_search"));
-        } else if (!state.tracking) hint.setText(Text.get(this,"hint_lost"));
+            advise("hint_search");
+        } else if (!state.tracking) advise("hint_lost");
         else decide();
     }
 
@@ -639,6 +700,9 @@ public final class CaptureActivity extends Activity implements SensorEventListen
         else if (!project.table) key=guide.left()==0?"hint_all":!centred?"hint_centre":spot>=0 && !steady?"hint_steady":"hint_orbit";
         else if (mode==TIME) key=rate<STILL?"hint_table":"hint_moved";
         else key=!spinning?"hint_spin":!visible?"hint_unseen":turned360?"hint_ring":spot>=0 && !steady?"hint_slower":"hint_turning";
+        advise(key);
+    }
+    private void advise(String key) {
         String title=Text.get(this,"phone_photos",count);
         if (project.table && running && spinning && mode==AUTO) title+="   ·   "+Math.round(guide.degrees())+"°";
         hint.setText(title+"\n"+Text.get(this,key));
@@ -658,10 +722,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
     private int isoFor(double time) { return time<exposure*.95?(int)Math.min(most,Math.round(sensitivity*exposure/time)):sensitivity; }
 
     private void show() {
-        automatic.setText(Text.get(this,mode==MANUAL?"manual":mode==TIME?"by_time":project.table?"by_angle":"pairs_auto"));
-        automatic.setBackground(Ui.plate(this,mode==MANUAL?Ui.CARD:Ui.PRIMARY,8));
-        // A red square stops the series.
-        shutter.setBackground(Ui.plate(this,running?0xffe0503c:0xffffffff,running?14:36));
+        shutter.running(running);
         guide.show(mode!=AUTO?GuideView.NONE:project.table?GuideView.RING:GuideView.GLOBE);
         decide();
     }
@@ -730,7 +791,7 @@ public final class CaptureActivity extends Activity implements SensorEventListen
             }
             describe(fresh,w,h);
             Files.move(fresh.toPath(),target.toPath());
-            main.post(() -> { ++count;saving=false; });
+            main.post(() -> { ++count;saving=false;thumbnail(target); });
         } catch (IOException|RuntimeException e) {
             fresh.delete();
             fail(e.getMessage());

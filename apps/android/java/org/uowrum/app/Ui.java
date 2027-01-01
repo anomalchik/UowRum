@@ -14,7 +14,7 @@ import android.widget.TextView;
 
 /** Colours and parts shared by the screens; the same palette as in the desktop window. */
 final class Ui {
-    static final int BACK=0xff212326,CARD=0xff2f3236,PRIMARY=0xff395571,TEXT=0xffe4e5e7,DIM=0xffa4a8ae,GREEN=0xff66d47d;
+    static final int BACK=0xff212326,CARD=0xff2f3236,PRIMARY=0xff395571,ACCENT=0xff7a9fcb,TEXT=0xffe4e5e7,DIM=0xffa4a8ae,GREEN=0xff66d47d;
 
     static int px(Context c,float dp) { return Math.round(dp*c.getResources().getDisplayMetrics().density); }
 

@@ -1,6 +1,7 @@
 #include <uowrum/tracker.hpp>
 #include "follow.hpp"
 #include <opencv2/calib3d.hpp>
+#include <opencv2/features2d.hpp>
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
 #include <cmath>
@@ -30,7 +31,8 @@ double median(std::vector<double> v) {
 struct Tracker::Data {
     struct Sight { size_t key;P at;double weight{}; };
     struct Point { V x;bool good{};std::vector<Sight> seen; };
-    struct Key { M r;V c;Pyramid image; };
+    struct Marks { bool ready{};std::vector<cv::KeyPoint> spots;cv::Mat words; };
+    struct Key { M r;V c;Pyramid image;Marks marks; };
     struct Track { size_t point;P at; };
     double f{};
     P middle;
@@ -41,7 +43,7 @@ struct Tracker::Data {
     M r=M::eye(),fix=M::eye(); // fix: correction of the slowly drifting sensor
     V c,target,gaze; // gaze: direction from the first camera to the chosen spot
     bool aimed{},lost{},measured{};
-    size_t turnstile{};
+    size_t turnstile{},attempt{};
 
     V ray(P p) const { return cv::normalize(V((p.x-middle.x)/f,(p.y-middle.y)/f,1)); }
     std::optional<P> project(const V& x,const M& rotation,const V& centre) const {
@@ -257,7 +259,7 @@ struct Tracker::Data {
     void remember(const Pyramid& image) {
         if (measured && keys.size()>=most) thin();
         const size_t id=keys.size();
-        keys.push_back({r,c,image});
+        keys.push_back({r,c,image,{}});
         cv::Mat mask(image[0].size(),CV_8U,cv::Scalar(255));
         std::vector<std::pair<P,double>> known;
         for (const auto& t:tracks) {
@@ -308,6 +310,98 @@ struct Tracker::Data {
         if (tracks.size()<20) aimed=false; // nothing to hold on to
     }
 
+    static void describe(const Pyramid& image,Marks& marks) {
+        if (marks.ready) return;
+        cv::SIFT::create(1200,3,.015)->detectAndCompute(image[0],{},marks.spots,marks.words);
+        marks.ready=true;
+    }
+
+    // Patches are recognised only from nearly the same side. Descriptors stand a larger change of the
+    // view; the sensor knows the rotation, so that two of them already give the position.
+    bool recognise(const Pyramid& image,const M& guess,const std::vector<size_t>& order) {
+        Marks now;
+        describe(image,now);
+        if (now.spots.size()<20) return false;
+        struct Pair { V x;P at;size_t key;P was; };
+        std::vector<Pair> pairs;
+        // The closest direction first, then the others in turn.
+        std::vector<size_t> tried{order[0]};
+        for (size_t n=0;n<2 && order.size()>1;++n) {
+            const size_t k=order[1+attempt++%(order.size()-1)];
+            if (std::ranges::find(tried,k)==tried.end()) tried.push_back(k);
+        }
+        size_t most=0;
+        V place;
+        size_t from=0;
+        std::vector<Pair> chosen;
+        for (const size_t k:tried) {
+            auto& key=keys[k];
+            describe(key.image,key.marks);
+            if (key.marks.spots.size()<20) continue;
+            std::vector<std::pair<P,double>> known;
+            for (const auto& p:points) if (p.good) for (const auto& s:p.seen) if (s.key==k) known.push_back({s.at,(key.r.t()*(p.x-key.c))[2]});
+            if (known.size()<10) continue;
+            std::vector<std::vector<cv::DMatch>> matches;
+            cv::BFMatcher(cv::NORM_L2).knnMatch(now.words,key.marks.words,matches,2);
+            pairs.clear();
+            for (const auto& m:matches) {
+                if (m.size()<2 || m[0].distance>.75f*m[1].distance) continue;
+                const P was=key.marks.spots[size_t(m[0].trainIdx)].pt,at=now.spots[size_t(m[0].queryIdx)].pt;
+                double depth=0,best=25;
+                for (const auto& [q,z]:known) if (cv::norm(q-was)<best) { best=cv::norm(q-was);depth=z; }
+                if (depth<.05 || !inside(image[0],at,half+3)) continue;
+                const V d=ray(was);
+                pairs.push_back({key.c+key.r*d*(depth/d[2]),at,k,was});
+            }
+            if (pairs.size()<10) continue;
+            // x-c is parallel to the ray of the point.
+            auto solve=[&](auto begin,auto end) {
+                M h=M::zeros();
+                V g;
+                for (auto i=begin;i!=end;++i) { const V d=guess*ray((*i)->at);const M a=M::eye()-M(d*d.t());h+=a;g+=a*(*i)->x; }
+                h+=M::eye()*1e-9;
+                return V(h.inv()*g);
+            };
+            auto agreeing=[&](const V& centre,double wide) {
+                std::vector<const Pair*> out;
+                for (const auto& p:pairs) { const auto q=project(p.x,guess,centre);if (q && cv::norm(*q-p.at)<wide) out.push_back(&p); }
+                return out;
+            };
+            cv::RNG random(uint64_t(attempt)+1);
+            std::vector<const Pair*> best;
+            for (int step=0;step<300;++step) {
+                const Pair* two[2]={&pairs[size_t(random.uniform(0,int(pairs.size())))],&pairs[size_t(random.uniform(0,int(pairs.size())))]};
+                if (cv::norm(two[0]->at-two[1]->at)<40) continue;
+                auto found=agreeing(solve(two,two+2),14);
+                if (found.size()>best.size()) best=std::move(found);
+            }
+            if (best.size()<9) continue;
+            V centre=solve(best.begin(),best.end());
+            best=agreeing(centre,14);
+            if (best.size()<10 || best.size()*3<pairs.size() || best.size()<=most) continue;
+            most=best.size();place=solve(best.begin(),best.end());from=k;
+            chosen.clear();
+            for (const auto* p:best) chosen.push_back(*p);
+        }
+        if (!most) return false;
+        // The matches themselves are followed on: old patches do not fit this view.
+        const size_t before=points.size();
+        tracks.clear();
+        r=guess;c=place;
+        for (const auto& p:chosen) {
+            tracks.push_back({points.size(),p.at});
+            points.push_back({p.x,true,{{from,p.was}}});
+        }
+        const size_t agree=locate(guess);
+        V away;
+        cv::Rodrigues(guess.t()*r,away);
+        if (agree<9 || agree*2<chosen.size() || cv::norm(away)>.15) { tracks.clear();points.resize(before);return false; }
+        std::erase_if(tracks,[&](const Track& t){const auto p=project(points[t.point].x,r,c);return !p || cv::norm(*p-t.at)>=4;});
+        recall(image,100);
+        locate(guess);
+        return true;
+    }
+
     void next(const Pyramid& image,const M& sensor) {
         const M before=r,guess=fix*sensor;
         const V origin=c;
@@ -350,7 +444,11 @@ struct Tracker::Data {
                 lost=agree<30 || agree*3<tracks.size()*2;
                 if (!lost) break;
             }
-            if (lost) { tracks.clear();r=guess;return; }
+            if (lost) {
+                tracks.clear();r=guess;c=origin;
+                if (!recognise(image,guess,order)) { tracks.clear();r=guess;c=origin;return; }
+                lost=false;
+            }
         }
         if (measured) {
             fix=r*sensor.t();

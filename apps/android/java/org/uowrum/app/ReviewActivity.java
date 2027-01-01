@@ -75,11 +75,13 @@ public final class ReviewActivity extends Activity {
         actions.setPadding(edge,edge,edge,edge);
         LinearLayout.LayoutParams half=new LinearLayout.LayoutParams(0,-2,1),other=new LinearLayout.LayoutParams(0,-2,1);
         other.leftMargin=edge;
-        actions.addView(Ui.button(this,Text.get(this,"shoot_more"),Ui.CARD,() -> {
-            startActivity(new Intent(this,CaptureActivity.class).putExtra("project",project.id));
+        boolean camera=getIntent().getBooleanExtra("camera",false);
+        actions.addView(Ui.button(this,Text.get(this,"shoot_more"),camera?Ui.PRIMARY:Ui.CARD,() -> {
+            // The camera may be waiting behind this screen.
+            if (!camera) startActivity(new Intent(this,CaptureActivity.class).putExtra("project",project.id));
             finish();
         }),half);
-        actions.addView(Ui.button(this,Text.get(this,"ready"),Ui.PRIMARY,this::finish),other);
+        if (!camera) actions.addView(Ui.button(this,Text.get(this,"ready"),Ui.PRIMARY,this::finish),other);
         page.addView(actions);
         root.addView(page);
 
