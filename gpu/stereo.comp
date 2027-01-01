@@ -1,4 +1,5 @@
 #version 450
+#extension GL_EXT_control_flow_attributes : enable
 // PatchMatch stereo with adaptive propagation and per-pixel view selection
 // (Xu and Tao, "Multi-Scale Geometric Consistency Guided Multi-View Stereo").
 layout(local_size_x=8,local_size_y=8) in;
@@ -75,8 +76,8 @@ const float BAD=2.;
 ivec2 size;
 int n,views,planes;
 ivec2 pixel;
-float refValue[SAMPLES],refWeight[SAMPLES];
-float weightSum,refMean,refVariance;
+uint refPacked[SAMPLES]; // brightness and weight as half floats: registers decide how many pixels run at once
+float weightSum,refCentre,refMean,refVariance; // brightness is relative to the centre
 uint rng;
 
 float random() {
@@ -91,16 +92,20 @@ float reference(ivec2 at) {
     return s.y<.5?-1.:s.x*255.;
 }
 bool prepareReference() {
-    float centre=reference(pixel);
-    if (centre<0.) return false;
+    refCentre=reference(pixel);
+    if (refCentre<0.) return false;
     weightSum=0.;
     float sum=0.,square=0.;
     for (int i=0;i<SAMPLES;i++) {
         ivec2 at=pixel+offsetOf(i);
         float v=all(greaterThanEqual(at,ivec2(0))) && all(lessThan(at,size))?reference(at):-1.;
         vec2 d=vec2(offsetOf(i));
-        float w=v<0.?0.:exp(-dot(d,d)/50.-abs(v-centre)/18.);
-        refValue[i]=v;refWeight[i]=w;
+        float w=v<0.?0.:exp(-dot(d,d)/50.-abs(v-refCentre)/18.);
+        // Both are exact as half floats, so that the sums match: the faint grain of bright paper
+        // is no stronger than a rounding error of its brightness.
+        w=floor(w*1024.+.5)/1024.;
+        v=v<0.?0.:v-refCentre;
+        refPacked[i]=packHalf2x16(vec2(v,w));
         weightSum+=w;sum+=w*v;square+=w*v*v;
     }
     refMean=sum/weightSum;
@@ -121,8 +126,9 @@ float photometric(int view,vec3 plane) {
     vec3 dy=vec3(a.y,b.y,c.y)+plane.z*vec3(a.w,b.w,c.w);
     vec2 limit=vec2(size-1),texel=1./vec2(textureSize(photos,0).xy);
     float sum=0.,square=0.,product=0.;
-    for (int i=0;i<SAMPLES;i++) {
-        float w=refWeight[i];
+    [[unroll]] for (int i=0;i<SAMPLES;i++) {
+        vec2 known=unpackHalf2x16(refPacked[i]);
+        float w=known.y,own=known.x;
         if (w<.002) continue;
         vec2 d=vec2(offsetOf(i));
         vec3 q=centre+d.x*dx+d.y*dy;
@@ -130,8 +136,8 @@ float photometric(int view,vec3 plane) {
         if (!(q.z>0. && p.x>=0. && p.y>=0. && p.x<limit.x && p.y<limit.y)) return BAD;
         vec2 s=textureLod(photos,vec3((p+.5)*texel,float(view+1)),0.).xy;
         if (s.y<.998) return BAD;
-        float v=s.x*255.;
-        sum+=w*v;square+=w*v*v;product+=w*v*refValue[i];
+        float v=s.x*255.-refCentre;
+        sum+=w*v;square+=w*v*v;product+=w*v*own;
     }
     float mean=sum/weightSum;
     float variance=square/weightSum-mean*mean;
@@ -203,13 +209,14 @@ void main() {
     int pass=int(args.widthAndPass>>16);
     size=ivec2(args.widthAndPass&65535u,args.heightAndRow&65535u);
     pixel=ivec2(gl_GlobalInvocationID.xy)+ivec2(0,args.heightAndRow>>16);
+    // Half passes visit every other pixel of a row: idle invocations would take half of the GPU.
+    if (pass>0) pixel.x=2*pixel.x+((pixel.y+pass)&1);
     if (any(greaterThanEqual(pixel,size))) return;
     n=size.x*size.y;
     views=int(range.z);
     planes=(range.w>0.?views:0)*n;
     rng=uint(pixel.y*size.x+pixel.x)*2654435761u^(uint(pass)+uint(options.y)*97u+1u)*2246822519u;
     random();
-    if (pass>0 && ((pixel.x+pixel.y)&1)!=(pass&1)) return;
     if (!prepareReference()) {
         if (pass==0) store(vec3(0.),BAD);
         return;
@@ -247,8 +254,33 @@ void main() {
             }
         }
     }
-    float costs[8][MAX_VIEWS];
-    for (int i=0;i<8;i++) for (int v=0;v<views;v++) costs[i][v]=present[i]?cost(v,candidates[i]):BAD;
+    vec3 plane=planeFrom(pixel);
+    // On a finished surface the neighbours offer nearly the same plane. Planes that move no sample by
+    // a visible part of a pixel have the same cost: it is calculated once.
+    float span=1e-9;
+    for (int v=0;v<views;v++) {
+        vec3 q=transfer(v,vec2(pixel),plane.x);
+        if (q.z>0.) {
+            vec2 at=q.xy/q.z;
+            span=max(span,length(vec2(forward[3*v].w,forward[3*v+1].w)-at*forward[3*v+2].w)/q.z);
+        }
+    }
+    float same=.04/span;
+    vec3 distinct[9];
+    int alias[8];
+    int count=1;
+    distinct[0]=plane;
+    for (int i=0;i<8;i++) if (present[i]) {
+        int found=-1;
+        for (int k=0;k<count && found<0;k++) {
+            vec3 d=abs(candidates[i]-distinct[k]);
+            if (d.x+5.*(d.y+d.z)<same) found=k;
+        }
+        if (found<0) { found=count++;distinct[found]=candidates[i]; }
+        alias[i]=found;
+    }
+    float known[9][MAX_VIEWS];
+    for (int k=0;k<count;k++) for (int v=0;v<views;v++) known[k][v]=cost(v,distinct[k]);
     // A view is trusted when several neighbouring planes agree with it.
     float weights[MAX_VIEWS];
     float total=0.;
@@ -257,16 +289,15 @@ void main() {
         int good=0,bad=0;
         float sum=0.;
         for (int i=0;i<8;i++) if (present[i]) {
-            float c=costs[i][v];
+            float c=known[alias[i]][v];
             if (c<threshold) { good++;sum+=exp(-c*c/.18); }
             if (c>1.2) bad++;
         }
         weights[v]=good>2 && bad<3?sum/float(good):bad<3?exp(-threshold*threshold/.32)*.5:0.;
         total+=weights[v];
     }
-    vec3 plane=planeFrom(pixel);
     float current[MAX_VIEWS];
-    for (int v=0;v<views;v++) current[v]=cost(v,plane);
+    for (int v=0;v<views;v++) current[v]=known[0][v];
     if (total<=0.) {
         // Nothing to rely on yet: use the two best views of the present plane.
         int a=0,b=1;
@@ -282,7 +313,7 @@ void main() {
     best/=total;
     for (int i=0;i<8;i++) if (present[i]) {
         float c=0.;
-        for (int v=0;v<views;v++) c+=weights[v]*costs[i][v];
+        for (int v=0;v<views;v++) c+=weights[v]*known[alias[i]][v];
         c/=total;
         if (c<best) { best=c;plane=candidates[i]; }
     }

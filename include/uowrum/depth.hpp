@@ -35,13 +35,13 @@ DepthMap sweepGpu(Size,std::span<const float> reference,std::span<const SweepSou
                   uint32_t maxDispatchRows=64);
 struct StereoView {
     std::array<float,12> warp,back; // Reference to source and source to reference, as in SweepSource.
-    std::span<const float> gray;
+    std::span<const uint8_t> gray; // zero outside the object
     std::span<const float> inverseDepth; // Of the source itself, for geometric consistency.
 };
 struct StereoTask {
     Size size;
     std::array<float,4> camera; // fx, fy, cx, cy
-    std::span<const float> reference;
+    std::span<const uint8_t> reference;
     std::vector<StereoView> views; // 2 to 8
     float nearZ{},farZ{},geometry{}; // Cost of one pixel of geometric disagreement, zero to disable.
     int iterations=3;

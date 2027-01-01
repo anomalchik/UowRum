@@ -15,32 +15,55 @@ void separate(std::vector<float>& depth,const cv::Mat& rgb) {
     for (size_t u=0;u<depth.size();++u) smooth.data[u]=low.ptr<float>()[u]>0 && high.ptr<float>()[u]<1.02f*low.ptr<float>()[u];
     cv::distanceTransform(smooth,distance,cv::DIST_L2,3);
     std::vector<uint8_t> wrong(depth.size());
+    static const auto likeness=[] {
+        std::vector<float> values(3*255*255+1);
+        for (size_t i=0;i<values.size();++i) values[i]=std::exp(-float(i)/600);
+        return values;
+    }();
     surface::parallel(depth.size(),[&](size_t u) {
         if (!(depth[u]>0) || distance.ptr<float>()[u]>border*step) return;
         const int x=int(u%w),y=int(u/w);
         const auto& own=rgb.at<cv::Vec3b>(y,x);
-        // Likeness to the same side, to its part away from the edge, and to what lies behind.
-        std::array<float,3> like{};
-        std::array<int,3> count{};
-        for (int b=-reach;b<=reach;++b) for (int a=-reach;a<=reach;++a) {
-            const int px=x+a*step,py=y+b*step;
-            if ((!a && !b) || px<0 || py<0 || px>=w || py>=h) continue;
-            const size_t at=size_t(py)*w+px;
-            const float other=depth[at];
-            if (other>0 && other<.98f*depth[u]) continue; // something in front of both
-            const auto& c=rgb.at<cv::Vec3b>(py,px);
+        // Most pixels beside a small step have almost nothing behind them, and a true edge looks different there.
+        const float front=.98f*depth[u],far=1.02f*depth[u];
+        const int left=std::max(-reach,-(x/step)),right=std::min(reach,(w-1-x)/step);
+        const int top=std::max(-reach,-(y/step)),bottom=std::min(reach,(h-1-y)/step);
+        const auto alike=[&](size_t at) {
+            const auto& c=rgb.at<cv::Vec3b>(int(at/w),int(at%w));
             const int dr=c[0]-own[0],dg=c[1]-own[1],db=c[2]-own[2];
-            const float k=std::exp(-float(dr*dr+dg*dg+db*db)/600);
-            const bool behind=!(other>0) || other>1.02f*depth[u];
-            const int kind=behind?2:0;
-            like[kind]+=k;++count[kind];
-            if (!behind && distance.ptr<float>()[at]>border*step) { like[1]+=k;++count[1]; }
+            return likeness[size_t(dr*dr+dg*dg+db*db)];
+        };
+        int all=-1,back=0;
+        for (int b=top;b<=bottom;++b) {
+            const float* row=depth.data()+u+ptrdiff_t(b)*step*w;
+            for (int a=left;a<=right;++a) {
+                const float other=row[a*step];
+                const int empty=!(other>0),behind=empty|int(other>far);
+                all+=empty|int(other>=front);
+                back+=behind;
+            }
         }
-        if (count[2]*10<count[0]+count[2]) return;
+        if (back*10<all) return;
+        float outside=0;
+        for (int b=top;b<=bottom;++b) for (int a=left;a<=right;++a) {
+            const size_t at=u+ptrdiff_t(b)*step*w+a*step;
+            if (!(depth[at]>0) || depth[at]>far) outside+=alike(at);
+        }
+        outside/=back;
+        if (!(outside>.2f)) return;
+        // Likeness to the same side and to its part away from the edge.
+        std::array<float,2> like{};
+        std::array<int,2> count{};
+        for (int b=top;b<=bottom;++b) for (int a=left;a<=right;++a) {
+            const size_t at=u+ptrdiff_t(b)*step*w+a*step;
+            if (at==u || !(depth[at]>=front && depth[at]<=far)) continue;
+            const float k=alike(at);
+            like[0]+=k;++count[0];
+            if (distance.ptr<float>()[at]>border*step) { like[1]+=k;++count[1]; }
+        }
         // Wrong pixels support each other, so prefer the inside of the subject. Thin bars have none.
         const int same=count[1]>=8;
-        const float inside=like[same]/std::max(1,count[same]),outside=like[2]/count[2];
-        wrong[u]=outside>.2f && outside>2.5f*inside;
+        wrong[u]=outside>2.5f*like[same]/std::max(1,count[same]);
     });
     for (size_t u=0;u<depth.size();++u) if (wrong[u]) depth[u]=0;
 }
@@ -55,50 +78,76 @@ void agree(const std::vector<Camera>& cams,const std::vector<std::vector<size_t>
         list.erase(std::ranges::unique(list).begin(),list.end());
         total+=rounds*!list.empty();
     }
+    RecentMaps recent(maps.load);
     for (int round=0;round<rounds;++round) {
         for (size_t i=0;i<around.size();++i) {
             if (around[i].empty()) continue;
             const auto& a=cams[i];
             const auto [w,h]=a.k.size;
-            auto z=maps.load(i);
-            cv::Mat shift(int(h),int(w),CV_32F,cv::Scalar(0)),weight(int(h),int(w),CV_32F);
-            for (size_t u=0;u<z.size();++u) weight.ptr<float>()[u]=z[u]>0?1.f:0.f; // The map votes for itself.
-            for (auto j:around[i]) {
-                const auto other=maps.load(j);
-                const auto& b=cams[j];
-                const M r=b.r*a.r.t();
-                const V t=b.t-r*a.t;
-                const auto width=b.k.size.width,height=b.k.size.height;
-                surface::parallel(z.size(),[&](size_t u) {
-                    if (!(z[u]>0)) return;
-                    const double d=z[u];
-                    const V q=r*V((double(u%w)-a.k.cx)*d/a.k.fx,(double(u/w)-a.k.cy)*d/a.k.fy,d)+t;
-                    if (!(q[2]>0)) return;
-                    const double x=b.k.fx*q[0]/q[2]+b.k.cx,y=b.k.fy*q[1]/q[2]+b.k.cy;
-                    if (!(x>=0 && y>=0 && x<width-1. && y<height-1.)) return;
-                    const auto l=size_t(x),top=size_t(y);
-                    const float* p=other.data()+top*width+l;
-                    const float near=std::min({p[0],p[1],p[width],p[width+1]}),far=std::max({p[0],p[1],p[width],p[width+1]});
-                    if (!(near>0) || far>1.01f*near) return;
-                    const double s=x-l,v=y-top;
-                    const double seen=(1-v)*((1-s)*p[0]+s*p[1])+v*((1-s)*p[width]+s*p[width+1]);
-                    const double step=seen/q[2]-1;
-                    if (std::abs(step)>.012) return;
-                    const float k=float(std::exp(-step*step/(.006*.006)));
-                    shift.ptr<float>()[u]+=float(k*step);
-                    weight.ptr<float>()[u]+=k;
-                });
-            }
+            auto z=*recent.get(i);
             // Only the smooth part of the difference is trusted; finer relief belongs to the map itself.
+            // A smooth field needs no more than a few samples per sigma.
             const double sigma=std::max(w,h)/320.;
-            cv::GaussianBlur(shift,shift,{},sigma);
-            cv::GaussianBlur(weight,weight,{},sigma);
-            for (size_t u=0;u<z.size();++u) if (z[u]>0)
-                z[u]*=1+shift.ptr<float>()[u]/std::max(weight.ptr<float>()[u],1e-6f);
+            const size_t step=std::max<size_t>(1,size_t(std::lround(sigma/2.5)));
+            const size_t columns=(w+step-1)/step,lines=(h+step-1)/step;
+            cv::Mat shift(int(lines),int(columns),CV_32F,cv::Scalar(0)),weight(int(lines),int(columns),CV_32F);
+            for (size_t y=0;y<lines;++y) for (size_t x=0;x<columns;++x)
+                weight.ptr<float>()[y*columns+x]=z[y*step*w+x*step]>0?1.f:0.f; // The map votes for itself.
+            for (size_t first=0;first<around[i].size();first+=4) {
+                struct Other { RecentMaps::Map map;const Camera* b;M r;V t; };
+                std::vector<Other> others;
+                for (size_t k=first;k<std::min(first+4,around[i].size());++k) {
+                    const auto& b=cams[around[i][k]];
+                    const M r=b.r*a.r.t();
+                    others.push_back({recent.get(around[i][k]),&b,r,b.t-r*a.t});
+                }
+                surface::parallel(lines,[&](size_t line) {
+                    for (size_t column=0;column<columns;++column) {
+                        const double d=z[line*step*w+column*step];
+                        if (!(d>0)) continue;
+                        const V p((double(column*step)-a.k.cx)*d/a.k.fx,(double(line*step)-a.k.cy)*d/a.k.fy,d);
+                        const size_t u=line*columns+column;
+                        for (const auto& [map,b,r,t]:others) {
+                            const auto width=b->k.size.width,height=b->k.size.height;
+                            const V q=r*p+t;
+                            if (!(q[2]>0)) continue;
+                            const double x=b->k.fx*q[0]/q[2]+b->k.cx,y=b->k.fy*q[1]/q[2]+b->k.cy;
+                            if (!(x>=0 && y>=0 && x<width-1. && y<height-1.)) continue;
+                            const auto l=size_t(x),top=size_t(y);
+                            const float* o=map->data()+top*width+l;
+                            const float near=std::min({o[0],o[1],o[width],o[width+1]}),far=std::max({o[0],o[1],o[width],o[width+1]});
+                            if (!(near>0) || far>1.01f*near) continue;
+                            const double s=x-l,v=y-top;
+                            const double seen=(1-v)*((1-s)*o[0]+s*o[1])+v*((1-s)*o[width]+s*o[width+1]);
+                            const double apart=seen/q[2]-1;
+                            if (std::abs(apart)>.012) continue;
+                            const float k=float(std::exp(-apart*apart/(.006*.006)));
+                            shift.ptr<float>()[u]+=float(k*apart);
+                            weight.ptr<float>()[u]+=k;
+                        }
+                    }
+                },16);
+            }
+            cv::GaussianBlur(shift,shift,{},sigma/step);
+            cv::GaussianBlur(weight,weight,{},sigma/step);
+            surface::parallel(h,[&](size_t y) {
+                const size_t top=y/step,low=std::min(top+1,lines-1);
+                const float v=float(y%step)/step;
+                for (size_t x=0;x<w;++x) if (auto& d=z[y*w+x];d>0) {
+                    const size_t l=x/step,r=std::min(l+1,columns-1);
+                    const float s=float(x%step)/step;
+                    const auto at=[&](const cv::Mat& m) {
+                        const float *up=m.ptr<float>()+top*columns,*down=m.ptr<float>()+low*columns;
+                        return (1-v)*((1-s)*up[l]+s*up[r])+v*((1-s)*down[l]+s*down[r]);
+                    };
+                    d*=1+at(shift)/std::max(at(weight),1e-6f);
+                }
+            },16);
             maps.store(i,z);
             if (progress) progress(double(++done)/total);
         }
         maps.commit();
+        recent.clear();
     }
 }
 }

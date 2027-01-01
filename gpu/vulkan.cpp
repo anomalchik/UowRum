@@ -571,11 +571,12 @@ void withStereo(size_t maxPixels,size_t maxViews,const std::function<void(const 
             throw std::invalid_argument("Invalid stereo task");
         const bool geometric=task.geometry>0;
         auto layer=static_cast<uint8_t*>(ctx.mapped);
-        auto addLayer=[&](std::span<const float> gray) {
-            for (float v:gray) {
-                *layer++=uint8_t(std::clamp(v+.5f,0.f,255.f));
-                *layer++=v<0?0:255;
+        auto addLayer=[&](std::span<const uint8_t> gray) {
+            for (size_t i=0;i<gray.size();++i) {
+                layer[2*i]=gray[i];
+                layer[2*i+1]=gray[i]?255:0;
             }
+            layer+=2*gray.size();
         };
         addLayer(task.reference);
         for (const auto& v:task.views) {
@@ -600,7 +601,7 @@ void withStereo(size_t maxPixels,size_t maxViews,const std::function<void(const 
         // Short submissions keep the desktop responsive.
         const uint32_t rows=std::max(8u,uint32_t(100000/w)/8*8);
         for (uint32_t pass=0;pass<=uint32_t(2*task.iterations);++pass)
-            for (uint32_t y=0;y<h;y+=rows) ctx.enqueue(w|(pass<<16),h|(y<<16),(w+7)/8,(std::min(rows,h-y)+7)/8);
+            for (uint32_t y=0;y<h;y+=rows) ctx.enqueue(w|(pass<<16),h|(y<<16),((pass?(w+1)/2:w)+7)/8,(std::min(rows,h-y)+7)/8);
         ctx.copy(false,at*sizeof(float),4*n*sizeof(float));
         std::memcpy(planes.data(),data+at,planes.size_bytes());
     });

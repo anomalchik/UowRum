@@ -5,12 +5,16 @@
 #include "agree.hpp"
 #include "surface.hpp"
 #include "texture.hpp"
+#include "workers.hpp"
 #include <opencv2/imgproc.hpp>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <bit>
+#include <charconv>
 #include <fstream>
+#include <future>
 #include <iomanip>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
@@ -197,6 +201,23 @@ V world(const Camera& c,size_t i,double z) {
 }
 void vertex(std::ostream& f,V p,const uint8_t* rgb) {
     f<<p[0]<<' '<<p[1]<<' '<<p[2]<<' '<<int(rgb[0])<<' '<<int(rgb[1])<<' '<<int(rgb[2])<<'\n';
+}
+// The same text for many points at once.
+void vertices(std::ostream& f,const std::vector<std::pair<V,const uint8_t*>>& points) {
+    constexpr size_t block=4096;
+    std::vector<std::string> parts((points.size()+block-1)/block);
+    surface::parallel(parts.size(),[&](size_t part) {
+        auto& text=parts[part];
+        text.reserve(block*56);
+        char buffer[32];
+        const auto add=[&](char* end,char mark){*end=mark;text.append(buffer,end+1);};
+        for (size_t i=part*block;i<std::min(points.size(),(part+1)*block);++i) {
+            const auto& [p,rgb]=points[i];
+            for (int l=0;l<3;++l) add(std::to_chars(buffer,buffer+30,p[l],std::chars_format::general,12).ptr,' ');
+            for (int l=0;l<3;++l) add(std::to_chars(buffer,buffer+30,int(rgb[l])).ptr,l<2?' ':'\n');
+        }
+    },1);
+    for (const auto& text:parts) f.write(text.data(),std::streamsize(text.size()));
 }
 void properties(std::ostream& f) {
     f<<"\nproperty double x\nproperty double y\nproperty double z\n"
@@ -567,6 +588,23 @@ std::vector<Plane> resizePlanes(const std::vector<Plane>& input,Size from,Size t
     });
     return result;
 }
+// Photographs of a list in its order: the next ones are decoded while the present one is in use.
+class Colours {
+public:
+    Colours(std::vector<size_t> order,std::function<cv::Mat(size_t)> source):list(std::move(order)),load(std::move(source)) {}
+    cv::Mat next() {
+        while (ahead.size()<std::min<size_t>(4,cores()) && started<list.size())
+            ahead.push_back(std::async(std::launch::async,load,list[started++]));
+        auto image=ahead.front().get();
+        ahead.pop_front();
+        return image;
+    }
+private:
+    std::vector<size_t> list;
+    std::function<cv::Mat(size_t)> load;
+    size_t started=0;
+    std::deque<std::future<cv::Mat>> ahead;
+};
 template<class T> void saveRaw(const fs::path& path,const std::vector<T>& values) {
     auto f=outputFile(path);
     f.write(reinterpret_cast<const char*>(values.data()),std::streamsize(values.size()*sizeof(T)));
@@ -591,8 +629,6 @@ bool witness(const Camera& cam,V point,V normal,const std::vector<float>& depth)
     const float z=depth[size_t(y)*w+size_t(x)];
     return !(z>0 && z<.97*p[2]);
 }
-// All photographs are matched twice: by appearance from coarse to fine, then with
-// the depth maps of their neighbours pulling uncertain areas onto a common surface.
 std::vector<DepthReport> stereoMaps(const Project& project,const std::vector<Camera>& cams,std::vector<Support>& support,
                                     const std::vector<V>& points,const std::function<fs::path(size_t)>& folder,bool masks,Json& skipped,Progress progress,
                                     const StereoOptions& options) {
@@ -625,100 +661,181 @@ std::vector<DepthReport> stereoMaps(const Project& project,const std::vector<Cam
         }
     }
     if (active.size()<2) throw std::runtime_error("Not enough depth maps for fusion");
-    // Eight bits per pixel: zero marks background.
-    std::vector<std::vector<uint8_t>> images(cams.size());
-    for (size_t i=0;i<cams.size();++i) if (cams[i].active) {
-        const auto gray=prepare(project.views[i],cams[i].k.size,masks);
-        for (float v:gray) images[i].push_back(v<0?uint8_t(0):uint8_t(std::clamp(v,1.f,255.f)));
-        progress(.05*(i+1)/cams.size());
+    // Steps of the search. Most of the work is done on small photographs.
+    // By appearance from coarse to fine, then with the depth maps of the neighbours pulling uncertain areas
+    // onto a common surface. At full size appearance comes first again: agreement alone flattens fine relief.
+    struct Step { int level;bool geometric;int iterations; };
+    uint32_t longest=0;
+    for (auto i:active) longest=std::max({longest,reports[i].size.width,reports[i].size.height});
+    int small=0;
+    while ((longest>>small)>1000) ++small;
+    std::vector<Step> steps{{small+1,false,3},{small,false,3}};
+    if (small) {
+        steps.push_back({small,true,1});
+        for (int level=small;--level>0;) steps.insert(steps.end(),2,{level,true,1});
+        steps.push_back({0,false,2});
     }
-    auto pixelsOf=[&](size_t i,Size size) {
-        const auto& image=images[i];
-        const auto [w,h]=cams[i].k.size;
-        cv::Mat gray;
-        cv::Mat(int(h),int(w),CV_8U,const_cast<uint8_t*>(image.data())).convertTo(gray,CV_32F);
-        gray.setTo(-1,gray==0);
-        std::vector<float> values(gray.ptr<float>(),gray.ptr<float>()+gray.total());
-        return size==cams[i].k.size?values:reduce(values,cams[i].k.size,size);
+    for (int round=0;round<options.rounds;++round) steps.push_back({0,true,2});
+    const int levels=small+2;
+    auto sizeOf=[&](Size size,int level) { return Size{std::max(16u,size.width>>level),std::max(16u,size.height>>level)}; };
+    // Eight bits per pixel at every size: zero marks background.
+    std::vector<std::vector<std::vector<uint8_t>>> images(cams.size());
+    std::mutex report;
+    size_t prepared=0;
+    Workers decoders(std::min(4u,cores()),1);
+    auto shrink=[](std::vector<float>& gray,Size from,Size to) {
+        auto small=from==to?gray:reduce(gray,from,to);
+        std::vector<uint8_t> result;
+        result.reserve(small.size());
+        for (float v:small) result.push_back(v<0?uint8_t(0):uint8_t(std::clamp(v+.5f,1.f,255.f)));
+        return result;
     };
-    // Consistency rounds at moderate size, then one pass at the full map size.
-    auto coarse=[&](size_t i) {
-        const auto s=cams[i].k.size;
-        return workingSize(s,detailSide);
+    for (size_t i=0;i<cams.size();++i) if (cams[i].active) decoders.add([&,i] {
+        const auto size=cams[i].k.size;
+        auto gray=prepare(project.views[i],size,masks);
+        for (int level=0;level<levels;++level) images[i].push_back(shrink(gray,size,sizeOf(size,level)));
+        std::lock_guard lock(report);
+        progress(.05*++prepared/cams.size());
+    });
+    decoders.finish();
+    struct Prepared {
+        StereoTask task;
+        std::vector<std::vector<uint8_t>> gray;
+        std::vector<std::vector<float>> depths;
+        std::vector<Plane> planes;
     };
-    const bool fine=std::ranges::any_of(active,[&](size_t i){return coarse(i)!=reports[i].size;});
-    const int rounds=options.rounds+fine;
-    size_t done=0;
+    auto inverseOf=[](const std::vector<Plane>& planes) {
+        std::vector<float> inverse;
+        inverse.reserve(planes.size());
+        for (const auto& p:planes) inverse.push_back(p[3]<1.f?p[0]:0.f);
+        return inverse;
+    };
+    for (auto i:active) fs::create_directories(folder(i));
+    size_t done=0,work=0;
+    for (const auto& s:steps) work+=size_t(s.iterations)<<(2*(levels-1-s.level));
     const auto matching=progress.range(.05,.95);
     withStereo(pixels,8,[&](const StereoFunction& match) {
-        for (int round=0;round<=rounds;++round) for (auto i:active) {
-            const auto& r=reports[i];
-            const auto dir=folder(i);
-            std::vector<Plane> planes;
-            Size previous{};
-            const bool last=fine && round==rounds;
-            const Size base=last?r.size:coarse(i);
-            for (int level=round?0:2;level>=0;--level) {
-                const Size size{std::max(16u,base.width>>level),std::max(16u,base.height>>level)};
+        for (size_t number=0;number<steps.size();++number) {
+            const auto step=steps[number];
+            const bool first=!number;
+            const size_t waiting=std::clamp<size_t>((size_t(768)<<20)/((pixels>>(2*step.level))*60),1,4);
+            // Maps of this step are better than those of the previous one. The last few of them appear only
+            // after the preparation and are handed over in memory.
+            std::vector<std::promise<void>> written(active.size());
+            std::vector<std::shared_future<void>> available;
+            for (auto& w:written) available.push_back(w.get_future().share());
+            std::vector<size_t> place(cams.size(),SIZE_MAX);
+            for (size_t k=0;k<active.size();++k) place[active[k]]=k;
+            auto fit=[&](std::vector<float> z,Size own,Size size) {
+                if (own==size) return z;
+                cv::Mat scaled;
+                cv::resize(cv::Mat(int(own.height),int(own.width),CV_32F,z.data()),scaled,
+                           cv::Size(int(size.width),int(size.height)),0,0,cv::INTER_NEAREST_EXACT);
+                return std::vector<float>(scaled.ptr<float>(),scaled.ptr<float>()+scaled.total());
+            };
+            auto arrange=[&](size_t i) {
+                auto ready=std::make_unique<Prepared>();
+                const auto& r=reports[i];
+                const Size size=sizeOf(r.size,step.level);
                 auto a=cams[i];
                 a.k=a.k.resized(size);
-                StereoTask task{size,{float(a.k.fx),float(a.k.fy),float(a.k.cx),float(a.k.cy)},{},{},r.nearZ,r.farZ};
-                const auto reference=pixelsOf(i,size);
-                task.reference=reference;
-                std::vector<std::vector<float>> gray(r.sources.size()),depths(r.sources.size());
-                surface::parallel(r.sources.size(),[&](size_t k) {
+                auto& task=ready->task;
+                task={size,{float(a.k.fx),float(a.k.fy),float(a.k.cx),float(a.k.cy)},images[i][step.level],{},r.nearZ,r.farZ};
+                ready->gray.resize(r.sources.size());ready->depths.resize(r.sources.size());
+                for (size_t k=0;k<r.sources.size();++k) {
                     const auto j=r.sources[k];
-                    gray[k]=pixelsOf(j,size);
-                    if (!round) return;
-                    const auto own=coarse(j);
-                    std::vector<float> z(size_t(own.width)*own.height,0.f);
-                    if (fs::exists(folder(j)/"inverse.raw")) z=loadRaw<float>(folder(j)/"inverse.raw",z.size());
+                    const Size own=sizeOf(cams[j].k.size,step.level);
+                    std::span<const uint8_t> gray=images[j][step.level];
                     if (own!=size) {
-                        cv::Mat scaled;
-                        cv::resize(cv::Mat(int(own.height),int(own.width),CV_32F,z.data()),scaled,
-                                   cv::Size(int(size.width),int(size.height)),0,0,cv::INTER_NEAREST_EXACT);
-                        z.assign(scaled.ptr<float>(),scaled.ptr<float>()+scaled.total());
+                        cv::Mat values,scaled;
+                        cv::Mat(int(own.height),int(own.width),CV_8U,const_cast<uint8_t*>(gray.data())).convertTo(values,CV_32F);
+                        values.setTo(-1,values==0);
+                        std::vector<float> input(values.ptr<float>(),values.ptr<float>()+values.total());
+                        gray=ready->gray[k]=shrink(input,own,size);
                     }
-                    depths[k]=std::move(z);
-                },1);
-                for (size_t j=0;j<r.sources.size();++j) {
-                    auto b=cams[r.sources[j]];
+                    if (step.geometric) {
+                        std::vector<float> z(size_t(own.width)*own.height,0.f);
+                        if (place[j]!=SIZE_MAX && place[j]+waiting<place[i]) {
+                            available[place[j]].wait();
+                            z=loadRaw<float>(folder(j)/"now.raw",z.size());
+                        } else if (place[j]!=SIZE_MAX && place[j]>place[i]) z=loadRaw<float>(folder(j)/"inverse.raw",z.size());
+                        // Otherwise the map is still to come.
+                        z=fit(std::move(z),own,size);
+                        ready->depths[k]=std::move(z);
+                    }
+                    auto b=cams[j];
                     b.k=b.k.resized(size);
-                    task.views.push_back({warp(a,b),warp(b,a),gray[j],round?std::span<const float>(depths[j]):std::span<const float>{}});
+                    task.views.push_back({warp(a,b),warp(b,a),gray,ready->depths[k]});
                 }
-                if (last) planes=resizePlanes(loadRaw<Plane>(dir/"planes.raw",size_t(coarse(i).width)*coarse(i).height),coarse(i),size);
-                else if (round) planes=loadRaw<Plane>(dir/"planes.raw",size_t(size.width)*size.height);
-                else if (previous.width) planes=resizePlanes(planes,previous,size);
-                else planes.resize(size_t(size.width)*size.height);
-                task.warm=round || previous.width;
-                task.geometry=round?.1f:0.f;
-                task.iterations=round?2:3;
-                match(task,planes);
-                previous=size;
+                const size_t count=size_t(size.width)*size.height;
+                if (first) ready->planes.resize(count);
+                else ready->planes=loadRaw<Plane>(folder(i)/"planes.raw",count);
+                task.warm=!first;
+                task.geometry=step.geometric?.1f:0.f;
+                task.iterations=step.iterations;
+                return ready;
+            };
+            // Neighbours read the maps of the previous step: photographs can be prepared and saved
+            // while the GPU works on another one.
+            struct Fresh { size_t at; Size size; std::vector<float> inverse; };
+            std::deque<std::shared_ptr<Fresh>> fresh;
+            Workers writer(2,2);
+            std::deque<std::future<std::unique_ptr<Prepared>>> ahead;
+            size_t next=0;
+            for (auto i:active) {
+                while (ahead.size()<waiting && next<active.size()) ahead.push_back(std::async(std::launch::async,arrange,active[next++]));
+                std::shared_ptr<Prepared> ready=ahead.front().get();
+                ahead.pop_front();
+                if (step.geometric) for (size_t k=0;k<reports[i].sources.size();++k) for (const auto& f:fresh)
+                    if (f->at==reports[i].sources[k]) {
+                        ready->depths[k]=fit(f->inverse,f->size,ready->task.size);
+                        ready->task.views[k].inverseDepth=ready->depths[k];
+                    }
+                match(ready->task,ready->planes);
+                std::shared_ptr<Fresh> latest;
+                if (step.geometric) {
+                    fresh.push_back(latest=std::make_shared<Fresh>(i,ready->task.size,inverseOf(ready->planes)));
+                    if (fresh.size()>waiting) fresh.pop_front();
+                }
+                writer.add([&,i,ready,latest] {
+                    if (latest) { saveRaw(folder(i)/"now.raw",latest->inverse);written[place[i]].set_value(); }
+                    auto planes=std::move(ready->planes);
+                    Size size=ready->task.size;
+                    if (number+1<steps.size()) {
+                        const auto target=sizeOf(reports[i].size,steps[number+1].level);
+                        if (target!=size) planes=resizePlanes(planes,size,target);
+                    }
+                    saveRaw(folder(i)/"planes.raw",planes);
+                    if (number+1==steps.size() || steps[number+1].geometric) saveRaw(folder(i)/"next.raw",inverseOf(planes));
+                });
+                done+=size_t(step.iterations)<<(2*(levels-1-step.level));
+                matching.count(done,work*active.size());
             }
-            fs::create_directories(dir);
-            std::vector<float> inverse;
-            for (const auto& p:planes) inverse.push_back(p[3]<1.f?p[0]:0.f);
-            saveRaw(dir/"planes.raw",planes);
-            // Neighbours still read the moderate maps during the last round.
-            saveRaw(dir/(last?"final.raw":"inverse.raw"),inverse);
-            matching.count(++done,active.size()*(rounds+1));
+            writer.finish();
+            for (auto i:active) if (fs::exists(folder(i)/"next.raw")) fs::rename(folder(i)/"next.raw",folder(i)/"inverse.raw");
         }
     });
+    Colours photos(active,[&](size_t i) {
+        cv::Mat rgb;
+        prepare(project.views[i],reports[i].size,false,&rgb);
+        return rgb;
+    });
+    RecentMaps found([&](size_t j) {
+        const auto own=cams[j].k.size;
+        std::vector<float> depth(size_t(own.width)*own.height,0.f);
+        if (const auto file=folder(j)/"inverse.raw";fs::exists(file)) depth=loadRaw<float>(file,depth.size());
+        for (auto& z:depth) if (z>0) z=1/z;
+        return depth;
+    });
+    Workers writer(std::min(4u,cores()),1);
     for (auto i:active) {
         auto& r=reports[i];
         const auto dir=folder(i);
         const auto& a=cams[i];
         const auto [w,h]=r.size;
         const auto planes=loadRaw<Plane>(dir/"planes.raw",size_t(w)*h);
-        std::vector<std::vector<float>> depths;
-        for (auto j:r.sources) {
-            const auto own=cams[j].k.size;
-            depths.emplace_back(size_t(own.width)*own.height,0.f);
-            const auto file=folder(j)/(fine?"final.raw":"inverse.raw");
-            if (fs::exists(file)) depths.back()=loadRaw<float>(file,depths.back().size());
-            for (auto& z:depths.back()) if (z>0) z=1/z;
-        }
+        std::vector<RecentMaps::Map> depths;
+        for (auto j:r.sources) depths.push_back(found.get(j));
         std::vector<float> z(planes.size()),confidence(planes.size());
         std::vector<std::array<int8_t,3>> normals(planes.size()); // Towards the camera, world axes.
         surface::parallel(planes.size(),[&](size_t u) {
@@ -730,8 +847,8 @@ std::vector<DepthReport> stereoMaps(const Project& project,const std::vector<Cam
             n=-(a.r.t()*cv::normalize(n));
             int agree=0,able=0;
             for (size_t j=0;j<r.sources.size();++j) {
-                agree+=confirm(a,cams[r.sources[j]],point,{double(u%w),double(u/w)},depths[j]).has_value();
-                able+=witness(cams[r.sources[j]],point,n,depths[j]);
+                agree+=confirm(a,cams[r.sources[j]],point,{double(u%w),double(u/w)},*depths[j]).has_value();
+                able+=witness(cams[r.sources[j]],point,n,*depths[j]);
             }
             // Photographs from the other side of the object cannot confirm anything.
             // A single confirmation is enough only for a good match.
@@ -740,14 +857,16 @@ std::vector<DepthReport> stereoMaps(const Project& project,const std::vector<Cam
             confidence[u]=std::clamp(1-p[3],.01f,1.f);
             for (int l=0;l<3;++l) normals[u][l]=int8_t(std::lround(n[l]*127.));
         });
-        cv::Mat rgb;
-        prepare(project.views[i],r.size,false,&rgb);
+        const auto rgb=photos.next();
         separate(z,rgb);
         r.valid=size_t(std::ranges::count_if(z,[](float v){return v>0;}));
         if (!r.valid) {
             skipped.push_back({{"frame",i+1},{"reason","No reliable depths"}});
             continue;
         }
+        writer.add([&cams,i,r,dir,masks,z=std::move(z),confidence=std::move(confidence),normals=std::move(normals)] {
+        const auto& a=cams[i];
+        const auto [w,h]=r.size;
         pfm(dir/"depth.pfm",r.size,z);
         pfm(dir/"confidence.pfm",r.size,confidence);
         saveRaw(dir/"normals.raw",normals);
@@ -764,11 +883,25 @@ std::vector<DepthReport> stereoMaps(const Project& project,const std::vector<Cam
             {"R",std::vector<double>(a.r.val,a.r.val+9)},{"t",std::vector<double>(a.t.val,a.t.val+3)},
             {"near",r.nearZ},{"far",r.farZ},{"valid",r.valid},{"use_masks",masks}}.dump(2)<<'\n';
         report.close();
+        });
     }
-    for (auto i:active) for (auto name:{"planes.raw","inverse.raw","final.raw"}) fs::remove(folder(i)/name);
+    writer.finish();
+    found.clear();
+    for (auto i:active) for (auto name:{"planes.raw","inverse.raw","now.raw"}) fs::remove(folder(i)/name);
     std::vector<std::vector<size_t>> neighbours(cams.size());
     for (auto i:active) if (reports[i].valid)
         std::ranges::copy_if(reports[i].sources,std::back_inserter(neighbours[i]),[&](size_t j){return reports[j].valid>0;});
+    size_t whole=0;
+    for (auto i:active) whole+=size_t(reports[i].size.width)*reports[i].size.height*sizeof(float);
+    if (whole<=size_t(384)<<20) {
+        std::vector<std::vector<float>> present(cams.size()),next(cams.size());
+        for (auto i:active) if (reports[i].valid) present[i]=next[i]=readDepth(folder(i)/"depth.pfm",reports[i].size);
+        agree(cams,neighbours,{[&](size_t i){return present[i];},[&](size_t i,const std::vector<float>& z){next[i]=z;},[&]{present=next;}},
+              6,progress.range(.95,1));
+        for (auto i:active) if (reports[i].valid) pfm(folder(i)/"depth.pfm",reports[i].size,present[i]);
+        progress(1);
+        return reports;
+    }
     std::vector<size_t> changed;
     agree(cams,neighbours,{
         [&](size_t i){return readDepth(folder(i)/"depth.pfm",reports[i].size);},
@@ -860,46 +993,79 @@ DenseReport reconstructDense(const Project& original,const fs::path& alignment,c
     cloud<<std::string(12,' ');
     properties(cloud);
     // Stream one reference and its neighbors. Only usage bits persist.
+    RecentMaps maps([&](size_t i) { return readDepth(folder(i)/"depth.pfm",reports[i].size); });
+    std::vector<size_t> order;
+    for (size_t i=0;i<cams.size();++i) if (reports[i].valid) order.push_back(i);
+    Colours photos(order,[&](size_t i) {
+        cv::Mat rgb;
+        prepare(project.views[i],reports[i].size,false,&rgb);
+        return rgb;
+    });
     for (size_t i=0;i<cams.size();++i) {
         fusionProgress.count(i,cams.size());
         if (!reports[i].valid) continue;
         const auto& report=reports[i];
-        const auto z=readDepth(folder(i)/"depth.pfm",report.size);
-        std::vector<std::vector<float>> neighbors(report.sources.size());
+        const auto held=maps.get(i);
+        const auto& z=*held;
+        std::vector<RecentMaps::Map> neighbors(report.sources.size());
         for (size_t j=0;j<report.sources.size();++j) {
             const auto k=report.sources[j];
-            if (reports[k].valid) neighbors[j]=readDepth(folder(k)/"depth.pfm",reports[k].size);
+            if (reports[k].valid) neighbors[j]=maps.get(k);
         }
-        cv::Mat rgb;
-        prepare(project.views[i],report.size,false,&rgb);
+        const auto rgb=photos.next();
         const auto w=report.size.width;
         std::vector<std::array<int8_t,3>> normals;
         if (stereo && fs::exists(folder(i)/"normals.raw")) normals=loadRaw<std::array<int8_t,3>>(folder(i)/"normals.raw",z.size());
-        for (size_t u=0;u<z.size();++u) {
-            if (used[i][u] || !(z[u]>0)) continue;
-            const V p=world(cams[i],u,z[u]);
-            V sum=p;
-            int count=1;
-            for (size_t j=0;j<report.sources.size();++j) {
-                if (neighbors[j].empty()) continue;
-                const auto k=report.sources[j];
-                auto v=confirm(cams[i],cams[k],p,{double(u%w),double(u/w)},neighbors[j]);
-                if (!v || used[k][*v]) continue;
-                used[k][*v]=true;
-                sum+=world(cams[k],*v,neighbors[j][*v]);
-                ++count;
-            }
-            size_t needed=stereo?std::min(options.minViews,std::max<size_t>(2,report.sources.size())):2;
-            if (size_t(count)<needed && !normals.empty()) {
+        // Comparing with the neighbours takes all the time and can be done at once for many pixels.
+        // Which of them become points depends on the order.
+        constexpr size_t block=1<<18;
+        struct Match { V point; size_t at=SIZE_MAX; };
+        const size_t sources=report.sources.size();
+        std::vector<Match> matches(block*sources);
+        std::vector<V> own(block);
+        std::vector<uint8_t> able(block);
+        std::vector<std::pair<V,const uint8_t*>> found;
+        for (size_t begin=0;begin<z.size();begin+=block) {
+            const size_t end=std::min(z.size(),begin+block);
+            surface::parallel(end-begin,[&](size_t at) {
+                const size_t u=begin+at;
+                if (used[i][u] || !(z[u]>0)) return;
+                const V p=own[at]=world(cams[i],u,z[u]);
+                for (size_t j=0;j<sources;++j) {
+                    auto& match=matches[at*sources+j];
+                    match.at=SIZE_MAX;
+                    if (!neighbors[j]) continue;
+                    const auto k=report.sources[j];
+                    if (const auto v=confirm(cams[i],cams[k],p,{double(u%w),double(u/w)},*neighbors[j]))
+                        match={world(cams[k],*v,(*neighbors[j])[*v]),*v};
+                }
+                if (normals.empty()) return;
                 const V n(normals[u][0]/127.,normals[u][1]/127.,normals[u][2]/127.);
-                size_t able=1;
-                for (size_t j=0;j<report.sources.size();++j) able+=witness(cams[report.sources[j]],p,n,neighbors[j]);
-                needed=std::min(needed,std::max<size_t>(2,able));
+                able[at]=1;
+                for (size_t j=0;j<sources;++j) if (neighbors[j]) able[at]+=witness(cams[report.sources[j]],p,n,*neighbors[j]);
+            });
+            found.clear();
+            for (size_t u=begin;u<end;++u) {
+                if (used[i][u] || !(z[u]>0)) continue;
+                V sum=own[u-begin];
+                size_t count=1;
+                for (size_t j=0;j<sources;++j) {
+                    const auto& match=matches[(u-begin)*sources+j];
+                    if (match.at==SIZE_MAX) continue;
+                    auto taken=used[report.sources[j]][match.at];
+                    if (taken) continue;
+                    taken=true;
+                    sum+=match.point;
+                    ++count;
+                }
+                size_t needed=stereo?std::min(options.minViews,std::max<size_t>(2,sources)):2;
+                if (count<needed && !normals.empty()) needed=std::min(needed,std::max<size_t>(2,able[u-begin]));
+                if (count<needed) continue;
+                used[i][u]=true;
+                found.emplace_back(sum/double(count),rgb.data+3*u);
             }
-            if (size_t(count)<needed) continue;
-            used[i][u]=true;
-            vertex(cloud,sum/double(count),rgb.data+3*u);
-            ++result.points;
+            vertices(cloud,found);
+            result.points+=found.size();
         }
     }
     cloud.seekp(countPosition);
