@@ -672,7 +672,10 @@ Neighbors nearest(Context& ctx,std::span<const Descriptor> a, std::span<const De
     auto* data=static_cast<uint8_t*>(ctx.mapped);
     std::memcpy(data,a.data(),a.size_bytes());
     std::memcpy(data+a.size_bytes(),b.data(),b.size_bytes());
+    const auto input=a.size_bytes()+b.size_bytes();
+    ctx.copy(true,0,input);
     ctx.run(uint32_t(a.size()),uint32_t(b.size()),uint32_t(a.size()+b.size()));
+    ctx.copy(false,input,(a.size()+b.size())*sizeof(Nearest));
     Neighbors output;
     output.forward.resize(a.size());
     output.reverse.resize(b.size());
@@ -685,7 +688,7 @@ Neighbors nearest(Context& ctx,std::span<const Descriptor> a, std::span<const De
 void initMatcher(Context& ctx) {
     constexpr auto bytes=2*8192*(sizeof(Descriptor)+sizeof(Nearest));
     ctx.init(bytes);
-    ctx.allocate(bytes);
+    ctx.allocateStaged(bytes);
     ctx.buildPipeline(knn_spv);
     ctx.createCommands();
 }

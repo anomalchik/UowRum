@@ -1,13 +1,18 @@
 #include <uowrum/pair_report.hpp>
 #include <uowrum/io.hpp>
 #include <uowrum/gpu_match.hpp>
+#include "workers.hpp"
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <iomanip>
 #include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <stdexcept>
 
 namespace ur {
@@ -220,11 +225,20 @@ SeriesReport analyzeSeries(const Project& project,PairOptions options,bool useMa
     const auto detect=[&] {
         size_t done=0;
         const auto all=size_t(std::ranges::count(needed,1));
-        for (size_t i=0;i<count;++i) if (needed[i] && !views[i].original.width) {
+        std::mutex guard;
+        // Every photograph takes up to half a gigabyte while its features are searched.
+#ifdef __ANDROID__
+        Workers workers(std::min(3u,cores()),1);
+#else
+        Workers workers(std::min(8u,cores()),1);
+#endif
+        for (size_t i=0;i<count;++i) if (needed[i] && !views[i].original.width) workers.add([&,i] {
             auto input=loadImage(project.views[i],useMasks);
             views[i]=sift(project.views[i].size,input.rgb,input.mask,profile,search);
+            std::lock_guard lock(guard);
             progress(.4*double(++done)/double(all));
-        }
+        });
+        workers.finish();
     };
     detect();
     if (!store.open(views)) {
@@ -242,22 +256,19 @@ SeriesReport analyzeSeries(const Project& project,PairOptions options,bool useMa
     const auto total=progress.notify?visitPairs(count,options,[](CandidatePair){return true;}):0;
     const auto matching=progress.range(.4,1);
     size_t processed=0;
-    withMatcher([&](const MatchFunction& match){
-        report.pairs=visitPairs(count,options,[&](CandidatePair pair){
-            const auto i=pair.first,j=pair.second;
-            bool swapped=false;
-            if (const auto* known=store.find(i,j,swapped)) {
-                const auto state=store.copy(*known,i,j,swapped,summary,observations);
-                ++(state=="PLANAR_OR_ROTATION"?report.planar:state=="EPIPOLAR_SUPPORT"?report.epipolar:report.insufficient);
-                ++report.reused;
-                matching.count(++processed,total);
-                return true;
-            }
+    struct Job { size_t i,j;const PairStore::Entry* known;bool swapped;std::optional<Verification> result; };
+    std::deque<Job> jobs; // in the order of the lists
+    std::mutex guard;
+    const auto write=[&](const Job& job) {
+        const auto [i,j]=std::pair{job.i,job.j};
+        if (job.known) {
+            const auto state=store.copy(*job.known,i,j,job.swapped,summary,observations);
+            ++(state=="PLANAR_OR_ROTATION"?report.planar:state=="EPIPOLAR_SUPPORT"?report.epipolar:report.insufficient);
+            ++report.reused;
+        } else {
             const auto& a=views[i];
             const auto& b=views[j];
-            const double ratio=search.ratio>0 ? search.ratio : profile==MatchProfile::thorough ? 0.84 : 0.78;
-            auto g=verify(a,b,mutualMatches(match(a.descriptors,b.descriptors),ratio));
-            if (profile==MatchProfile::thorough && search.guided) g=guide(a,b,std::move(g));
+            const auto& g=*job.result;
             if (g.planarOrRotation) ++report.planar;
             else if (g.supported) ++report.epipolar;
             else ++report.insufficient;
@@ -272,9 +283,47 @@ SeriesReport analyzeSeries(const Project& project,PairOptions options,bool useMa
                             <<p.x<<','<<p.y<<','<<q.x<<','<<q.y<<','
                             <<m.fundamental<<','<<m.homography<<'\n';
             }
-            matching.count(++processed,total);
+        }
+        matching.count(++processed,total);
+    };
+    withMatcher([&](const MatchFunction& match){
+        // The GPU compares descriptors, all processor cores check the geometry of the pairs compared before.
+        Workers workers(cores(),2*size_t(cores()));
+        const double ratio=search.ratio>0 ? search.ratio : profile==MatchProfile::thorough ? 0.84 : 0.78;
+        const auto flush=[&] {
+            for (;;) {
+                {
+                    std::lock_guard lock(guard);
+                    if (jobs.empty() || (!jobs.front().known && !jobs.front().result)) return;
+                }
+                write(jobs.front());
+                std::lock_guard lock(guard);
+                jobs.pop_front();
+            }
+        };
+        report.pairs=visitPairs(count,options,[&](CandidatePair pair){
+            bool swapped=false;
+            const auto* known=store.find(pair.first,pair.second,swapped);
+            Job* job;
+            {
+                std::lock_guard lock(guard);
+                job=&jobs.emplace_back(Job{pair.first,pair.second,known,swapped,{}});
+            }
+            if (!known) {
+                const auto& a=views[pair.first];
+                const auto& b=views[pair.second];
+                workers.add([&,job,near=std::make_shared<Neighbors>(match(a.descriptors,b.descriptors))] {
+                    auto g=verify(a,b,mutualMatches(*near,ratio));
+                    if (profile==MatchProfile::thorough && search.guided) g=guide(a,b,std::move(g));
+                    std::lock_guard lock(guard);
+                    job->result=std::move(g);
+                });
+            }
+            flush();
             return true;
         });
+        workers.finish();
+        flush();
     });
     observations.close();
     summary.close();

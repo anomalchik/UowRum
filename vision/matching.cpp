@@ -3,6 +3,7 @@
 #include <opencv2/features2d.hpp>
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
+#include <cfloat>
 #include <climits>
 #include <cmath>
 #include <cstring>
@@ -14,12 +15,10 @@ namespace {
 constexpr uint32_t maxSide=1600;
 constexpr uint32_t thoroughSide=2400;
 void initVision() {
-#if defined(__MINGW32__)
-    // LLVM-MinGW: OpenCV's pthread pool can fail during process teardown.
-    // Set once before entering OpenCV; Vulkan dispatch is independent.
+    // Callers work on several photographs and pairs at once. Besides, the thread pool
+    // of OpenCV can fail during process teardown with LLVM-MinGW.
     static const bool configured=[] { cv::setNumThreads(1); return true; }();
     (void)configured;
-#endif
 }
 // OpenCV's robust estimators throw when a degenerate set of matches leaves no model.
 // Such a pair is simply unsupported.
@@ -181,6 +180,9 @@ Verification guide(const Features& a,const Features& b,Verification first) {
         return p;
     };
     const auto p=positions(a),q=positions(b);
+    constexpr size_t block=16;
+    std::vector<float> qx,qy;
+    for (const auto& at:q) { qx.push_back(at.x);qy.push_back(at.y); }
     struct Best { int index=-1,distance=INT_MAX,next=INT_MAX; };
     std::vector<Best> forward(p.size()),reverse(q.size());
     // Everything found inside the band agrees with the geometry by construction,
@@ -200,7 +202,18 @@ Verification guide(const Features& a,const Features& b,Verification first) {
         const double norm=std::hypot(line[0],line[1]);
         if (!(norm>1e-12)) continue;
         const float x=float(line[0]/norm),y=float(line[1]/norm),z=float(line[2]/norm);
-        for (size_t j=0;j<q.size();++j) {
+        for (size_t from=0;from<q.size();from+=block) {
+            const size_t to=std::min(q.size(),from+block);
+            // Nearly all points are far from the line: whole blocks of them are passed over at once.
+            float nearest=FLT_MAX;
+            if (to-from==block) {
+                float away[block];
+                for (size_t k=0;k<block;++k) away[k]=std::abs(x*qx[from+k]+y*qy[from+k]+z);
+                for (size_t w=block/2;w;w/=2) for (size_t k=0;k<w;++k) away[k]=away[k]<away[k+w]?away[k]:away[k+w];
+                nearest=away[0];
+            } else nearest=0;
+            if (nearest>band) continue;
+        for (size_t j=from;j<to;++j) {
             if (std::abs(x*q[j].x+y*q[j].y+z)>band) continue;
             const auto* u=a.descriptors[i].data();
             const auto* v=b.descriptors[j].data();
@@ -209,6 +222,7 @@ Verification guide(const Features& a,const Features& b,Verification first) {
             if (distance>limit*2) continue;
             offer(forward[i],int(j),distance,q[j],q,band);
             offer(reverse[j],int(i),distance,p[i],p,band);
+        }
         }
     }
     std::vector<Match> matches;
